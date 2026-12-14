@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import sys
 from collections.abc import Iterator
 
 import pytest
@@ -21,20 +20,28 @@ if _NO_DEEPEVAL_PLUGIN not in os.environ.get("PYTEST_ADDOPTS", ""):
 
 
 @pytest.fixture(autouse=True)
-def _wall_clock_without_a_tracer(request: pytest.FixtureRequest) -> Iterator[None]:
+def _wall_clock_without_coverage(request: pytest.FixtureRequest) -> Iterator[None]:
     """A test marked ``wallclock`` asserts that hostile input is handled within a time budget.
 
-    Coverage on Python 3.11 measures with a line tracer (3.12+ uses sys.monitoring), which slows pure-Python
-    parsing about threefold and made these budgets fail at random on a slow machine. The budget is about the
-    code, not the tracer, so the tracer is taken off for the length of such a test and put back afterwards.
-    The lines those tests run are covered by the ordinary tests of the same functions.
+    Measuring coverage slows pure-Python parsing: about threefold with the line tracer of Python 3.11, less with
+    sys.monitoring on 3.12+, but enough on a slow machine to push a 1.0 s budget over at random. The budget is
+    about the code, not the measurement, so coverage is paused for the length of such a test and resumed
+    afterwards. The lines those tests run are covered by the ordinary tests of the same functions.
     """
     if request.node.get_closest_marker("wallclock") is None:
         yield
         return
-    tracer = sys.gettrace()
-    sys.settrace(None)
+    try:
+        import coverage
+    except ImportError:  # no coverage installed: nothing to pause
+        yield
+        return
+    measuring = coverage.Coverage.current()
+    if measuring is None:
+        yield
+        return
+    measuring.stop()
     try:
         yield
     finally:
-        sys.settrace(tracer)
+        measuring.start()
