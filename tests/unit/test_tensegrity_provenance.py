@@ -824,5 +824,6 @@ def test_verify_record_heading_prints_the_path_as_given(
     result = runner.invoke(app, ["tensegrity", "verify", given], env={"COLUMNS": "200"})
     assert result.exit_code == 0, result.output
     heading = result.output.splitlines()[0]
-    assert heading.endswith(f"{given}: verified"), heading
+    shown = str(Path(given))  # the path as given, with the platform's own separator
+    assert heading.endswith(f"{shown}: verified"), heading
     assert str(tmp_path) not in result.output
