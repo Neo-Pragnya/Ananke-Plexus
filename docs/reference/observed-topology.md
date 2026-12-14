@@ -10,9 +10,7 @@ observed call is attributed to the deployment that was live in its environment *
 span that arrives late still lands on its own deployment, not on whatever is running when Plexus reads it. It needs
 neither SAMYA nor Dhrithi.
 
-<!-- STAGE2: an animated figure drawn from a real join: two deployments of one service on a time axis, a span with
-event time 12:04:58 ingested at 12:06 attaching to the first deployment, with both times on the row
-(INT-GRAPH-AC01). -->
+<!-- FIGURE: late-span-attaches -->
 
 ## ananke graph observed
 
@@ -43,7 +41,32 @@ One JSON or YAML document with four lists. Every list may be empty.
 | `declarations` | `source`, `target`, `kind` (default `calls`), `environment`, `source_location` | The declared routes; `--snapshot` adds a code graph's declared edges |
 | `aliases` | `alias`, `logical_service`, `valid_from`, `valid_to` | A rename applies from `valid_from` on and never rewrites an earlier join |
 
-<!-- STAGE2: a small real input file (examples/observed/input.yaml) quoted as a checked block. -->
+A small input, `examples/tensegrity/data/observed.yaml` in the repository (synthetic):
+
+```yaml
+# Synthetic observed-topology input for `ananke graph observed --input observed.yaml`.
+# Service "guide" is rolled out in production at 12:05 UTC: deployment guide-A (revision r6) hands over to
+# guide-B (revision r7). Validity is half-open: [valid_from, valid_to). A canary of r7 runs next to guide-B from
+# 12:20 to 12:40.
+deployments:
+  - {deployment_id: guide-A, logical_service: guide, environment: production, revision: r6, valid_from: "2026-12-01T11:00:00Z", valid_to: "2026-12-01T12:05:00Z"}
+  - {deployment_id: guide-B, logical_service: guide, environment: production, revision: r7, valid_from: "2026-12-01T12:05:00Z"}
+  - {deployment_id: guide-canary, logical_service: guide, environment: production, revision: r7, valid_from: "2026-12-01T12:20:00Z", valid_to: "2026-12-01T12:40:00Z"}
+aliases: []
+declarations:
+  - {source: guide, target: primary, environment: production}
+  - {source: guide, target: mirror, environment: production}
+  - {source: guide, target: audit, environment: production}
+spans:
+  # sent by guide-A two seconds before the handover, but collected a minute later
+  - {span_id: late-1, source_service: guide, target_service: primary, event_time: "2026-12-01T12:04:58Z", ingested_at: "2026-12-01T12:06:00Z", deployment_id: guide-A}
+  # no deployment id: only guide-B is valid at 12:10
+  - {span_id: span-2, source_service: guide, target_service: mirror, event_time: "2026-12-01T12:10:00Z", ingested_at: "2026-12-01T12:10:01Z", environment: production}
+  # no deployment id during the canary: guide-B and guide-canary are both valid
+  - {span_id: span-3, source_service: guide, target_service: mirror, event_time: "2026-12-01T12:30:00Z", ingested_at: "2026-12-01T12:30:01Z", environment: production}
+  # a route nobody declared
+  - {span_id: span-4, source_service: guide, target_service: cache, event_time: "2026-12-01T12:50:00Z", ingested_at: "2026-12-01T12:50:01Z", deployment_id: guide-B}
+```
 
 ## Row classifications
 
@@ -59,10 +82,185 @@ The report (schema `ananke.graph.topology-join/1`) has `rows`, `counts` with eve
 none), the `snapshot_id` when a snapshot was given, and `report_sha256`, a digest of the sorted rows: the same input
 in any order gives the same digest and counts.
 
-<!-- STAGE2: real output for INT-GRAPH-AC01 (late span), AC02 (two candidates, ambiguous), AC03 (unmatched row kept,
-count 1), staging and production sharing a service name, and a rename by alias; text and --json. -->
+`ananke graph observed --input data/observed.yaml`, run from `examples/tensegrity/`:
+
+```text
+✓ 5 row(s) joined
+┏━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Field                 ┃ Value                                                            ┃
+┡━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ resolved              │ 2                                                                │
+│ ambiguous             │ 1                                                                │
+│ unmatched_declaration │ 1                                                                │
+│ observation_gap       │ 1                                                                │
+│ unresolved_identity   │ 0                                                                │
+│ report_sha256         │ 16959c8c62d9f83bb1702f764d88f461d9b0b51072b57b35411bcb0d670fb435 │
+└───────────────────────┴──────────────────────────────────────────────────────────────────┘
+```
+
+With `--json`, the rows are:
+
+```json
+{
+  "schema": "ananke.graph.topology-join/1",
+  "snapshot_id": null,
+  "rows": [
+    {
+      "classification": "observation_gap",
+      "source": "guide",
+      "target": "audit",
+      "environment": "production",
+      "span_id": null,
+      "deployment_id": null,
+      "candidates": [],
+      "event_time": null,
+      "ingested_at": null,
+      "declared": true,
+      "observed": null
+    },
+    {
+      "classification": "unmatched_declaration",
+      "source": "guide",
+      "target": "cache",
+      "environment": "production",
+      "span_id": "span-4",
+      "deployment_id": "guide-B",
+      "candidates": [
+        "guide-B"
+      ],
+      "event_time": "2026-12-01T12:50:00Z",
+      "ingested_at": "2026-12-01T12:50:01Z",
+      "declared": false,
+      "observed": true
+    },
+    {
+      "classification": "ambiguous",
+      "source": "guide",
+      "target": "mirror",
+      "environment": "production",
+      "span_id": "span-3",
+      "deployment_id": null,
+      "candidates": [
+        "guide-B",
+        "guide-canary"
+      ],
+      "event_time": "2026-12-01T12:30:00Z",
+      "ingested_at": "2026-12-01T12:30:01Z",
+      "declared": true,
+      "observed": true
+    },
+    {
+      "classification": "resolved",
+      "source": "guide",
+      "target": "mirror",
+      "environment": "production",
+      "span_id": "span-2",
+      "deployment_id": "guide-B",
+      "candidates": [
+        "guide-B"
+      ],
+      "event_time": "2026-12-01T12:10:00Z",
+      "ingested_at": "2026-12-01T12:10:01Z",
+      "declared": true,
+      "observed": true
+    },
+    {
+      "classification": "resolved",
+      "source": "guide",
+      "target": "primary",
+      "environment": "production",
+      "span_id": "late-1",
+      "deployment_id": "guide-A",
+      "candidates": [
+        "guide-A"
+      ],
+      "event_time": "2026-12-01T12:04:58Z",
+      "ingested_at": "2026-12-01T12:06:00Z",
+      "declared": true,
+      "observed": true
+    }
+  ],
+  "counts": {
+    "resolved": 2,
+    "ambiguous": 1,
+    "unmatched_declaration": 1,
+    "observation_gap": 1,
+    "unresolved_identity": 0
+  },
+  "report_sha256": "16959c8c62d9f83bb1702f764d88f461d9b0b51072b57b35411bcb0d670fb435"
+}
+```
+
+Reading the rows against the input:
+
+| Row | Classification | Why |
+| --- | --- | --- |
+| `late-1` | `resolved` to `guide-A` | Its event time, 12:04:58, is inside guide-A's validity. It was ingested at 12:06, after the handover to guide-B, but ingestion time is never used. Both times stay on the row (INT-GRAPH-AC01) |
+| `span-2` | `resolved` to `guide-B` | No deployment id; at 12:10 only guide-B is valid in production |
+| `span-3` | `ambiguous`, candidates `guide-B`, `guide-canary` | No deployment id, and both are valid at 12:30. Plexus does not guess; it lists every candidate (INT-GRAPH-AC02) |
+| `span-4` | `unmatched_declaration` | `guide → cache` was observed but never declared. The row is kept and counted (INT-GRAPH-AC03) |
+| `guide → audit` | `observation_gap` | Declared, never observed. `observed` is `null`: unknown, not absent |
+
+**Shared names and renames.** In this second synthetic input, staging and production both run a service called
+`search`, and from 13:00 the staging service also answers to the name `finder`:
+
+```yaml
+# Synthetic. Staging and production both run a service called "search"; at 13:00 the staging
+# service starts answering to the name "finder" as well.
+deployments:
+  - {deployment_id: search-prod, logical_service: search, environment: production, revision: r7, valid_from: "2026-12-01T10:00:00Z"}
+  - {deployment_id: search-stg, logical_service: search, environment: staging, revision: r8, valid_from: "2026-12-01T10:00:00Z"}
+aliases:
+  - {alias: finder, logical_service: search, valid_from: "2026-12-01T13:00:00Z"}
+declarations:
+  - {source: search, target: index, environment: production}
+  - {source: search, target: index, environment: staging}
+spans:
+  - {span_id: s-prod, source_service: search, target_service: index, event_time: "2026-12-01T12:00:00Z", ingested_at: "2026-12-01T12:00:01Z", environment: production}
+  - {span_id: s-stg, source_service: search, target_service: index, event_time: "2026-12-01T12:00:00Z", ingested_at: "2026-12-01T12:00:01Z", environment: staging}
+  - {span_id: f-early, source_service: finder, target_service: index, event_time: "2026-12-01T12:30:00Z", ingested_at: "2026-12-01T12:30:01Z", environment: staging}
+  - {span_id: f-late, source_service: finder, target_service: index, event_time: "2026-12-01T13:30:00Z", ingested_at: "2026-12-01T13:30:01Z", environment: staging}
+```
+
+The rows of `ananke graph observed --input observed-names.yaml --json`:
+
+| `span_id` | `classification` | `source` → `target` | `environment` | `deployment_id` | `candidates` | `event_time` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `s-prod` | `resolved` | `search` → `index` | `production` | `search-prod` | `search-prod` | `2026-12-01T12:00:00Z` |
+| `f-early` | `unresolved_identity` | `finder` → `index` | `staging` | `null` | `[]` | `2026-12-01T12:30:00Z` |
+| `s-stg` | `resolved` | `search` → `index` | `staging` | `search-stg` | `search-stg` | `2026-12-01T12:00:00Z` |
+| `f-late` | `resolved` | `search` → `index` | `staging` | `search-stg` | `search-stg` | `2026-12-01T13:30:00Z` |
+
+`s-prod` and `s-stg` share the name `search` at the same moment, but each resolves inside its own environment. The
+alias `finder` is valid only from 13:00. So `f-early` (12:30) is `unresolved_identity`, while `f-late` (13:30)
+resolves to `search-stg`: a rename never rewrites an earlier join. Counts: resolved 3, unresolved_identity 1,
+`report_sha256` `db05d3b64175627a6057c4c9fda4b701bf393acb73b74cbc886fa96bced486d6`.
+
+Invalid input stops the command with exit 2 before anything is joined:
+
+```text
+$ ananke graph observed --input bad.json
+error: bad.json is not a valid observation input: 1 validation error for ObservationInput
+x
+  Extra inputs are not permitted [type=extra_forbidden, input_value=1, input_type=int]
+    For further information visit https://errors.pydantic.dev/2.13/v/extra_forbidden (INVALID_INPUT)
+```
+
+(`bad.json` holds `{"x": 1}`.)
 
 ## Where this applies
 
-<!-- STAGE2: a concrete situation (a canary and the stable deployment overlapping during a rollout; a collector
-that flushes minutes late) with the real rows it produces. -->
+The example above is the common case: a rollout, a canary and a collector that flushes late.
+
+- **A collector flushes late.** `late-1` was sent two seconds before the handover and collected a minute after it.
+  A join by ingestion time would charge it to guide-B, the new revision, and blame the wrong release for its
+  behaviour. Joining by event time keeps it on guide-A.
+- **A canary overlaps the stable deployment.** Between 12:20 and 12:40, guide-B and guide-canary both serve
+  production. A span with no deployment id in that window is `ambiguous` with both candidates. That tells you to
+  add `deployment_id` to your spans before you compare the canary with the stable deployment.
+- **A route nobody declared.** `guide → cache` is either an undocumented dependency or a declaration that is out
+  of date. It is counted under `unmatched_declaration` and never dropped.
+- **A declared route that saw no traffic.** `guide → audit` is an `observation_gap`. It may be dead code, or the
+  telemetry may be missing; the join cannot tell which, so it records `observed: null` rather than a false.
+
+<!-- FIGURE: example/observed_join.py -->
