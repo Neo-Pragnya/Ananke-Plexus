@@ -547,3 +547,206 @@ def test_cli_operations_lists_and_filters(tmp_path: Path) -> None:
         app, ["lifecycle", "operations", "--project", str(tmp_path), "--state", "bogus"]
     )
     assert result.exit_code == 2
+
+
+# ── follow-up: recorded remote, operator resolution, CLI exit codes ─────────────────────────────
+
+
+def test_operation_records_the_remote_that_sent_it(tmp_path: Path) -> None:
+    create_pr(tmp_path, "A", "feature/a", "k-a", mode="local")
+    create_pr(tmp_path, "B", "feature/b", "k-b", remote=FakeRemote())
+    a, b = _ops(tmp_path)
+    assert (a.remote, b.remote) == ("local", "custom")
+    transition_issue(tmp_path, "P-1", "Done", "k-t", mode="local")
+    assert _ops(tmp_path)[2].remote == "local"
+
+
+def test_reconcile_uses_the_recorded_remote_unless_a_mode_is_given(tmp_path: Path) -> None:
+    # Sent to Bitbucket (no lookup): a local PR on the same branch must not confirm it by default.
+    live = FakeRemote(can_lookup=False, commit_then_raise=1)
+    create_pr(tmp_path, "Fix", "feature/g-17", "idem-1", remote=live)
+    (op,) = _ops(tmp_path)
+    OperationJournal(tmp_path).put(op.model_copy(update={"remote": "bitbucket"}))
+    LocalScmRemote(tmp_path).create_pr("Fix", "feature/g-17")
+    runner = CliRunner()
+    result = runner.invoke(app, ["lifecycle", "reconcile", "--project", str(tmp_path), "--json"])
+    assert result.exit_code == 1, result.output
+    assert ReconcileReport.model_validate_json(result.stdout).items[0].after == "ambiguous"
+    # An explicit --mode overrides the recorded remote.
+    result = runner.invoke(
+        app, ["lifecycle", "reconcile", "--mode", "local", "--project", str(tmp_path), "--json"]
+    )
+    assert result.exit_code == 0, result.output
+    assert ReconcileReport.model_validate_json(result.stdout).items[0].after == "confirmed"
+
+
+def _ambiguous(
+    tmp_path: Path, branch: str = "feature/g-17", key: str = "idem-1"
+) -> ConnectorOperation:
+    create_pr(
+        tmp_path, "Fix", branch, key, remote=FakeRemote(can_lookup=False, commit_then_raise=1)
+    )
+    return next(o for o in _ops(tmp_path) if o.target == branch)
+
+
+def test_cli_resolve_confirms_an_ambiguous_operation_by_operator(tmp_path: Path) -> None:
+    op = _ambiguous(tmp_path)
+    result = CliRunner().invoke(
+        app,
+        [
+            "lifecycle", "reconcile", "--project", str(tmp_path), "--json",
+            "--resolve", f"{op.operation_key[:12]}=PR-77",
+        ],
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    (item,) = ReconcileReport.model_validate_json(result.stdout).items
+    assert (item.before, item.after, item.pr_id) == ("ambiguous", "confirmed", "PR-77")
+    (after,) = _ops(tmp_path)
+    assert after.state == "confirmed" and after.receipt is not None
+    assert after.receipt["pr_id"] == "PR-77"
+    assert after.receipt["resolved_by"] == "operator"
+    assert after.receipt["resolved_at"]
+    replay = create_pr(tmp_path, "Fix", "feature/g-17", "idem-1", remote=FakeRemote())
+    assert (replay["status"], replay["pr_id"]) == ("idempotent_replay", "PR-77")
+
+
+def test_cli_not_created_marks_an_ambiguous_operation_failed_for_a_retry(tmp_path: Path) -> None:
+    _ambiguous(tmp_path)
+    result = CliRunner().invoke(
+        app, ["lifecycle", "reconcile", "--project", str(tmp_path), "--not-created", "idem-1"]
+    )
+    assert result.exit_code == 0, result.output
+    (after,) = _ops(tmp_path)
+    assert after.state == "failed"
+    assert "operator" in (after.error or "")
+    remote = FakeRemote()
+    retry = create_pr(tmp_path, "Fix", "feature/g-17", "idem-1", remote=remote)
+    assert retry["status"] == "created" and remote.create_calls == 1
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--resolve", "unknown-key=PR-1"],  # unknown key
+        ["--resolve", "no-equals-sign"],  # malformed
+        ["--resolve", "idem-1="],  # empty PR id
+        ["--not-created", "idem-ok"],  # not ambiguous (confirmed)
+        ["--resolve", "idem-1=PR-1", "--key", "idem-1"],  # cannot combine with a lookup run
+    ],
+)
+def test_cli_resolve_and_not_created_refuse_bad_keys(tmp_path: Path, args: list[str]) -> None:
+    _ambiguous(tmp_path)
+    create_pr(tmp_path, "Ok", "feature/ok", "idem-ok", remote=FakeRemote())
+    before = [o.model_dump() for o in _ops(tmp_path)]
+    result = CliRunner().invoke(app, ["lifecycle", "reconcile", "--project", str(tmp_path), *args])
+    assert result.exit_code == 2, result.output
+    assert "error:" in result.stderr
+    assert [o.model_dump() for o in _ops(tmp_path)] == before
+
+
+def test_resolve_refuses_an_ambiguous_prefix_and_accepts_a_unique_one(tmp_path: Path) -> None:
+    from ananke.plexus.lifecycle.operations import resolve_operation_key
+
+    a = _ambiguous(tmp_path, "feature/a", "k-a")
+    b = _ambiguous(tmp_path, "feature/b", "k-b")
+    journal = OperationJournal(tmp_path)
+    for op, key in ((a, "abcdef0123" + "1" * 54), (b, "abcdef0123" + "2" * 54)):
+        journal.put(op.model_copy(update={"operation_key": key}))
+    journal.put(a.model_copy(update={"operation_key": "abcdef0123" + "1" * 54}))
+    ops = [o for o in journal.all() if o.operation_key.startswith("abcdef")]
+    assert len(ops) == 2
+    with pytest.raises(ValueError, match="matches more than one"):
+        resolve_operation_key(ops, "abcdef0123")
+    assert resolve_operation_key(ops, "abcdef01231").target == "feature/a"
+    assert resolve_operation_key(ops, "k-b").target == "feature/b"
+    with pytest.raises(ValueError, match="no operation"):
+        resolve_operation_key(ops, "abc")  # too short to be a prefix
+
+
+def test_cli_pr_create_passes_requirement_and_plan_digest_and_exits_1_when_not_ok(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = CliRunner()
+    base = [
+        "lifecycle",
+        "pr-create",
+        "--title",
+        "T",
+        "--branch",
+        "feature/t",
+        "--project",
+        str(tmp_path),
+    ]
+    result = runner.invoke(
+        app,
+        [
+            *base,
+            "--idempotency-key",
+            "k",
+            "--mode",
+            "local",
+            "--requirement",
+            "GUIDE-17",
+            "--plan-digest",
+            "abc",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    (op,) = _ops(tmp_path)
+    assert (op.requirement, op.plan_digest) == ("GUIDE-17", "abc")
+    # An unknown outcome on a remote without lookup is not ok: exit 1.
+    _live_app(tmp_path)
+    monkeypatch.setattr(
+        "ananke.plexus.lifecycle.adapters.json_request",
+        lambda **kw: {"ok": False, "status": 0, "error": "timed out"},
+    )
+    result = runner.invoke(
+        app, [*base[:5], "feature/u", *base[6:], "--idempotency-key", "u", "--mode", "remote-live"]
+    )
+    assert result.exit_code == 1, result.output
+    assert "ambiguous" in result.stdout
+
+
+def test_cli_issue_transition_passes_requirement_and_exits_1_when_not_ok(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = CliRunner()
+    base = [
+        "lifecycle",
+        "issue-transition",
+        "--issue",
+        "P-1",
+        "--to",
+        "Done",
+        "--project",
+        str(tmp_path),
+    ]
+    result = runner.invoke(
+        app,
+        [
+            *base,
+            "--idempotency-key",
+            "k",
+            "--mode",
+            "local",
+            "--requirement",
+            "R",
+            "--plan-digest",
+            "p",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    (op,) = _ops(tmp_path)
+    assert (op.requirement, op.plan_digest) == ("R", "p")
+
+    def boom(*args: Any, **kwargs: Any) -> dict[str, str]:
+        raise TimeoutError("lost")
+
+    monkeypatch.setattr("ananke.plexus.lifecycle.issues.remote_transition_issue", boom)
+    result = runner.invoke(
+        app,
+        ["lifecycle", "issue-transition", "--issue", "P-2", "--to", "Done", "--project", str(tmp_path),
+         "--idempotency-key", "k2", "--mode", "remote-live"],
+    )  # fmt: skip
+    assert result.exit_code == 1, result.output
+    assert "outcome_unknown" in result.stdout

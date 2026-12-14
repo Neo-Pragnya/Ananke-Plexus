@@ -847,15 +847,26 @@ def lifecycle_issue_transition(
     target_state: str = typer.Option(..., "--to", help="Target issue state"),
     idempotency_key: str = typer.Option(..., "--idempotency-key", help="Idempotency key"),
     mode: str = typer.Option("auto", "--mode", help="local|auto|remote-dry-run|remote-live"),
+    requirement: str = typer.Option(
+        "", "--requirement", help="Requirement id (part of the operation key)"
+    ),
+    plan_digest: str = typer.Option(
+        "", "--plan-digest", help="Approved plan digest (part of the operation key)"
+    ),
     project: Path = typer.Option(Path("."), "--project", help="Repository root"),
 ) -> None:
+    """Transition an issue once per operation. Exit 1 when the outcome is unknown."""
     result = Ananke.open(project).lifecycle_transition_issue(
         issue_key,
         target_state,
         idempotency_key,
         mode,
+        requirement=requirement,
+        plan_digest=plan_digest,
     )
     render_result(result.summary, result.details, ok=result.ok)
+    if not result.ok:
+        raise typer.Exit(1)
 
 
 @lifecycle_app.command("pr-create")
@@ -864,15 +875,26 @@ def lifecycle_pr_create(
     branch: str = typer.Option(..., "--branch", help="Source branch"),
     idempotency_key: str = typer.Option(..., "--idempotency-key", help="Idempotency key"),
     mode: str = typer.Option("auto", "--mode", help="local|auto|remote-dry-run|remote-live"),
+    requirement: str = typer.Option(
+        "", "--requirement", help="Requirement id (part of the operation key)"
+    ),
+    plan_digest: str = typer.Option(
+        "", "--plan-digest", help="Approved plan digest (part of the operation key)"
+    ),
     project: Path = typer.Option(Path("."), "--project", help="Repository root"),
 ) -> None:
+    """Create a PR once per operation. Exit 1 when the outcome is unknown or ambiguous (see lifecycle reconcile)."""
     result = Ananke.open(project).lifecycle_create_pr(
         title,
         branch,
         idempotency_key,
         mode,
+        requirement=requirement,
+        plan_digest=plan_digest,
     )
     render_result(result.summary, result.details, ok=result.ok)
+    if not result.ok:
+        raise typer.Exit(1)
 
 
 @lifecycle_app.command("worktrees")

@@ -69,6 +69,7 @@ def create_pr(
         requirement=requirement,
         plan_digest=plan_digest,
         legacy=lambda: legacy_result(repository_root, idem_key, "create_pr"),
+        remote_name=str(getattr(chosen, "name", "custom")),
     )
     response: dict[str, str] = {"title": title, "branch": branch}
     response.update(_strings(outcome.result))

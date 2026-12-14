@@ -56,6 +56,7 @@ def transition_issue(
         requirement=requirement,
         plan_digest=plan_digest,
         legacy=lambda: legacy_result(repository_root, idem_key, "issue_transition"),
+        remote_name="jira" if selected_mode == "remote-live" else "local",
     )
     response: dict[str, str] = {"issue": issue_key, "state": target_state}
     response.update(_strings(outcome.result))

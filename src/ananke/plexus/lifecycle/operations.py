@@ -72,6 +72,10 @@ class ConnectorOperation(_Model):
     attempts: int = Field(description="Remote calls made so far.")
     receipt: dict[str, Any] | None = None
     error: str | None = None
+    remote: str | None = Field(
+        default=None,
+        description="The remote that sent it: local, bitbucket, jira or custom (None: journalled before 0.3.47).",
+    )
     created_at: datetime
     updated_at: datetime
 
@@ -123,6 +127,16 @@ FAILED_STATUSES: Final = frozenset(
 )
 #: Answers with no remote effect to deduplicate: not journalled.
 DRY_RUN_STATUSES: Final = frozenset({"remote_dry_run"})
+
+
+class OperationKeyError(ValueError):
+    """A key given by a person that names no operation, more than one, or one in the wrong state."""
+
+    code = "INVALID_INPUT"
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
 
 
 class OperationJournalError(ValueError):
@@ -255,6 +269,7 @@ class LocalScmRemote:
     so an attempt with an unknown outcome is always reconciled."""
 
     can_lookup = True
+    name = "local"
 
     def __init__(self, repository_root: Path) -> None:
         self.repository_root = repository_root
@@ -284,6 +299,7 @@ class BitbucketRemote:
     is unknown (a timeout, a 5xx after the request was sent) becomes ``ambiguous`` for a person to reconcile."""
 
     can_lookup = False
+    name = "bitbucket"
 
     def __init__(self, repository_root: Path, execution_mode: str = "remote-live") -> None:
         self.repository_root = repository_root
@@ -345,6 +361,7 @@ def _new_operation(
     plan_digest: str,
     action: OperationAction,
     target: str,
+    remote: str | None = None,
 ) -> ConnectorOperation:
     now = _now()
     return ConnectorOperation(
@@ -357,6 +374,7 @@ def _new_operation(
         target=target,
         state="intended",
         attempts=0,
+        remote=remote,
         created_at=now,
         updated_at=now,
     )
@@ -393,6 +411,7 @@ def submit(
     requirement: str = "",
     plan_digest: str = "",
     legacy: Callable[[], Mapping[str, Any] | None] | None = None,
+    remote_name: str | None = None,
 ) -> Submission:
     """Run one connector operation exactly once per derived key.
 
@@ -403,7 +422,8 @@ def submit(
 
     ``retry_safe`` marks an action that may be repeated without a second effect (an issue transition to a named
     state): its unknown outcome is simply sent again. ``legacy`` reads an older ``lifecycle.json`` entry under the
-    fallback key so an operation recorded before the journal existed is not created twice.
+    fallback key so an operation recorded before the journal existed is not created twice. ``remote_name`` is
+    recorded on the operation (``ConnectorOperation.remote``) each time it is sent.
     """
     project = project_name(repository_root)
     key = operation_key(project, requirement, plan_digest, action, target)
@@ -414,7 +434,7 @@ def submit(
             op = journal.get(fallback_key)
         if op is None:
             op = _new_operation(
-                key, fallback_key, project, requirement, plan_digest, action, target
+                key, fallback_key, project, requirement, plan_digest, action, target, remote_name
             )
             old = legacy() if legacy is not None else None
             if old is not None:
@@ -438,7 +458,13 @@ def submit(
                 return Submission(op, "idempotent_replay", dict(found), reconciled=True)
             # The remote does not have it: the earlier attempt did not land, so send it again.
 
-        op = _update(journal, op, state="attempted", attempts=op.attempts + 1)
+        op = _update(
+            journal,
+            op,
+            state="attempted",
+            attempts=op.attempts + 1,
+            remote=remote_name or op.remote,
+        )
         try:
             result = dict(call())
         except Exception as exc:  # the remote may or may not have acted
@@ -460,6 +486,86 @@ def submit(
         else:
             op = _update(journal, op, state="confirmed", receipt=result, error=None)
         return Submission(op, status, result)
+
+
+def _recorded_remote(
+    repository_root: Path, op: ConnectorOperation, default: ScmRemote | None
+) -> ScmRemote | None:
+    if op.remote is None:
+        return default
+    if op.remote == LocalScmRemote.name:
+        return LocalScmRemote(repository_root)
+    if op.remote == BitbucketRemote.name:
+        return BitbucketRemote(repository_root)
+    return None  # a remote Plexus cannot rebuild (a custom one): no lookup
+
+
+def resolve_operation_key(ops: Sequence[ConnectorOperation], key: str) -> ConnectorOperation:
+    """The one operation ``key`` names: its operation key or idempotency key, or a unique operation-key prefix of 8
+    or more characters (``ananke lifecycle operations`` shows 12). Raises :class:`OperationKeyError`."""
+    exact = [op for op in ops if key in (op.operation_key, op.fallback_key)]
+    if len(exact) == 1:
+        return exact[0]
+    matches = exact or (
+        [op for op in ops if op.operation_key.startswith(key)] if len(key) >= 8 else []
+    )
+    if not matches:
+        raise OperationKeyError(f"no operation matches {key}")
+    if len(matches) > 1:
+        shown = ", ".join(op.operation_key[:12] for op in matches)
+        raise OperationKeyError(f"{key} matches more than one operation: {shown}")
+    return matches[0]
+
+
+def resolve_by_operator(
+    repository_root: Path, resolutions: Sequence[tuple[str, str | None]]
+) -> ReconcileReport:
+    """A person's way out of ``ambiguous``. Each ``(key, pr_id)`` confirms the operation with ``pr_id`` (the
+    receipt records ``resolved_by: operator`` and ``resolved_at``); ``(key, None)`` states it was not created and
+    marks it ``failed``, so the next submit calls the remote again. Every key is checked first (it must name exactly
+    one ``ambiguous`` operation, once); nothing is written unless all are valid. Raises :class:`OperationKeyError`."""
+    journal = OperationJournal(repository_root)
+    ops = journal.all()
+    chosen: list[tuple[ConnectorOperation, str | None]] = []
+    for key, pr_id in resolutions:
+        op = resolve_operation_key(ops, key)
+        if op.state != "ambiguous":
+            raise OperationKeyError(
+                f"operation {op.operation_key[:12]} is {op.state}, not ambiguous: nothing to resolve"
+            )
+        if any(c.operation_key == op.operation_key for c, _ in chosen):
+            raise OperationKeyError(f"operation {op.operation_key[:12]} is named twice")
+        if pr_id is not None and not pr_id.strip():
+            raise OperationKeyError(f"an empty PR id for {key}")
+        chosen.append((op, pr_id))
+    items: list[ReconcileItem] = []
+    for op, pr_id in chosen:
+        with journal.lock(op.operation_key):
+            current = journal.get(op.operation_key) or op
+            if current.state != "ambiguous":
+                raise OperationKeyError(
+                    f"operation {op.operation_key[:12]} became {current.state} meanwhile"
+                )
+            stamp = _now().isoformat()
+            if pr_id is not None:
+                receipt = {"pr_id": pr_id, "resolved_by": "operator", "resolved_at": stamp}
+                updated = _update(journal, current, state="confirmed", receipt=receipt, error=None)
+                detail = "resolved by an operator with the PR id given"
+            else:
+                updated = _update(
+                    journal, current, state="failed", error=f"not created (operator, {stamp})"
+                )
+                detail = "an operator states it was not created; the next submit sends it again"
+            items.append(
+                ReconcileItem(
+                    operation_key=updated.operation_key,
+                    before="ambiguous",
+                    after=updated.state,
+                    pr_id=pr_id,
+                    detail=detail,
+                )
+            )
+    return ReconcileReport(items=items)
 
 
 def list_operations(
@@ -489,6 +595,7 @@ def reconcile(
     *,
     remote: ScmRemote | None = None,
     keys: Sequence[str] = (),
+    recorded: bool = False,
 ) -> ReconcileReport:
     """Resolve every ``attempted`` or ``ambiguous`` operation (or only ``keys``): a remote lookup that finds the
     result confirms it with its ``pr_id``; a remote without lookup leaves it ``ambiguous``.
@@ -496,6 +603,10 @@ def reconcile(
     ``keys`` match an operation key, an idempotency key, or a unique operation-key prefix of 8 or more characters.
     A lookup that finds nothing marks the attempt ``failed``, so the next submit sends it again. An issue
     transition is safe to repeat and is left ``attempted`` for the next submit.
+
+    With ``recorded`` (what ``ananke lifecycle reconcile`` does unless ``--mode`` is given), an operation is looked up
+    in the remote that sent it (``ConnectorOperation.remote``): ``local`` in the local remote; ``bitbucket`` and any
+    other named remote have no lookup. Only an operation journalled before the field existed uses ``remote``.
     """
     journal = OperationJournal(repository_root)
     items: list[ReconcileItem] = []
@@ -504,11 +615,12 @@ def reconcile(
             op = journal.get(chosen.operation_key) or chosen
             before = op.state
             pr_id: str | None = None
+            lookup_remote = _recorded_remote(repository_root, op, remote) if recorded else remote
             if op.state not in ("attempted", "ambiguous"):
                 detail = f"nothing to reconcile: the operation is {op.state}"
             elif op.action == "transition_issue":
                 detail = "a transition to a named state is safe to repeat: the next issue-transition sends it again"
-            elif remote is None or not remote.can_lookup:
+            elif lookup_remote is None or not lookup_remote.can_lookup:
                 op = _update(journal, op, state="ambiguous")
                 detail = (
                     "no remote lookup is available: check the remote for a PR from "
@@ -516,7 +628,7 @@ def reconcile(
                 )
             else:
                 try:
-                    found = remote.find_pr(op.target)
+                    found = lookup_remote.find_pr(op.target)
                 except Exception as exc:
                     found = None
                     detail = f"lookup failed ({type(exc).__name__}: {exc}); left {op.state}"
@@ -555,6 +667,7 @@ __all__ = [
     "OperationAction",
     "OperationJournal",
     "OperationJournalError",
+    "OperationKeyError",
     "OperationState",
     "ReconcileItem",
     "ReconcileReport",
@@ -567,6 +680,8 @@ __all__ = [
     "project_name",
     "reconcile",
     "remote_for",
+    "resolve_by_operator",
+    "resolve_operation_key",
     "submit",
     "write_json_atomic",
 ]
