@@ -49,6 +49,7 @@ from ananke.plexus.tensegrity.models import (
     STORE_INDEX_SCHEMA,
     ArtifactKind,
     ArtifactPin,
+    RecordCheck,
     ReleaseRecord,
     StoreIndexEntry,
     Verification,
@@ -435,6 +436,28 @@ def _plexus_finding(
     )
 
 
+def _tagged(
+    findings: list[VerificationFinding], *, check: str, run_id: str | None
+) -> list[VerificationFinding]:
+    """The findings, each saying which check produced it and which record run it belongs to (kept when set)."""
+    return [
+        f.model_copy(update={"check": f.check or check, "run_id": f.run_id or run_id})
+        for f in findings
+    ]
+
+
+def _once(findings: list[VerificationFinding]) -> list[VerificationFinding]:
+    """Each finding once per (code, artifact, run): the first one is kept, verbatim."""
+    seen: set[tuple[str, str, str | None]] = set()
+    out: list[VerificationFinding] = []
+    for f in findings:
+        key = (f.code, f.artifact, f.run_id)
+        if key not in seen:
+            seen.add(key)
+            out.append(f)
+    return out
+
+
 def _locate(target: Path, store: TensegrityStore | None) -> Path:
     """An absolute path for ``target``: as given, else under the project root, else under the store root (the form
     index entries use)."""
@@ -716,6 +739,9 @@ def verify_record(target: Path, *, store: TensegrityStore | None = None) -> Veri
     if record is not None:
         samya_status, samya_findings = _check_samya(record, record_dir, store)
         findings += samya_findings
+    findings = _once(
+        _tagged(findings, check="record", run_id=None if record is None else record.run_id)
+    )
     return Verification(
         status=worst_status(record_seal, dhrithi_status, samya_status),
         target=str(record_dir),
@@ -727,6 +753,20 @@ def verify_record(target: Path, *, store: TensegrityStore | None = None) -> Veri
         samya_status=samya_status,
         manifest_id=manifest_id,
         findings=findings,
+    )
+
+
+def _event_pin_name(record: ReleaseRecord, event: dict[str, Any]) -> str:
+    """The name the record pins this very event under (so a finding about it reads the same in the record check
+    and the join), else ``decision``."""
+    dhrithi = _optional.require("dhrithi")
+    try:
+        digest = dhrithi.artifact_digest("decision_event", event)
+    except dhrithi.DhrithiError:
+        return "decision"
+    return next(
+        (p.name for p in record.artifacts if p.kind == "decision_event" and p.sha256 == digest),
+        "decision",
     )
 
 
@@ -771,7 +811,10 @@ def _decision_join(
         (folder / "decision.json").write_text(json.dumps(event), encoding="utf-8")
         pins.append(
             ArtifactPin(
-                name="decision", kind="decision_event", sha256="0" * 64, path="decision.json"
+                name=_event_pin_name(record, event),
+                kind="decision_event",
+                sha256="0" * 64,
+                path="decision.json",
             )
         )
         try:
@@ -827,7 +870,12 @@ def _coverage_identity(
             status="integrity_conflict",
             code=reason.code,
             artifact="receipt",
-            message=f"assess_coverage: {reason.field} is {reason.found!r}, the bundle has {reason.expected!r}",
+            message=(
+                "assess_coverage (run by verify --decision only, because Dhrithi's verifier joins a receipt to a "
+                f"bundle by digest alone, its open question 20): {reason.field} is {reason.found!r}, "
+                f"the bundle has {reason.expected!r}"
+            ),
+            check="assess_coverage",
             expected={"field": reason.field, "value": reason.expected},
             actual={"value": reason.found},
         )
@@ -837,16 +885,107 @@ def _coverage_identity(
     return ("integrity_conflict" if findings else "verified"), findings
 
 
-def verify_decision(event: Mapping[str, Any], *, store: TensegrityStore) -> Verification:
-    """Resolve the release a decision event belongs to by the event's ``bundle_sha256`` and ``deployment_id``,
-    then :func:`verify_record` it and check the event replays under that bundle (Dhrithi join). No match is
-    ``missing_evidence`` with a finding naming the expected identity.
+def _check_entry(
+    entry: StoreIndexEntry, event: dict[str, Any], store: TensegrityStore
+) -> tuple[RecordCheck, list[VerificationFinding]]:
+    """One matching record: :func:`verify_record`, then the Dhrithi join and the coverage identity check. Every
+    finding carries the record's run and the check that produced it."""
+    identity = {
+        "bundle_sha256": event["bundle_sha256"],
+        "deployment_id": event["deployment_id"],
+        "release_id": event["release_id"],
+    }
+
+    def unresolved(
+        status: VerificationStatus, finding: VerificationFinding
+    ) -> tuple[RecordCheck, list[VerificationFinding]]:
+        check = RecordCheck(
+            run_id=entry.run_id,
+            release_id=entry.release_id,
+            record_path=entry.record_path,
+            record_sha256=entry.record_sha256,
+            status=status,
+            record_seal=status,
+        )
+        return check, _tagged([finding], check="resolve", run_id=entry.run_id)
+
+    records_root = Path(os.path.realpath(store.project_root / RECORDS_DIR))
+    record_dir = Path(os.path.realpath(store.root / entry.record_path))
+    if not record_dir.is_relative_to(records_root) or record_dir == records_root:
+        return unresolved(
+            "invalid_evidence",
+            _plexus_finding(
+                "invalid_evidence",
+                "unsafe_record_path",
+                "index.json",
+                "the index entry names a path outside the store's records",
+                {"record_path": entry.record_path},
+            ),
+        )
+    if not record_dir.is_dir():
+        return unresolved(
+            "missing_evidence",
+            _plexus_finding(
+                "missing_evidence",
+                "record_missing",
+                entry.record_path,
+                "the index names a record directory that is not there",
+                identity | {"record_sha256": entry.record_sha256},
+            ),
+        )
+    base = verify_record(record_dir, store=store)
+    findings = _tagged(base.findings, check="record", run_id=entry.run_id)
+    join_status: VerificationStatus | None = None
+    coverage_status: VerificationStatus | None = None
+    try:
+        record = store.read_record(record_dir)
+    except InvalidInputError:
+        record = None
+    if record is not None:
+        join_status, join_findings, bundle_doc, receipt_docs = _decision_join(
+            record_dir, record, event
+        )
+        findings += _tagged(join_findings, check="decision_join", run_id=entry.run_id)
+        coverage_status, coverage_findings = _coverage_identity(bundle_doc, receipt_docs, event)
+        findings += _tagged(coverage_findings, check="assess_coverage", run_id=entry.run_id)
+    dhrithi_status = worst_status(base.dhrithi_status, join_status, coverage_status)
+    check = RecordCheck(
+        run_id=entry.run_id,
+        release_id=entry.release_id,
+        record_path=entry.record_path,
+        record_sha256=base.record_sha256,
+        status=worst_status(base.record_seal, dhrithi_status, base.samya_status),
+        record_seal=base.record_seal,
+        dhrithi_status=dhrithi_status,
+        samya_status=base.samya_status,
+        manifest_id=base.manifest_id,
+    )
+    return check, findings
+
+
+def _worst_present(*statuses: VerificationStatus | None) -> VerificationStatus | None:
+    """The worst of the statuses given, or None when every one is None (unlike :func:`worst_status`)."""
+    return worst_status(*statuses) if any(s is not None for s in statuses) else None
+
+
+def verify_decision(
+    event: Mapping[str, Any], *, store: TensegrityStore, run_id: str | None = None
+) -> Verification:
+    """Resolve every record a decision event belongs to by the event's ``bundle_sha256`` and ``deployment_id``
+    (only ``run_id``'s when given), then for each: :func:`verify_record` it and check the event replays under its
+    bundle (Dhrithi join). No match is ``missing_evidence`` with a ``release_not_found`` finding naming the expected
+    identity.
 
     The event is first validated by ``dhrithi.validate`` (an invalid one is ``invalid_evidence`` with Dhrithi's
     issues). The join is Dhrithi's verifier over the record's bundle, its receipts and the event; release and
-    subject agreement come from ``dhrithi.assess_coverage`` (see :func:`_coverage_identity`). ``dhrithi_status`` is
-    the worst of the record's manifest check, the join and that coverage check. ``target`` is the event's span id
-    ``dhrithi:<producer>:<event_id>``.
+    subject agreement come from ``dhrithi.assess_coverage`` (see :func:`_coverage_identity`). A record's
+    ``dhrithi_status`` is the worst of its manifest check, the join and that coverage check.
+
+    ``records`` lists each record checked (newest first) with its own statuses; every finding carries its record's
+    ``run_id`` and the ``check`` that produced it, once per (code, artifact, run). The top-level statuses are the
+    worst across the records, and ``release_id``, ``record_sha256`` and ``manifest_id`` are those of the first
+    record with the worst status, so one older bad record is never hidden behind a newer good one. ``target`` is
+    the event's span id ``dhrithi:<producer>:<event_id>``.
     """
     dhrithi = _optional.require("dhrithi")
     if not isinstance(event, Mapping):
@@ -875,17 +1014,28 @@ def verify_decision(event: Mapping[str, Any], *, store: TensegrityStore) -> Veri
                     artifact="decision",
                     message=issue.message,
                     expected={"path": issue.path},
+                    check="resolve",
                 )
                 for issue in report.issues
             ],
         )
-    identity = {
+    identity: dict[str, Any] = {
         "bundle_sha256": doc["bundle_sha256"],
         "deployment_id": doc["deployment_id"],
         "release_id": doc["release_id"],
     }
     entries = store.resolve(bundle_sha256=doc["bundle_sha256"], deployment_id=doc["deployment_id"])
-    if not entries:
+    if run_id is not None:
+        identity["run_id"] = run_id
+        entries = [e for e in entries if e.run_id == run_id]
+    paths: set[str] = set()
+    matching: list[StoreIndexEntry] = []
+    for entry in entries:  # newest first; one check per record directory
+        if entry.record_path not in paths:
+            paths.add(entry.record_path)
+            matching.append(entry)
+    if not matching:
+        message = "no release record in the store for the event's bundle digest and deployment"
         return Verification(
             status="missing_evidence",
             target=target,
@@ -897,76 +1047,31 @@ def verify_decision(event: Mapping[str, Any], *, store: TensegrityStore) -> Veri
                     "missing_evidence",
                     "release_not_found",
                     "decision",
-                    "no release record in the store for the event's bundle digest and deployment",
+                    message if run_id is None else f"{message} with run id {run_id!r}",
                     identity,
-                )
+                ).model_copy(update={"check": "resolve"})
             ],
         )
-    entry = entries[0]
-    records_root = Path(os.path.realpath(store.project_root / RECORDS_DIR))
-    record_dir = Path(os.path.realpath(store.root / entry.record_path))
-    if not record_dir.is_relative_to(records_root) or record_dir == records_root:
-        return Verification(
-            status="invalid_evidence",
-            target=target,
-            release_id=entry.release_id,
-            deployment_id=entry.deployment_id,
-            record_seal="invalid_evidence",
-            findings=[
-                _plexus_finding(
-                    "invalid_evidence",
-                    "unsafe_record_path",
-                    "index.json",
-                    "the index entry names a path outside the store's records",
-                    {"record_path": entry.record_path},
-                )
-            ],
-        )
-    if not record_dir.is_dir():
-        return Verification(
-            status="missing_evidence",
-            target=target,
-            release_id=entry.release_id,
-            deployment_id=entry.deployment_id,
-            record_sha256=entry.record_sha256,
-            record_seal="missing_evidence",
-            findings=[
-                _plexus_finding(
-                    "missing_evidence",
-                    "record_missing",
-                    entry.record_path,
-                    "the index names a record directory that is not there",
-                    identity | {"record_sha256": entry.record_sha256},
-                )
-            ],
-        )
-    base = verify_record(record_dir, store=store)
-    findings = list(base.findings)
-    join_status: VerificationStatus | None = None
-    coverage_status: VerificationStatus | None = None
-    try:
-        record = store.read_record(record_dir)
-    except InvalidInputError:
-        record = None
-    if record is not None:
-        join_status, join_findings, bundle_doc, receipt_docs = _decision_join(
-            record_dir, record, doc
-        )
-        findings += join_findings
-        coverage_status, coverage_findings = _coverage_identity(bundle_doc, receipt_docs, doc)
-        findings += coverage_findings
-    dhrithi_status = worst_status(base.dhrithi_status, join_status, coverage_status)
+    checks: list[RecordCheck] = []
+    findings: list[VerificationFinding] = []
+    for entry in matching:
+        check, entry_findings = _check_entry(entry, doc, store)
+        checks.append(check)
+        findings += entry_findings
+    status = worst_status(*(c.status for c in checks))
+    decider = next(c for c in checks if c.status == status)
     return Verification(
-        status=worst_status(base.record_seal, dhrithi_status, base.samya_status),
+        status=status,
         target=target,
-        release_id=entry.release_id,
-        deployment_id=entry.deployment_id,
-        record_sha256=base.record_sha256,
-        record_seal=base.record_seal,
-        dhrithi_status=dhrithi_status,
-        samya_status=base.samya_status,
-        manifest_id=base.manifest_id,
-        findings=findings,
+        release_id=decider.release_id,
+        deployment_id=doc["deployment_id"],
+        record_sha256=decider.record_sha256,
+        record_seal=_worst_present(*(c.record_seal for c in checks)),
+        dhrithi_status=_worst_present(*(c.dhrithi_status for c in checks)),
+        samya_status=_worst_present(*(c.samya_status for c in checks)),
+        manifest_id=decider.manifest_id,
+        findings=_once(findings),
+        records=checks,
     )
 
 

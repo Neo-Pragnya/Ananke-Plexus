@@ -354,24 +354,39 @@ def record_command(
 # ── ananke tensegrity verify ────────────────────────────────────────────────────────────────────
 
 
+def _finding_codes(findings: list[Any]) -> str:
+    """Finding codes in order; a finding the record directory check does not make says which check made it."""
+    return ", ".join(
+        f.code if f.check in (None, "record", "resolve") else f"{f.code} ({f.check})"
+        for f in findings
+    )
+
+
 @tensegrity_app.command("verify")
 def verify_command(
     target: Path | None = typer.Argument(None, help="A record directory or its record.json"),
     decision: Path | None = typer.Option(
         None,
         "--decision",
-        help="Instead: resolve and verify the release this decision event belongs to",
+        help="Instead: resolve and verify every record this decision event belongs to",
+    ),
+    run_id: str | None = typer.Option(
+        None, "--run-id", help="With --decision: check only the record of this run"
     ),
     project: Path = _PROJECT,
     as_json: bool = _JSON,
 ) -> None:
     """Verify a release record offline through the packages: the record seal, the Dhrithi manifest and the SAMYA
-    result seal. Statuses are verbatim (verified, missing_evidence, invalid_evidence, integrity_conflict). Exit 1
-    unless verified."""
+    result seal. Statuses are verbatim (verified, missing_evidence, invalid_evidence, integrity_conflict). With
+    --decision, every record of the event's bundle digest and deployment is checked and the worst status wins.
+    Exit 1 unless verified."""
     if (target is None) == (decision is None):
         typer.echo(
             "error: give a record TARGET or --decision EVENT.json, not both (USAGE)", err=True
         )
+        raise typer.Exit(2)
+    if run_id is not None and decision is None:
+        typer.echo("error: --run-id goes with --decision (USAGE)", err=True)
         raise typer.Exit(2)
     _require("verify")
     from ananke.plexus.tensegrity.errors import TensegrityError
@@ -380,25 +395,37 @@ def verify_command(
     store = TensegrityStore.for_project(project)
     try:
         if decision is not None:
-            result = verify_decision(_read_object(decision), store=store)
+            result = verify_decision(_read_object(decision), store=store, run_id=run_id)
         else:
             result = verify_record(cast(Path, target), store=store)
     except TensegrityError as exc:
         _fail(exc)
-    _emit(
-        result,
-        as_json,
-        f"{result.target}: {result.status}",
-        {
-            "release_id": result.release_id or "-",
-            "deployment_id": result.deployment_id or "-",
-            "record seal": result.record_seal or "-",
-            "dhrithi": result.dhrithi_status or "-",
-            "samya": result.samya_status or "-",
-            "findings": ", ".join(f.code for f in result.findings) or "-",
-        },
-        ok=result.status == "verified",
-    )
+    details: dict[str, Any] = {
+        "release_id": result.release_id or "-",
+        "deployment_id": result.deployment_id or "-",
+        "record seal": result.record_seal or "-",
+        "dhrithi": result.dhrithi_status or "-",
+        "samya": result.samya_status or "-",
+    }
+    if result.records:
+        for check in result.records:
+            details[f"run {check.run_id}"] = check.status
+        if len(result.records) > 1:
+            for check in result.records:
+                own = [f for f in result.findings if f.run_id == check.run_id]
+                details[f"findings {check.run_id}"] = _finding_codes(own) or "-"
+            rest = [
+                f for f in result.findings if f.run_id not in {c.run_id for c in result.records}
+            ]
+            if rest:
+                details["findings"] = _finding_codes(rest)
+        else:
+            details["findings"] = _finding_codes(result.findings) or "-"
+    else:
+        details["findings"] = _finding_codes(result.findings) or "-"
+    # the record path as given (relative stays relative), so the heading reads the same on every machine
+    heading = result.target if target is None else str(target)
+    _emit(result, as_json, f"{heading}: {result.status}", details, ok=result.status == "verified")
     if result.status != "verified":
         raise typer.Exit(1)
 
