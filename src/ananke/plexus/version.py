@@ -1,3 +1,3 @@
 """Package version."""
 
-__version__ = "0.3.46"
+__version__ = "0.3.47"
