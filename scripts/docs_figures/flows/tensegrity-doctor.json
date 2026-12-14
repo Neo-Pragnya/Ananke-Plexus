@@ -22,11 +22,11 @@
     },
     {
       "title": "Switch SAMYA off",
-      "text": "ANANKE_TENSEGRITY_DISABLE=samya; --strict exits 2 unless both are usable"
+      "text": "with --strict, doctor exits 2 when a package is off"
     },
     {
       "title": "What a command says",
-      "text": "a command that needs SAMYA stops with EXTRA_NOT_INSTALLED and the install hint"
+      "text": "forecast stops with EXTRA_NOT_INSTALLED and a hint"
     }
   ],
   "session": [

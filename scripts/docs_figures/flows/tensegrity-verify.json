@@ -79,10 +79,10 @@
       "exit": 0
     },
     {
-      "cmd": "python -c \"import json; p='.ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered/bundle.json'; b=json.load(open(p)); b['rules'][0]['limit_inclusive'] = 4; json.dump(b, open(p, 'w'))\"",
+      "cmd": "perl -pi -e 's/\"limit_inclusive\": 3/\"limit_inclusive\": 4/' .ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered/bundle.json",
       "step": 2,
-      "output": [],
-      "exit": 0
+      "exit": 0,
+      "output": []
     },
     {
       "cmd": "ananke tensegrity verify --decision decision.json",
