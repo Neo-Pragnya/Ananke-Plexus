@@ -1,0 +1,22 @@
+{
+  "schema": "dhrithi.decision/1",
+  "producer": "fixture-runtime",
+  "deployment_id": "guide-canary-01",
+  "subject": "guide-agent",
+  "release_id": "guide-r7",
+  "bundle_sha256": "259b66771e8aa8cc1b08abb77c9967033f96b405f8a653c76dff8cb69d0e1ae7",
+  "event_id": "evt-004",
+  "run_id": "guide-17",
+  "trace_id": "trace-17",
+  "rule_id": "retrieval-attempt-ceiling",
+  "time": "2026-01-01T00:00:09Z",
+  "action_id": "action-004",
+  "operation": "retrieve",
+  "scope": "root_run",
+  "unit": "reserved_attempts",
+  "enforcement_point": "before_dispatch",
+  "current": 3,
+  "requested_increment": 1,
+  "limit_inclusive": 3,
+  "action": "reject_before_dispatch"
+}

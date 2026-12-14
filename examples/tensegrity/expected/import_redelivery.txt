@@ -1,0 +1,12 @@
+delivery 1: accepted  delivered 62ae4535db6b…  span dhrithi:fixture-runtime:evt-004
+delivery 2: duplicate delivered 62ae4535db6b…  span dhrithi:fixture-runtime:evt-004
+delivery 3: conflict  delivered df5a0c01b18c…  span None
+loss: conflict_not_imported (evt-004)
+trace written to .ananke/traces/guide-run-1.json
+spans in the trace: 1
+  policy span retrieval-attempt-ceiling
+  dhrithi.event_id = evt-004
+  dhrithi.release_id = guide-r7
+  dhrithi.action = reject_before_dispatch
+  dhrithi.import_status = accepted
+  dhrithi.payload_sha256 = 62ae4535db6b…

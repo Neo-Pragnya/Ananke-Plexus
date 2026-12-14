@@ -1,0 +1,5 @@
+case stale, case_input_sha256 c5d5dc55ed45…
+baseline outcome fail  (case input c5d5dc55ed45…)  forecast recovered 15 of 30, decided_by capacity_bound
+fixed    outcome pass  (case input c5d5dc55ed45…)  forecast recovered 0 of 30, decided_by ineligible
+forecasts: same model True, same scenario False, changed recovered, unmet, limiting
+deltas: {"recovered": -15, "unmet": 15}

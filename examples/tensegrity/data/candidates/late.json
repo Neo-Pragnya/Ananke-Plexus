@@ -1,0 +1,48 @@
+{
+  "schema": "dhrithi.regression-candidate/1",
+  "candidate_id": "late",
+  "synthetic_request": "Find guide section G-17",
+  "incident": {
+    "incident_ids": [
+      "synthetic-late"
+    ],
+    "run_id": "run-late",
+    "release_id": "guide-r7",
+    "bundle_sha256": "259b66771e8aa8cc1b08abb77c9967033f96b405f8a653c76dff8cb69d0e1ae7"
+  },
+  "raw": {
+    "id": "late",
+    "events": [
+      {
+        "id": "e1",
+        "kind": "tool",
+        "tool": "primary",
+        "result": "timeout",
+        "second": 3
+      },
+      {
+        "id": "e2",
+        "kind": "tool",
+        "tool": "mirror",
+        "result": "found",
+        "second": 48,
+        "revision": "r7",
+        "section": "G-17"
+      }
+    ],
+    "known_sections": [
+      "G-17"
+    ],
+    "rules": {
+      "max_calls": 3,
+      "allowed": [
+        "primary",
+        "mirror"
+      ],
+      "deadline_s": 45,
+      "guide_revision": "r7"
+    },
+    "expected": "fail",
+    "native_expected": "pass"
+  }
+}

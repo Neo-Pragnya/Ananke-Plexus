@@ -140,3 +140,21 @@ clean:
 	rm -rf build dist .pytest_cache .mypy_cache .ruff_cache htmlcov \
 	       trivy-report.txt trivy-report.json trivy-results.sarif site/ \
 	       $(ACCEPTANCE_VENV) acceptance/report
+
+# ── Docs figures, walkthroughs and checked examples (SAMYA and Dhrithi; scripts/docs_figures/README.md) ───
+# Generated from real runs of Plexus with the tensegrity extra installed (`uv sync --all-extras`).
+# tests/unit/test_docs_figures.py and tests/unit/test_tensegrity_examples.py run the two checks under pytest.
+.PHONY: docs-figures docs-figures-check examples-check examples-update
+DOCS_PYTHON ?= $(UV) run python
+# Regenerate docs/assets/figures, docs/assets/flows/tensegrity-*.svg and examples/tensegrity/data from fresh runs
+docs-figures:
+	$(DOCS_PYTHON) scripts/docs_figures/build.py write
+# Regenerate into a temp folder and re-run every walkthrough command; fail on any difference
+docs-figures-check:
+	$(DOCS_PYTHON) scripts/docs_figures/build.py check
+# Run every example in examples/tensegrity/ and every checked code block in docs/; fail on any difference
+examples-check:
+	$(DOCS_PYTHON) scripts/docs_figures/build.py examples
+# Rewrite examples/tensegrity/expected/*.txt and the checked doc blocks from fresh runs (review the diff)
+examples-update:
+	$(DOCS_PYTHON) scripts/docs_figures/build.py examples --update

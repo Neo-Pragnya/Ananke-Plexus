@@ -1,0 +1,106 @@
+{
+  "id": "tensegrity-doctor",
+  "title": "Check the optional packages",
+  "subtitle": "ananke tensegrity doctor, then the same with SAMYA switched off (real output)",
+  "width": 1200,
+  "term_ratio": 0.76,
+  "rows": 22,
+  "files": {
+    "model.json": "examples/tensegrity/data/model.json",
+    "scenario-r7.json": "examples/tensegrity/data/scenario-r7.json"
+  },
+  "hide": [
+    {
+      "match": "files sha256",
+      "why": "differs by platform and package build"
+    }
+  ],
+  "steps": [
+    {
+      "title": "Both packages",
+      "text": "installed, in the supported range, not switched off"
+    },
+    {
+      "title": "Switch SAMYA off",
+      "text": "with --strict, doctor exits 2 when a package is off"
+    },
+    {
+      "title": "What a command says",
+      "text": "forecast stops with EXTRA_NOT_INSTALLED and a hint"
+    }
+  ],
+  "session": [
+    {
+      "cmd": "ananke tensegrity doctor",
+      "step": 0,
+      "output": [
+        "✓ samya: 0.1.1 installed",
+        "┏━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓",
+        "┃ Field        ┃ Value                                                            ┃",
+        "┡━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩",
+        "│ requirement  │ samya>=0.1.1,<0.2                                                │",
+        "│ version      │ 0.1.1                                                            │",
+        "│ in range     │ yes                                                              │",
+        "│ disabled     │ no                                                               │",
+        "⋯ files sha256: not shown (differs by platform and package build)",
+        "└──────────────┴──────────────────────────────────────────────────────────────────┘",
+        "✓ dhrithi: 0.1.1 installed",
+        "┏━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓",
+        "┃ Field        ┃ Value                                                            ┃",
+        "┡━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩",
+        "│ requirement  │ dhrithi>=0.1.1,<0.2                                              │",
+        "│ version      │ 0.1.1                                                            │",
+        "│ in range     │ yes                                                              │",
+        "│ disabled     │ no                                                               │",
+        "⋯ files sha256: not shown (differs by platform and package build)",
+        "└──────────────┴──────────────────────────────────────────────────────────────────┘"
+      ],
+      "exit": 0
+    },
+    {
+      "cmd": "ANANKE_TENSEGRITY_DISABLE=samya ananke tensegrity doctor --strict",
+      "step": 1,
+      "show_exit": true,
+      "keep": [
+        [
+          0,
+          9
+        ]
+      ],
+      "output": [
+        "✗ samya: 0.1.1 installed, disabled by ANANKE_TENSEGRITY_DISABLE",
+        "┏━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓",
+        "┃ Field        ┃ Value                                                            ┃",
+        "┡━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩",
+        "│ requirement  │ samya>=0.1.1,<0.2                                                │",
+        "│ version      │ 0.1.1                                                            │",
+        "│ in range     │ yes                                                              │",
+        "│ disabled     │ yes                                                              │",
+        "⋯ files sha256: not shown (differs by platform and package build)",
+        "└──────────────┴──────────────────────────────────────────────────────────────────┘",
+        "✓ dhrithi: 0.1.1 installed",
+        "┏━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓",
+        "┃ Field        ┃ Value                                                            ┃",
+        "┡━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩",
+        "│ requirement  │ dhrithi>=0.1.1,<0.2                                              │",
+        "│ version      │ 0.1.1                                                            │",
+        "│ in range     │ yes                                                              │",
+        "│ disabled     │ no                                                               │",
+        "⋯ files sha256: not shown (differs by platform and package build)",
+        "└──────────────┴──────────────────────────────────────────────────────────────────┘"
+      ],
+      "exit": 2
+    },
+    {
+      "cmd": "ANANKE_TENSEGRITY_DISABLE=samya ananke tensegrity forecast --model model.json --scenario scenario-r7.json",
+      "step": 2,
+      "show_exit": true,
+      "output": [
+        "error: samya is disabled by ANANKE_TENSEGRITY_DISABLE; remove it from that variable to use it (EXTRA_NOT_INSTALLED)",
+        "hint: pip install \"ananke-plexus[samya]\""
+      ],
+      "exit": 2
+    }
+  ],
+  "font_size": 13.5
+}

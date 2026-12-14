@@ -1,0 +1,11 @@
+as written: verified
+  record seal verified, dhrithi verified, samya verified
+limit changed from 3 to 4: integrity_conflict
+  record seal verified, dhrithi integrity_conflict, samya verified
+  finding digest_mismatch (dhrithi, bundle)
+  finding dependency_mismatch (dhrithi, receipt)
+  finding receipt_bundle_mismatch (dhrithi, receipt)
+  finding bundle_missing (dhrithi, decision-01)
+trace.json deleted: missing_evidence
+  record seal verified, dhrithi missing_evidence, samya verified
+  finding artifact_missing (dhrithi, trace)

@@ -1,0 +1,97 @@
+{
+  "id": "tensegrity-record",
+  "title": "Record a release: three verdicts and a gate",
+  "subtitle": "ananke tensegrity record on the guide's files in examples/tensegrity/data (real output)",
+  "width": 1200,
+  "term_ratio": 0.76,
+  "rows": 22,
+  "files": {
+    ".": "examples/tensegrity/data"
+  },
+  "hide": [
+    {
+      "match": "record_sha256",
+      "why": "differs by platform and package build"
+    }
+  ],
+  "steps": [
+    {
+      "title": "The recovered case",
+      "text": "authority supported, forecast partial, outcome pass: gate PASS, exit 0"
+    },
+    {
+      "title": "The late case",
+      "text": "the domain oracle fails: gate BLOCK, exit 1; the record is still written"
+    },
+    {
+      "title": "SAMYA switched off",
+      "text": "feasibility is recorded as extra_missing; the gate does not change"
+    }
+  ],
+  "session": [
+    {
+      "cmd": "ananke tensegrity record --release-id guide-r7 --deployment-id guide-canary-01 --requirement-id GUIDE-17 --requirements requirements.json --receipt receipt.json --decision decision.json --model model.json --scenario scenario-r7.json --trace traces/recovered.json --case candidates/recovered.json --run-id run-recovered",
+      "step": 0,
+      "show_exit": true,
+      "output": [
+        "✓ release guide-r7 at guide-canary-01: PASS",
+        "┏━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓",
+        "┃ Field         ┃ Value                                                             ┃",
+        "┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩",
+        "│ authority     │ supported                                                         │",
+        "│ feasibility   │ partial                                                           │",
+        "│ outcome       │ pass                                                              │",
+        "│ gate          │ PASS                                                              │",
+        "│ failed        │ -                                                                 │",
+        "│ missing       │ -                                                                 │",
+        "⋯ record_sha256: not shown (differs by platform and package build)",
+        "│ record        │ .ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered │",
+        "└───────────────┴───────────────────────────────────────────────────────────────────┘"
+      ],
+      "exit": 0
+    },
+    {
+      "cmd": "ananke tensegrity record --release-id guide-r7 --deployment-id guide-canary-01 --requirement-id GUIDE-17 --requirements requirements.json --receipt receipt.json --decision decision.json --model model.json --scenario scenario-r7.json --trace traces/late.json --case candidates/late.json --run-id run-late",
+      "step": 1,
+      "show_exit": true,
+      "output": [
+        "✗ release guide-r7 at guide-canary-01: BLOCK",
+        "┏━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓",
+        "┃ Field         ┃ Value                                                            ┃",
+        "┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩",
+        "│ authority     │ supported                                                        │",
+        "│ feasibility   │ partial                                                          │",
+        "│ outcome       │ fail                                                             │",
+        "│ gate          │ BLOCK                                                            │",
+        "│ failed        │ outcome.domain_oracle                                            │",
+        "│ missing       │ -                                                                │",
+        "⋯ record_sha256: not shown (differs by platform and package build)",
+        "│ record        │ .ananke/tensegrity/records/guide-r7/guide-canary-01/run-late     │",
+        "└───────────────┴──────────────────────────────────────────────────────────────────┘"
+      ],
+      "exit": 1
+    },
+    {
+      "cmd": "ANANKE_TENSEGRITY_DISABLE=samya ananke tensegrity record --release-id guide-r7 --deployment-id guide-canary-01 --requirement-id GUIDE-17 --requirements requirements.json --receipt receipt.json --decision decision.json --model model.json --scenario scenario-r7.json --trace traces/recovered.json --case candidates/recovered.json --run-id run-samya-off",
+      "step": 2,
+      "show_exit": true,
+      "output": [
+        "✓ release guide-r7 at guide-canary-01: PASS",
+        "┏━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓",
+        "┃ Field         ┃ Value                                                             ┃",
+        "┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩",
+        "│ authority     │ supported                                                         │",
+        "│ feasibility   │ extra_missing                                                     │",
+        "│ outcome       │ pass                                                              │",
+        "│ gate          │ PASS                                                              │",
+        "│ failed        │ -                                                                 │",
+        "│ missing       │ -                                                                 │",
+        "⋯ record_sha256: not shown (differs by platform and package build)",
+        "│ record        │ .ananke/tensegrity/records/guide-r7/guide-canary-01/run-samya-off │",
+        "└───────────────┴───────────────────────────────────────────────────────────────────┘"
+      ],
+      "exit": 0
+    }
+  ],
+  "font_size": 13.5
+}

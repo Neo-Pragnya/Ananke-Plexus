@@ -1,0 +1,11 @@
+case         authority  feasibility                   outcome  gate
+recovered    supported  partial 15/30 capacity_bound  pass     PASS
+late         supported  partial 15/30 capacity_bound  fail     BLOCK
+             domain oracle reasons: after_deadline, no_valid_timely_recovery
+             gate failed: outcome.domain_oracle; missing: -
+stale        supported  partial 0/30 ineligible       fail     BLOCK
+             domain oracle reasons: stale_revision, no_valid_timely_recovery
+             gate failed: outcome.domain_oracle; missing: -
+unrecovered  supported  partial 15/30 capacity_bound  fail     BLOCK
+             domain oracle reasons: no_valid_timely_recovery
+             gate failed: outcome.failure_recognition, outcome.domain_oracle; missing: outcome.causal_recovery
