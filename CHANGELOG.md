@@ -8,6 +8,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — [SemVer](ht
 
 ## [Unreleased]
 
+### Security
+- The development lock (`uv.lock`) moves filelock, which virtualenv brings into the dev tools (and datasets,
+  huggingface-hub and cachecontrol into some extras), from 4.2.6 to 4.3.3. pip-audit reported 30 advisories against
+  4.2.6, numbered between CVE-2026-144333 and CVE-2026-144405 and all fixed by 4.3.0; the weekly `security` workflow
+  failed on them on 2026-12-07. Only the filelock entry of the lock changed. Ananke Plexus does not depend on
+  filelock itself.
+
 ---
 
 ## [0.3.46] — 2026-11-24
