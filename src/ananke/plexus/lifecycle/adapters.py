@@ -1,5 +1,6 @@
 """Lifecycle adapter execution helpers for local and remote-dry-run modes."""
 
+import json
 from base64 import b64encode
 from pathlib import Path
 
@@ -28,6 +29,20 @@ def _status_code(value: object) -> int:
         except ValueError:
             return 0
     return 0
+
+
+def _pull_request_id(body: object) -> str | None:
+    """The ``id`` of the pull request in a Bitbucket create response, or None when the body has none."""
+    if not isinstance(body, str) or not body.strip():
+        return None
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        return None
+    value = parsed.get("id") if isinstance(parsed, dict) else None
+    if value is None or isinstance(value, bool):
+        return None
+    return str(value)
 
 
 def _remote_live_policy(values: dict[str, str], service: str) -> tuple[bool, str]:
@@ -284,6 +299,9 @@ def remote_create_pr(
                 "elapsed_ms": elapsed_ms,
                 "retry_delays": retry_delays,
             }
+            pr_id = _pull_request_id(response.get("body"))
+            if pr_id is not None:
+                result["pr_id"] = pr_id
             append_remote_event(repository_root, "bitbucket", "pr-create", execution_mode, result)
             return result
         status_code = _status_code(response.get("status", 0))
