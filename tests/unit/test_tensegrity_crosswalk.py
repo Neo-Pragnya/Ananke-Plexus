@@ -19,8 +19,10 @@ from ananke.plexus.evals.models.trace import AgentTrace
 from ananke.plexus.tensegrity.crosswalk import (
     CROSSWALK_FILE,
     FIXTURE_DIGESTS,
+    TRACEABILITY_PAGE,
     check,
     load_crosswalk,
+    render_traceability,
     resolve_test_id,
 )
 from ananke.plexus.tensegrity.errors import InvalidInputError
@@ -31,19 +33,6 @@ GUIDE = REPO / "tests" / "fixtures" / "tensegrity" / "guide"
 LAB_CASES = ("late", "recovered", "stale", "unrecovered")
 NATIVE_DECISION = "Recognise a failed step and a later recovery in a synthetic guide trace"
 THIS = "tests/unit/test_tensegrity_crosswalk.py"
-
-#: Rows whose tests WP-A and WP-B write on their own branches; resolvable once the branches meet.
-PENDING_TEST_FILES = {
-    "tests/unit/test_tensegrity_import.py",
-    "tests/unit/test_tensegrity_store.py",
-    "tests/unit/test_tensegrity_evaluators.py",
-    "tests/unit/test_tensegrity_provenance.py",
-    "tests/unit/test_tensegrity_optional.py",
-    "tests/unit/test_tensegrity_forecast.py",
-    "tests/unit/test_tensegrity_record.py",
-    "tests/unit/test_tensegrity_replay.py",
-    "tests/unit/test_tensegrity_facade.py",
-}
 
 
 def _row(**kw: object) -> CrosswalkRow:
@@ -209,7 +198,7 @@ def test_shipped_crosswalk_covers_every_acceptance_id_of_this_release() -> None:
         "INT-GUIDE-AC01", "INT-GUIDE-AC02", "INT-GUIDE-AC03", "INT-GUIDE-AC04",
         "INT-QUALITY-AC01", "INT-QUALITY-AC02", "INT-QUALITY-AC04",
         "DHR-PROVENANCE-AC01", "DHR-PROVENANCE-AC02", "DHR-PROVENANCE-AC03",
-        "DHR-REGRESS-AC01", "DHR-REGRESS-AC02", "DHR-REGRESS-AC03",
+        "DHR-REGRESS-AC01",
         "DHR-BIND-AC03",
     }  # fmt: skip
     assert claimed <= ids
@@ -222,6 +211,8 @@ def test_shipped_crosswalk_records_every_deferred_item_as_specified() -> None:
         "DHR-SLO",
         "DHR-BIND-AC01",
         "DHR-BIND-AC02",
+        "DHR-REGRESS-AC02",
+        "DHR-REGRESS-AC03",
         "DHR-REGRESS-AC04",
         "INT-SEAMS",
         "INT-RECOVER",
@@ -232,21 +223,17 @@ def test_shipped_crosswalk_records_every_deferred_item_as_specified() -> None:
         assert words in decisions, words
 
 
-def test_shipped_crosswalk_findings_are_only_tests_pending_on_other_branches() -> None:
-    """On this branch the WP-A and WP-B rows name tests their branches add. Every other row resolves; once the
-    branches meet this test also fails for a pending row whose test name does not resolve."""
+def test_shipped_crosswalk_is_clean_and_its_page_is_fresh() -> None:
+    """Every claim resolves at its declared maturity: no findings, `--check` exits 0, the page is regenerated."""
     report = check(repo_root=REPO)
-    for finding in report.findings:
-        assert finding.code == "unresolved_test", finding
-        rows = [
-            r
-            for r in load_crosswalk().rows
-            if r.decision == finding.decision and r.spec_id == finding.spec_id
-        ]
-        assert rows, finding
-        for row in rows:
-            path = (row.test_id or "").split("::")[0]
-            assert path in PENDING_TEST_FILES and not (REPO / path).exists(), finding
+    assert report.findings == []
+    assert [r.maturity for r in report.rows] == [r.maturity for r in load_crosswalk().rows]
+    result = CliRunner().invoke(
+        app, ["tensegrity", "crosswalk", "--check", "--repo-root", str(REPO)]
+    )
+    assert result.exit_code == 0, result.output
+    page = (REPO / TRACEABILITY_PAGE).read_text(encoding="utf-8")
+    assert page == render_traceability(load_crosswalk())
 
 
 # ── test-id resolution and loading ──────────────────────────────────────────────────────────────
