@@ -11,7 +11,10 @@ already acted), the next attempt looks the result up instead of acting again, so
 two. `ananke lifecycle operations` lists the journal and `ananke lifecycle reconcile` resolves what is left open.
 Neither needs SAMYA or Dhrithi.
 
-<!-- FIGURE: lost-ack-one-pr -->
+![A lost acknowledgement ends in one pull request](../assets/figures/lost-ack-one-pr.svg)
+
+*The remote creates PR-1 but its answer is lost, so the journal stays `attempted`. The retry looks the pull request
+up instead of creating it again, and the operation ends `confirmed` with one pull request.*
 
 ## Operation keys and states
 
@@ -441,4 +444,81 @@ into the journal. A failure recorded there is retried.
 Live lookups exist for the local remote only in this release. Without a lookup, an operation whose outcome is
 unknown stays `ambiguous` rather than being created again.
 
-<!-- FIGURE: example/reconcile_lost_ack.py -->
+## A lost acknowledgement, from Python
+
+This example opens a pull request against a local remote that loses its answer, then reconciles and retries
+([`examples/tensegrity/reconcile_lost_ack.py`](https://github.com/Neo-Pragnya/Ananke-Plexus/blob/main/examples/tensegrity/reconcile_lost_ack.py)):
+
+<!-- example: tensegrity/reconcile_lost_ack.py -->
+```python
+"""A pull request whose acknowledgement is lost still ends as one pull request.
+
+Plexus writes each connector operation to a journal (.ananke/state/operations.json) before it calls the remote.
+Here a synthetic remote commits the pull request and then loses its answer: Plexus reports outcome_unknown and keeps
+the operation "attempted". reconcile looks the branch up instead of creating it again and confirms the pull
+request; a later retry replays it. Needs neither samya nor dhrithi.
+
+    pip install ananke-plexus
+    python reconcile_lost_ack.py
+"""
+
+import tempfile
+from pathlib import Path
+
+from ananke.plexus.lifecycle.operations import OperationJournal, reconcile
+from ananke.plexus.lifecycle.scm import create_pr
+
+
+class LostAnswerRemote:
+    """A remote with a lookup. Its first create commits the pull request, then the answer never arrives."""
+
+    can_lookup = True
+
+    def __init__(self) -> None:
+        self.prs: list[dict] = []
+        self.creates = 0
+
+    def find_pr(self, branch: str) -> dict | None:
+        return next((dict(pr) for pr in self.prs if pr["branch"] == branch), None)
+
+    def create_pr(self, title: str, branch: str) -> dict:
+        self.creates += 1
+        pr = {"pr_id": f"PR-{len(self.prs) + 1}", "title": title, "branch": branch}
+        self.prs.append(pr)
+        if self.creates == 1:
+            raise TimeoutError("acknowledgement lost after the remote committed")
+        return {"status": "created", **pr}
+
+
+remote = LostAnswerRemote()
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    first = create_pr(root, "Fix G-17", "feature/g-17", "g17", remote=remote)
+    (op,) = OperationJournal(root).all()
+    print(f"create_pr: {first['status']} ({first['error']})")
+    print(
+        f"journal:   {op.operation_key[:12]} {op.action} {op.target}: {op.state}, attempts {op.attempts}"
+    )
+
+    report = reconcile(root, remote=remote)
+    for item in report.items:
+        print(f"reconcile: {item.before} -> {item.after} ({item.pr_id})")
+
+    again = create_pr(root, "Fix G-17", "feature/g-17", "g17", remote=remote)
+    print(
+        f"retry:     {again['status']}, pr_id {again['pr_id']}, operation_state {again['operation_state']}"
+    )
+
+print(f"pull requests on the remote: {len(remote.prs)}; create calls: {remote.creates}")
+```
+
+It prints:
+
+<!-- expected: tensegrity/reconcile_lost_ack.py -->
+```text
+create_pr: outcome_unknown (TimeoutError: acknowledgement lost after the remote committed)
+journal:   092ad25b41bb create_pr feature/g-17: attempted, attempts 1
+reconcile: attempted -> confirmed (PR-1)
+retry:     idempotent_replay, pr_id PR-1, operation_state confirmed
+pull requests on the remote: 1; create calls: 1
+```

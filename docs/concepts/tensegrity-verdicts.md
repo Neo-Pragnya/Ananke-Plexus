@@ -13,7 +13,10 @@ The integration is called **tensegrity** in the command line (`ananke tensegrity
 its shape because each member carries its own load; none of them can stand in for another. The three verdicts work
 the same way.
 
-<!-- FIGURE: three-verdicts -->
+![Three verdicts and a gate for each recorded case](../assets/figures/tensegrity-three-verdicts.svg)
+
+*Each of the guide's four cases gets three separate verdicts (authority, feasibility, outcome). The gate reads only
+the four mandatory checks, never the SAMYA forecast.*
 
 ## Two packages, one place where they meet
 
@@ -167,7 +170,10 @@ The second row is a real zero, and it comes with its reason. The third row is no
 (`error_code: "EXTRA_NOT_INSTALLED"`). The release record is still written in the third case, with the same
 authority, outcome and gate.
 
-<!-- FIGURE: unknown-not-zero -->
+![Unknown feasibility is null, never 0](../assets/figures/tensegrity-unknown-not-zero.svg)
+
+*With SAMYA switched off, `feasibility.recovered` is `null` (`extra_missing`, nothing computed). With the mirror
+closed it is a computed `0` with its reason.*
 
 Package statuses and reason codes are kept verbatim. Plexus does not translate them into its own words:
 
@@ -245,6 +251,12 @@ recomputes it:
 - the digest of a sanitized case input (Dhrithi);
 - manifest verification (Dhrithi) and result-seal checks (SAMYA).
 
+The seal proves a record has not changed since it was written. It does not identify the inputs: it covers each
+package's installed-files digest (`files_sha256`), which differs by platform and package build, so the same inputs
+recorded on another machine seal differently. To ask whether two records describe the same release on the same
+case, compare their input and outcome digests (contract bundle, capacity model and scenario input, case input and
+trace).
+
 `ananke tensegrity verify` asks the packages, and reports their statuses unchanged.
 
 On the guide example, a clean record gives `status: "verified"` with `record_seal`, `dhrithi_status` and
@@ -254,7 +266,10 @@ gives `status: "integrity_conflict"`: the record seal still verifies, and Dhrith
 against `guide-r7` after `guide-r8` has been recorded. The full outputs are in the
 [reference](../reference/tensegrity.md#ananke-tensegrity-verify).
 
-<!-- FIGURE: late-event-resolution -->
+![A late decision event verifies against its own release](../assets/figures/tensegrity-late-event-resolution.svg)
+
+*Event evt-late-a arrives after release guide-r8 was recorded, yet `verify --decision` resolves it by its own
+bundle digest and deployment and verifies it against guide-r7.*
 <!-- FIGURE: tampered-record -->
 
 ## Where to go next

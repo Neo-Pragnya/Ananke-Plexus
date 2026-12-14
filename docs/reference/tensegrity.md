@@ -40,7 +40,7 @@ follows (checked on the guide example):
 | Command | With samya switched off |
 | --- | --- |
 | `record` | Records the release. Feasibility is `availability: "extra_missing"` with every number `null`, `error_code: "EXTRA_NOT_INSTALLED"` and the scenario's `route_mask` kept. Authority, outcome and gate are unchanged. |
-| `verify` | `samya -` (`samya_status: null`), with a `plexus` finding `extra_missing` (status `missing_evidence`, artifact `forecast`) when the record pins a forecast. The overall status is the worst of the record seal, the Dhrithi status and the SAMYA status, so it can still be `verified`, exit 0. Read the findings before relying on the forecast. |
+| `verify` | When the record pins a forecast: `samya_status: "missing_evidence"`, a `plexus` finding `extra_missing` (artifact `forecast`, with `expected` holding the extra, the install hint and the forecast's `result_sha256`), overall status `missing_evidence`, **exit 1**. A record that pins no forecast (one made with samya switched off) still verifies: `samya -`, exit 0. |
 | `replay` | Both outcomes as usual; both forecasts `extra_missing`, no `forecast_comparison`; the text output shows `forecast changed -`. |
 | `forecast` | `error: samya is disabled by ANANKE_TENSEGRITY_DISABLE; remove it from that variable to use it (EXTRA_NOT_INSTALLED)`, exit 2. |
 
@@ -132,9 +132,33 @@ be read back from its span. For v1 events this means `unmapped_field` and `times
 
 **One span per logical event per trace.** The first delivery of an event in one import adds its span, whether
 Dhrithi answers `accepted` or `duplicate`; the answer is in `dhrithi.import_status`. Later deliveries of the same
-event point at that span (`span_id`). A conflict adds no span (`span_id: null`). Each import writes the trace of
-`--run-id` from the events in that one file, replacing an earlier trace of the same run, so import a run's
-deliveries together.
+event point at that span (`span_id`). A conflict adds no span (`span_id: null`).
+
+**A later import merges into the run's trace.** When `.ananke/traces/<run-id>.json` already holds a trace this
+importer wrote, the next import into the same `--run-id` merges into it:
+
+- the spans already there are kept as they are, and spans of new events are appended in delivery order (importing
+  a file with a new event `evt-005` into the guide's `guide-run-1` gives `accepted 1` and a trace with the spans
+  for `evt-004` and `evt-005`, both `accepted`);
+- an event that already has a span adds no second one, but its status for this delivery is still reported (the
+  three deliveries above, imported into `guide-run-1`, give `duplicate 2`, `conflict 1`, and the span keeps
+  `dhrithi.import_status: accepted`);
+- a conflict is a `conflict_not_imported` loss and leaves the span unchanged;
+- `policy_hash` and the `mixed_bundles` loss are judged over the merged trace;
+- an import that adds nothing leaves the file byte for byte unchanged.
+
+The importer never merges into or overwrites a trace it did not write, and a different `--trace-id` for a run that
+already has one is refused. Both exit 2 with `INVALID_INPUT`. In the second command, `run-recovered.json` is an
+agent framework's export of the guide's recovered trace, and the error prints its full path:
+
+```text
+$ ananke tensegrity import-decisions --events data/decision.json --run-id guide-run-1 --trace-id other-trace
+error: run 'guide-run-1' already has trace 'guide-run-1', not 'other-trace' (INVALID_INPUT)
+[exit 2]
+$ ananke tensegrity import-decisions --events data/decision.json --run-id run-recovered
+error: …/.ananke/traces/run-recovered.json holds a trace this importer did not write; not merging into or overwriting it (INVALID_INPUT)
+[exit 2]
+```
 
 Where things go, relative to `--project`:
 
@@ -145,7 +169,7 @@ Where things go, relative to `--project`:
 | The trace | `.ananke/traces/<run-id>.json` |
 
 Three deliveries in one JSON Lines file (the guide event, the same event again, and a copy with another
-`action_id`), imported into a store that already holds the event:
+`action_id`), imported as a new run into a store that already holds the event:
 
 ```text
 $ ananke tensegrity import-decisions --events deliveries.jsonl --run-id guide-run-2
@@ -425,7 +449,11 @@ the project.
 The folder is written to a staging place first and moved into place whole, so a reader never sees half a record.
 The store sits outside `.ananke/evidence/`, so `ananke evidence prune` never removes it.
 
-**The record.** The recovered guide case (`run-recovered` in the [guide](../guides/samya-dhrithi.md#step-6-record-the-release)), as written to `record.json`:
+**The record.** The recovered guide case (`run-recovered` in the [guide](../guides/samya-dhrithi.md#step-6-record-the-release)), as written to `record.json`.
+Your `files_sha256` and `record_sha256` will differ: the seal covers each package's `files_sha256`, which depends on
+the platform and the package build, so the same inputs seal differently on another machine. Compare two records by
+their input and outcome digests (`authority.bundle_sha256`, `feasibility.model_sha256` and `input_sha256`,
+`outcome.case_input_sha256` and `trace_sha256`), never by `record_sha256`:
 
 ```json
 {
@@ -664,7 +692,7 @@ The store sits outside `.ananke/evidence/`, so `ananke evidence prune` never rem
 | `outcome` | Each mandatory outcome metric with the evaluator's own status (`source_status`), its reasons and missing checks, plus the case input and trace digests and whether the trace said it was complete |
 | `gate` | The verdict over the named mandatory checks (`passed`, `failed`, `missing`), and the advisory scores, which are never read |
 | `artifacts` | Every pinned file: name, kind, the identity digest of that kind (the package's own digest for package records, `result_sha256` for the forecast, `trace_sha256` for the trace, the case's `input_sha256`), and its path in the folder |
-| `record_sha256` | Plexus's seal: SHA-256 of the record's canonical JSON without `record_sha256` and `created_at` |
+| `record_sha256` | Plexus's seal: SHA-256 of the record's canonical JSON without `record_sha256` and `created_at`. It covers `packages[].files_sha256`, so it is not portable across platforms or package builds; compare records by their input and outcome digests |
 | `created_at` | When it was written; outside the seal |
 
 The Dhrithi manifest lists the same files, plus `record.json` itself under the name `record`. The bundle, receipt and
@@ -1125,7 +1153,24 @@ A row's effective maturity can be lower than the one written in the crosswalk:
 Without a repository (`--repo-root` pointing elsewhere), every claim above `specified` is unresolved. The generated
 [traceability page](tensegrity-traceability.md) shows every row with its owner, spec packet and test.
 
-<!-- AFTER-MERGE: real output of `ananke tensegrity crosswalk` (text) on the merged tree, after S2-C's crosswalk fixes. -->
+Run from the root of a checkout of this release:
+
+```text
+$ ananke tensegrity crosswalk
+✓ 48 crosswalk row(s), 0 finding(s)
+┏━━━━━━━━━━━┳━━━━━━━┓
+┃ Field     ┃ Value ┃
+┡━━━━━━━━━━━╇━━━━━━━┩
+│ verified  │ 38    │
+│ specified │ 10    │
+│ findings  │ -     │
+└───────────┴───────┘
+```
+
+`--check` exits 0 on this tree. The ten `specified` rows are planned work, written down so that it has an owner (for example "Project the code
+graph into a SAMYA capacity model" and "Enforce compiled obligations at a runtime adapter"). Run from a
+folder without the repository's `tests/`, the same command reports all 48 rows as `specified` with 45
+`unresolved_test` findings, and still exits 0 without `--check`.
 
 ## Record schemas
 
@@ -1230,7 +1275,7 @@ Every verdict's `availability` is one of `recorded`, `not_requested`, `extra_mis
 | `release_id`, `deployment_id`, `record_sha256`, `manifest_id` | The record verified |
 | `record_seal` | Plexus's check of its own record: the seal, and agreement with the store index, the manifest id and the manifest's digests of the pinned files |
 | `dhrithi_status` | Dhrithi's manifest verification, verbatim |
-| `samya_status` | The SAMYA seal check of the pinned forecast; `null` when none is pinned or samya is unavailable |
+| `samya_status` | The SAMYA seal check of the pinned forecast; `missing_evidence` when a forecast is pinned and samya is unavailable; `null` when none is pinned |
 | `findings` | Each: `source` (`dhrithi`, `samya`, `plexus`), `status`, `code`, `artifact`, `message`, `expected`, `actual` |
 
 ### PairedReplay
@@ -1299,4 +1344,75 @@ The [app facade](app-facade.md) has the run kind `tensegrity.record`. Its parame
 `BLOCK` record is still a `succeeded` run: the run did its job, and the verdict is in the record. Bad parameters
 fail the run with `INVALID_REQUEST`; a missing extra fails it with `EXTRA_NOT_INSTALLED`.
 
-<!-- FIGURE: example/first_record.py -->
+A complete example: record the guide's recovered case and print the three verdicts and the gate
+([`examples/tensegrity/first_record.py`](https://github.com/Neo-Pragnya/Ananke-Plexus/blob/main/examples/tensegrity/first_record.py)):
+
+<!-- example: tensegrity/first_record.py -->
+```python
+"""Record one release: three separate verdicts and a gate.
+
+The guide agent's release guide-r7 at deployment guide-canary-01, the recovered case. Plexus asks Dhrithi whether
+the runtime covers the rule (authority), SAMYA where the displaced demand can go (feasibility, simulated), and its
+own evaluators what was delivered (outcome); the gate reads only the mandatory checks. The record is written to a
+temporary project and sealed.
+
+    pip install "ananke-plexus[tensegrity]"
+    python first_record.py
+
+Every input in data/ is synthetic.
+"""
+
+import tempfile
+from pathlib import Path
+
+from ananke.plexus.tensegrity import RecordRequest, record_release
+
+DATA = Path(__file__).resolve().parent / "data"
+
+request = RecordRequest(
+    release_id="guide-r7",
+    deployment_id="guide-canary-01",
+    requirement_id="GUIDE-17",
+    run_id="run-recovered",
+    requirements=str(DATA / "requirements.json"),  # Dhrithi requirement set: at most 3 attempts
+    receipt=str(DATA / "receipt.json"),  # what the runtime claims to enforce
+    decisions=[str(DATA / "decision.json")],  # one decision the runtime made
+    model=str(DATA / "model.json"),  # SAMYA capacity model: the mirror
+    scenario=str(DATA / "scenario-r7.json"),  # 30 reads/min displaced, mirror allowed
+    trace=str(DATA / "traces" / "recovered.json"),  # what the agent did
+    case=str(DATA / "candidates" / "recovered.json"),  # what the domain oracle grades
+)
+
+with tempfile.TemporaryDirectory() as project:
+    outcome = record_release(request, project=Path(project))
+    record = outcome.record
+    a, f, o, g = record.authority, record.feasibility, record.outcome, record.gate
+
+    print(f"record written to {outcome.record_dir}")
+    print(
+        f"authority:   {a.status} (preventive rules covered {a.preventive_covered} of {a.preventive_total})"
+    )
+    print(
+        f"feasibility: {f.status}, recovered {f.recovered} of {f.demand} {f.unit}, decided_by {f.decided_by}"
+    )
+    print(f"outcome:     {o.status}")
+    for m in o.metrics:
+        print(f"  {m.metric_id}: {m.status}")
+    print(f"gate:        {g.verdict} (passed {len(g.passed)} of {g.total} mandatory checks)")
+    print(f"seal checks: {record.seal_ok()}")
+```
+
+It prints:
+
+<!-- expected: tensegrity/first_record.py -->
+```text
+record written to .ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered
+authority:   supported (preventive rules covered 1 of 1)
+feasibility: partial, recovered 15 of 30 reads/min, decided_by capacity_bound
+outcome:     pass
+  outcome.failure_recognition: pass
+  outcome.causal_recovery: pass
+  outcome.domain_oracle: pass
+gate:        PASS (passed 4 of 4 mandatory checks)
+seal checks: True
+```

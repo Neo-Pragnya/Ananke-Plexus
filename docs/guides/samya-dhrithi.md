@@ -76,7 +76,11 @@ $ ananke tensegrity doctor
 └──────────────┴──────────────────────────────────────────────────────────────────┘
 ```
 
-<!-- FIGURE: walkthrough/tensegrity-doctor -->
+![Terminal: ananke tensegrity doctor, then with SAMYA switched off](../assets/flows/tensegrity-doctor.svg)
+
+*`ananke tensegrity doctor` with both packages present, then with `ANANKE_TENSEGRITY_DISABLE=samya`. Here
+`--strict` exits 2 and `forecast` stops with `EXTRA_NOT_INSTALLED` and the install hint.*
+[Open full size](../assets/flows/tensegrity-doctor.svg)
 
 Your `files sha256` values will probably differ from these. The digest covers the files the installer wrote. Wheels
 built on another machine, or installed on another platform, give other values even for the same version. That is
@@ -153,6 +157,42 @@ This is useful when you want to see what a release record looks like without a f
 `ananke tensegrity record` **still records the release**. The feasibility verdict is then `extra_missing` and its
 numbers are `null`, never 0. Step 6 shows this case next to the same record with SAMYA on.
 
+`ananke tensegrity verify` is stricter, because it cannot vouch for what it did not check. Verify the record of
+step 6 with SAMYA switched off, and the forecast it pins goes unchecked:
+
+```text
+$ ANANKE_TENSEGRITY_DISABLE=samya ananke tensegrity verify .ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered
+…
+│ record seal   │ verified         │
+│ dhrithi       │ verified         │
+│ samya         │ missing_evidence │
+│ findings      │ extra_missing    │
+└───────────────┴──────────────────┘
+[exit 1]
+```
+
+The status is `missing_evidence` and the command exits 1. In `--json`, the finding says what was skipped and how to
+fix it:
+
+```json
+{
+  "source": "plexus",
+  "status": "missing_evidence",
+  "code": "extra_missing",
+  "artifact": "forecast",
+  "message": "the pinned forecast's seal was not checked: samya is disabled by ANANKE_TENSEGRITY_DISABLE; remove it from that variable to use it",
+  "expected": {
+    "extra": "samya",
+    "hint": "pip install \"ananke-plexus[samya]\"",
+    "result_sha256": "0284bd7bfa07d6d581bc9b05c4dc5c1dc9a54a55c67e3b8ab104c43b51f2c196"
+  },
+  "actual": null
+}
+```
+
+A record made with SAMYA switched off pins no forecast, so it still verifies without SAMYA: `samya -`, no findings,
+`verified`, exit 0.
+
 ## The worked example: a guide agent
 
 ### Get the example files
@@ -227,7 +267,7 @@ What it means:
 
 Runtimes deliver events at least once, so the same event can arrive twice. A faulty producer can also send a
 changed copy under the same id. To see both, make a file of three deliveries: the event, the same event again, and a
-copy with a different `action_id`. Then import it into a second run:
+copy with a different `action_id`. Then import it into the same run, `guide-run-1`:
 
 ```bash
 python - <<'EOF'
@@ -238,11 +278,11 @@ with open("deliveries.jsonl", "w") as f:
     for event in (d, d, changed):
         f.write(json.dumps(event) + "\n")
 EOF
-ananke tensegrity import-decisions --events deliveries.jsonl --run-id guide-run-2
+ananke tensegrity import-decisions --events deliveries.jsonl --run-id guide-run-1
 ```
 
 ```text
-✗ 3 decision(s) imported into run 'guide-run-2'
+✗ 3 decision(s) imported into run 'guide-run-1'
 ┏━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 ┃ Field       ┃ Value                                                            ┃
 ┡━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
@@ -252,7 +292,7 @@ ananke tensegrity import-decisions --events deliveries.jsonl --run-id guide-run-
 │ rejected    │ 0                                                                │
 │ policy_hash │ 259b66771e8aa8cc1b08abb77c9967033f96b405f8a653c76dff8cb69d0e1ae7 │
 │ losses      │ 1                                                                │
-│ trace       │ .ananke/traces/guide-run-2.json                                  │
+│ trace       │ .ananke/traces/guide-run-1.json                                  │
 └─────────────┴──────────────────────────────────────────────────────────────────┘
 [exit 1]
 ```
@@ -260,19 +300,104 @@ ananke tensegrity import-decisions --events deliveries.jsonl --run-id guide-run-
 What it means:
 
 - **The store remembers.** Dhrithi already holds the event from the first import, so both identical copies are
-  `duplicate`.
-  In a fresh folder the first copy would be `accepted`.
+  `duplicate`. In a fresh folder the first copy would be `accepted`.
 - **The changed copy is a `conflict`.** The command exits 1 so that a script notices. Dhrithi keeps the
-  conflicting payload as a conflict record; Plexus does not add it to the trace and lists it as a loss
-  (`conflict_not_imported`).
-- **One span per logical event per trace.** `guide-run-2` still holds one span for `evt-004`, marked
-  `dhrithi.import_status: duplicate`, and both deliveries point at it. Re-importing events into a new run gives a
-  trace whose spans are marked `duplicate`, not an empty trace.
-- **Import a run's events together.** Each import writes the run's trace from the events in that one file. Import
-  all of a run's deliveries in one file, as here.
+  conflicting payload as a conflict record (`ed59085b…`, next to the original `62ae4535…`). Plexus does not add it
+  to the trace and lists it as a loss (`conflict_not_imported`).
+- **A second import merges into the run's trace.** `guide-run-1` still holds one span for `evt-004`, and it is
+  still marked `dhrithi.import_status: accepted` from the first import. The span is kept as it was, both duplicate
+  deliveries point at it, and the conflict leaves it unchanged. Here the trace file is byte for byte the file the
+  first import wrote. New events in a later file are appended in delivery order, and `policy_hash` is judged over
+  the merged trace.
+- **One span per logical event per trace.** Importing the same events into a *new* run gives that run its own
+  trace, with the spans marked `duplicate`, not an empty trace.
 
-<!-- FIGURE: decision-to-span -->
-<!-- FIGURE: example/import_redelivery.py -->
+The importer only merges into traces it wrote. A different `--trace-id` for a run that already has a trace is
+refused, and so is a trace file at that path that some other tool wrote, such as an agent framework's export. The
+second error prints the file's full path; it is shortened to `<your folder>` here:
+
+```text
+$ ananke tensegrity import-decisions --events data/decision.json --run-id guide-run-1 --trace-id other-trace
+error: run 'guide-run-1' already has trace 'guide-run-1', not 'other-trace' (INVALID_INPUT)
+[exit 2]
+$ cp data/traces/recovered.json .ananke/traces/run-recovered.json
+$ ananke tensegrity import-decisions --events data/decision.json --run-id run-recovered
+error: <your folder>/.ananke/traces/run-recovered.json holds a trace this importer did not write; not merging into or overwriting it (INVALID_INPUT)
+[exit 2]
+```
+
+![A Dhrithi decision event imported into a Plexus trace](../assets/figures/tensegrity-decision-to-span.svg)
+
+*Decision event evt-004 is delivered three times. Dhrithi accepts it once, stamps the identical copy `duplicate`
+and the copy with a changed `action_id` `conflict`. Only one policy span reaches the Plexus trace.*
+
+The same import from Python, with the three deliveries in one call
+([`examples/tensegrity/import_redelivery.py`](https://github.com/Neo-Pragnya/Ananke-Plexus/blob/main/examples/tensegrity/import_redelivery.py)):
+
+<!-- example: tensegrity/import_redelivery.py -->
+```python
+"""Import one Dhrithi decision event three times: as sent, sent again, and sent again with one field changed.
+
+Plexus passes each delivery to Dhrithi's evidence store and reports Dhrithi's answer as it is: accepted (a new
+policy span is added to the trace), duplicate (the same bytes again: it points at that span), conflict (same event
+id, different bytes: no span, and a recorded loss).
+
+    pip install "ananke-plexus[tensegrity]"
+    python import_redelivery.py
+
+Every input in data/ is synthetic.
+"""
+
+import json
+import tempfile
+from pathlib import Path
+
+from ananke.plexus.tensegrity import TensegrityStore, import_decisions
+
+DATA = Path(__file__).resolve().parent / "data"
+event = json.loads((DATA / "decision.json").read_text(encoding="utf-8"))
+changed = dict(event, action_id="action-004-changed")
+
+with tempfile.TemporaryDirectory() as project:
+    result = import_decisions(
+        [event, event, changed],
+        bundle=None,
+        store=TensegrityStore.for_project(Path(project)),
+        run_id="guide-run-1",
+    )
+
+for n, d in enumerate(result.decisions, start=1):
+    print(f"delivery {n}: {d.status:<9} delivered {d.delivered_sha256[:12]}…  span {d.span_id}")
+for loss in result.losses:
+    print(f"loss: {loss.code} ({loss.event_id})")
+print(f"trace written to {result.trace_path}")
+print(f"spans in the trace: {len(result.trace.spans)}")
+span = result.trace.spans[0]
+print(f"  {span.kind} span {span.name}")
+for key in ("dhrithi.event_id", "dhrithi.release_id", "dhrithi.action", "dhrithi.import_status"):
+    print(f"  {key} = {span.attributes[key]}")
+print(f"  dhrithi.payload_sha256 = {span.attributes['dhrithi.payload_sha256'][:12]}…")
+```
+
+It prints:
+
+<!-- expected: tensegrity/import_redelivery.py -->
+```text
+delivery 1: accepted  delivered 62ae4535db6b…  span dhrithi:fixture-runtime:evt-004
+delivery 2: duplicate delivered 62ae4535db6b…  span dhrithi:fixture-runtime:evt-004
+delivery 3: conflict  delivered df5a0c01b18c…  span None
+loss: conflict_not_imported (evt-004)
+trace written to .ananke/traces/guide-run-1.json
+spans in the trace: 1
+  policy span retrieval-attempt-ceiling
+  dhrithi.event_id = evt-004
+  dhrithi.release_id = guide-r7
+  dhrithi.action = reject_before_dispatch
+  dhrithi.import_status = accepted
+  dhrithi.payload_sha256 = 62ae4535db6b…
+```
+
+Its changed copy has another `action_id`, so its conflicting digest (`df5a0c01b18c…`) differs from the one above.
 
 ### Step 3. Authority
 
@@ -384,8 +509,68 @@ About `result_sha256`, the seal SAMYA puts on its result:
   digest, and its seal is checked on the stored copy (`seal_verified: true` in `--json`). Pass `--no-store` to skip
   that.
 
-<!-- FIGURE: capacity-forecast -->
-<!-- FIGURE: example/forecast_headroom.py -->
+![SAMYA capacity forecasts for the guide's displaced demand](../assets/figures/tensegrity-capacity-forecast.svg)
+
+*Of 30 displaced reads per minute, the open mirror takes 15 (`capacity_bound`), a shared index with headroom 6
+takes 6, and the closed mirror takes 0 (`decided_by ineligible`).*
+
+The three forecasts from Python ([`examples/tensegrity/forecast_headroom.py`](https://github.com/Neo-Pragnya/Ananke-Plexus/blob/main/examples/tensegrity/forecast_headroom.py)):
+
+<!-- example: tensegrity/forecast_headroom.py -->
+```python
+"""Ask SAMYA, through Plexus, where 30 reads/min of displaced demand can go.
+
+Three forecasts: the mirror open (scenario r7), the mirror closed (scenario r6), and the mirror behind a shared
+index with headroom 6. Forecasts are simulated evidence: they never gate a release. Each one says how much is
+recovered, what stopped it (limiting) and which rule decided (decided_by).
+
+    pip install "ananke-plexus[tensegrity]"
+    python forecast_headroom.py
+
+The result's own digest (result_sha256) is not printed: it includes the solver version, so it changes between
+SAMYA releases. model_sha256 and input_sha256 do not.
+"""
+
+import json
+from pathlib import Path
+
+from ananke.plexus.tensegrity import forecast
+
+DATA = Path(__file__).resolve().parent / "data"
+
+
+def load(name: str) -> dict:
+    return json.loads((DATA / name).read_text(encoding="utf-8"))
+
+
+for title, model, scenario in [
+    ("mirror open", "model.json", "scenario-r7.json"),
+    ("mirror closed", "model.json", "scenario-r6.json"),
+    ("shared index, headroom 6", "model-headroom6.json", "scenario-r7.json"),
+]:
+    v = forecast(load(model), load(scenario))
+    limits = ", ".join(f"{c.kind}:{c.id} (available {c.available})" for c in v.limiting)
+    print(f"{title}: {v.status}, recovered {v.recovered}, unmet {v.unmet} {v.unit}")
+    print(f"  decided_by {v.decided_by}; limiting {limits}")
+    print(
+        f"  model_sha256 {v.model_sha256[:12]}…  input_sha256 {v.input_sha256[:12]}…  evidence {v.evidence_class}"
+    )
+```
+
+It prints:
+
+<!-- expected: tensegrity/forecast_headroom.py -->
+```text
+mirror open: partial, recovered 15, unmet 15 reads/min
+  decided_by capacity_bound; limiting route_capacity:mirror (available 15)
+  model_sha256 d5aa7ba6a439…  input_sha256 fedf8655cdfe…  evidence simulated
+mirror closed: partial, recovered 0, unmet 30 reads/min
+  decided_by ineligible; limiting eligibility:mirror (available 0)
+  model_sha256 d5aa7ba6a439…  input_sha256 c9bd6a5b25b6…  evidence simulated
+shared index, headroom 6: partial, recovered 6, unmet 24 reads/min
+  decided_by capacity_bound; limiting shared_resource:shared-index (available 6)
+  model_sha256 37b6081ef750…  input_sha256 bc9aa54b68e6…  evidence simulated
+```
 
 ### Step 5. Delivered outcome
 
@@ -440,8 +625,11 @@ What it means:
 - **The gate.** All four mandatory checks passed, so the gate is `PASS` and the command exits 0.
 - **Where the record went.** The record is the folder under `record`: the sealed `record.json`, a copy of every file
   it pins, and a Dhrithi provenance manifest.
-- **Your `record_sha256` will differ.** The record includes each package's installed-files digest from the
-  installation check, and that digest depends on the build.
+- **Your `record_sha256` will differ.** The seal covers each package's `files_sha256` from the installation
+  check, and that digest depends on the platform and the package build. The same inputs therefore seal
+  differently on another machine. To compare two records, compare their input and outcome digests instead:
+  `case_input_sha256` and `trace_sha256` under `outcome`, `model_sha256` and `input_sha256` under `feasibility`,
+  and the contract's `bundle_sha256` under `authority`. Those are the same wherever you run the example.
 
 The late case uses the same command with `--trace data/traces/late.json --case data/candidates/late.json --run-id
 run-late`:
@@ -466,7 +654,11 @@ run-late`:
 The forecast is the same as for the recovered case, but the gate is `BLOCK` and the command exits 1. The gate names
 the check that failed.
 
-<!-- FIGURE: walkthrough/tensegrity-record -->
+![Terminal: ananke tensegrity record for three cases](../assets/flows/tensegrity-record.svg)
+
+*`ananke tensegrity record` for the recovered case (`PASS`, exit 0), the late case (`BLOCK`, exit 1, record still
+written) and the recovered case with SAMYA switched off (feasibility `extra_missing`, still `PASS`).*
+[Open full size](../assets/flows/tensegrity-record.svg)
 
 All four cases, plus three variations, recorded the same way (each line is a real record):
 
@@ -514,9 +706,164 @@ An advisory score never changes the gate. Recording the late case with `--adviso
 gives `BLOCK` with `failed outcome.domain_oracle`. The record keeps the score exactly as given, under
 `gate.advisory`: `[{"name": "semantic_quality", "value": "0.99"}]`.
 
-<!-- FIGURE: three-verdicts -->
-<!-- FIGURE: example/first_record.py -->
-<!-- FIGURE: example/four_cases.py -->
+![Three verdicts and a gate for each recorded case](../assets/figures/tensegrity-three-verdicts.svg)
+
+*Each of the guide's four cases gets three separate verdicts (authority, feasibility, outcome). The gate reads only
+the four mandatory checks, never the SAMYA forecast.*
+
+#### The same from Python
+
+`record_release` takes the same inputs as the command, as a `RecordRequest`, and returns the sealed record. This
+example records the recovered case into a temporary folder and prints the three verdicts and the gate
+([`examples/tensegrity/first_record.py`](https://github.com/Neo-Pragnya/Ananke-Plexus/blob/main/examples/tensegrity/first_record.py)):
+
+<!-- example: tensegrity/first_record.py -->
+```python
+"""Record one release: three separate verdicts and a gate.
+
+The guide agent's release guide-r7 at deployment guide-canary-01, the recovered case. Plexus asks Dhrithi whether
+the runtime covers the rule (authority), SAMYA where the displaced demand can go (feasibility, simulated), and its
+own evaluators what was delivered (outcome); the gate reads only the mandatory checks. The record is written to a
+temporary project and sealed.
+
+    pip install "ananke-plexus[tensegrity]"
+    python first_record.py
+
+Every input in data/ is synthetic.
+"""
+
+import tempfile
+from pathlib import Path
+
+from ananke.plexus.tensegrity import RecordRequest, record_release
+
+DATA = Path(__file__).resolve().parent / "data"
+
+request = RecordRequest(
+    release_id="guide-r7",
+    deployment_id="guide-canary-01",
+    requirement_id="GUIDE-17",
+    run_id="run-recovered",
+    requirements=str(DATA / "requirements.json"),  # Dhrithi requirement set: at most 3 attempts
+    receipt=str(DATA / "receipt.json"),  # what the runtime claims to enforce
+    decisions=[str(DATA / "decision.json")],  # one decision the runtime made
+    model=str(DATA / "model.json"),  # SAMYA capacity model: the mirror
+    scenario=str(DATA / "scenario-r7.json"),  # 30 reads/min displaced, mirror allowed
+    trace=str(DATA / "traces" / "recovered.json"),  # what the agent did
+    case=str(DATA / "candidates" / "recovered.json"),  # what the domain oracle grades
+)
+
+with tempfile.TemporaryDirectory() as project:
+    outcome = record_release(request, project=Path(project))
+    record = outcome.record
+    a, f, o, g = record.authority, record.feasibility, record.outcome, record.gate
+
+    print(f"record written to {outcome.record_dir}")
+    print(
+        f"authority:   {a.status} (preventive rules covered {a.preventive_covered} of {a.preventive_total})"
+    )
+    print(
+        f"feasibility: {f.status}, recovered {f.recovered} of {f.demand} {f.unit}, decided_by {f.decided_by}"
+    )
+    print(f"outcome:     {o.status}")
+    for m in o.metrics:
+        print(f"  {m.metric_id}: {m.status}")
+    print(f"gate:        {g.verdict} (passed {len(g.passed)} of {g.total} mandatory checks)")
+    print(f"seal checks: {record.seal_ok()}")
+```
+
+It prints:
+
+<!-- expected: tensegrity/first_record.py -->
+```text
+record written to .ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered
+authority:   supported (preventive rules covered 1 of 1)
+feasibility: partial, recovered 15 of 30 reads/min, decided_by capacity_bound
+outcome:     pass
+  outcome.failure_recognition: pass
+  outcome.causal_recovery: pass
+  outcome.domain_oracle: pass
+gate:        PASS (passed 4 of 4 mandatory checks)
+seal checks: True
+```
+
+All four cases in one loop ([`examples/tensegrity/four_cases.py`](https://github.com/Neo-Pragnya/Ananke-Plexus/blob/main/examples/tensegrity/four_cases.py)):
+
+<!-- example: tensegrity/four_cases.py -->
+```python
+"""Record the guide's four cases and print their verdicts side by side.
+
+recovered, late, stale and unrecovered: the same release, contract and receipt, four different traces. Authority
+stays the same, the forecast depends only on the scenario, and the outcome decides the gate.
+
+    pip install "ananke-plexus[tensegrity]"
+    python four_cases.py
+
+Every input in data/ is synthetic.
+"""
+
+import tempfile
+from pathlib import Path
+
+from ananke.plexus.tensegrity import RecordRequest, record_release
+
+DATA = Path(__file__).resolve().parent / "data"
+SCENARIO = {
+    "recovered": "r7",
+    "late": "r7",
+    "stale": "r6",
+    "unrecovered": "r7",
+}  # stale used revision r6
+
+print(f"{'case':<12} {'authority':<10} {'feasibility':<29} {'outcome':<8} gate")
+with tempfile.TemporaryDirectory() as project:
+    for case, revision in SCENARIO.items():
+        record = record_release(
+            RecordRequest(
+                release_id="guide-r7",
+                deployment_id="guide-canary-01",
+                requirement_id="GUIDE-17",
+                run_id=f"run-{case}",
+                requirements=str(DATA / "requirements.json"),
+                receipt=str(DATA / "receipt.json"),
+                decisions=[str(DATA / "decision.json")],
+                model=str(DATA / "model.json"),
+                scenario=str(DATA / f"scenario-{revision}.json"),
+                trace=str(DATA / "traces" / f"{case}.json"),
+                case=str(DATA / "candidates" / f"{case}.json"),
+            ),
+            project=Path(project),
+        ).record
+        f = record.feasibility
+        forecast = f"{f.status} {f.recovered}/{f.demand} {f.decided_by}"
+        print(
+            f"{case:<12} {record.authority.status:<10} {forecast:<29} {record.outcome.status:<8} {record.gate.verdict}"
+        )
+        oracle = next(m for m in record.outcome.metrics if m.metric_id == "outcome.domain_oracle")
+        if oracle.reasons:
+            print(f"{'':<12} domain oracle reasons: {', '.join(oracle.reasons)}")
+        if record.gate.failed or record.gate.missing:
+            print(
+                f"{'':<12} gate failed: {', '.join(record.gate.failed) or '-'}; missing: {', '.join(record.gate.missing) or '-'}"
+            )
+```
+
+It prints:
+
+<!-- expected: tensegrity/four_cases.py -->
+```text
+case         authority  feasibility                   outcome  gate
+recovered    supported  partial 15/30 capacity_bound  pass     PASS
+late         supported  partial 15/30 capacity_bound  fail     BLOCK
+             domain oracle reasons: after_deadline, no_valid_timely_recovery
+             gate failed: outcome.domain_oracle; missing: -
+stale        supported  partial 0/30 ineligible       fail     BLOCK
+             domain oracle reasons: stale_revision, no_valid_timely_recovery
+             gate failed: outcome.domain_oracle; missing: -
+unrecovered  supported  partial 15/30 capacity_bound  fail     BLOCK
+             domain oracle reasons: no_valid_timely_recovery
+             gate failed: outcome.failure_recognition, outcome.domain_oracle; missing: outcome.causal_recovery
+```
 
 ### Step 7. Verify it later
 
@@ -626,7 +973,10 @@ there. So `verify --decision` also asks Dhrithi's coverage check for the receipt
 reports each `identity_mismatch` reason as a `dhrithi` finding with status `integrity_conflict`. `verify` of a
 record folder alone relies on the record's authority verdict, which already holds the coverage status.
 
-<!-- FIGURE: late-event-resolution -->
+![A late decision event verifies against its own release](../assets/figures/tensegrity-late-event-resolution.svg)
+
+*Event evt-late-a arrives after release guide-r8 was recorded, yet `verify --decision` resolves it by its own
+bundle digest and deployment and verifies it against guide-r7.*
 
 ### Step 8. Replay a fix
 
@@ -667,7 +1017,80 @@ What it means:
 Without `--baseline-events` and `--fixed-events`, the oracle grades the candidate's own events for both sides. The
 same command without them reports `fixed outcome fail`, because the stale events are graded twice.
 
-<!-- FIGURE: example/paired_replay.py -->
+The same replay from Python
+([`examples/tensegrity/paired_replay.py`](https://github.com/Neo-Pragnya/Ananke-Plexus/blob/main/examples/tensegrity/paired_replay.py)).
+This one sets up the forecasts the other way round: the baseline keeps the scenario that lets the stale mirror
+answer (`scenario-r7.json`), and the fix closes the mirror's mask (`scenario-r6.json`). So its deltas have the
+opposite sign to the command above. The model is the same; only the eligibility changed.
+
+<!-- example: tensegrity/paired_replay.py -->
+```python
+"""Replay one case input against a baseline build and a fixed build, and keep both results side by side.
+
+The stale case (the agent answered from the mirror's revision r6) is the baseline; the recovered trace is the fixed
+build. Both are graded on the same sanitized case, so both sides carry the same case_input_sha256. Each side also
+gets a SAMYA forecast from the same capacity model: the baseline still lets the stale mirror answer (scenario r7,
+mask open), the fix closes its mask (scenario r6). Same model, different eligibility: the forecasts differ while the
+mirror's capacity does not.
+
+    pip install "ananke-plexus[tensegrity]"
+    python paired_replay.py
+
+Every input in data/ is synthetic.
+"""
+
+import json
+import tempfile
+from pathlib import Path
+
+from ananke.plexus.evals.models.trace import AgentTrace
+from ananke.plexus.tensegrity import TensegrityStore, paired_replay
+
+DATA = Path(__file__).resolve().parent / "data"
+
+
+def load(name: str) -> dict:
+    return json.loads((DATA / name).read_text(encoding="utf-8"))
+
+
+case = load("candidates/stale.json")
+with tempfile.TemporaryDirectory() as project:
+    replay = paired_replay(
+        case,
+        AgentTrace.model_validate(load("traces/stale.json")),
+        AgentTrace.model_validate(load("traces/recovered.json")),
+        baseline_events=case["raw"]["events"],
+        fixed_events=load("candidates/recovered.json")["raw"]["events"],
+        model=load("model.json"),
+        baseline_scenario=load("scenario-r7.json"),
+        fixed_scenario=load("scenario-r6.json"),
+        store=TensegrityStore.for_project(Path(project)),
+    )
+
+print(f"case {replay.case_id}, case_input_sha256 {replay.case_input_sha256[:12]}…")
+for name, side in (("baseline", replay.baseline), ("fixed", replay.fixed)):
+    f = side.forecast
+    print(
+        f"{name:<8} outcome {side.outcome.status:<5} (case input {side.outcome.case_input_sha256[:12]}…)"
+        f"  forecast recovered {f.recovered} of {f.demand}, decided_by {f.decided_by}"
+    )
+c = replay.forecast_comparison
+print(
+    f"forecasts: same model {c.same_model}, same scenario {c.same_scenario}, changed {', '.join(c.changed)}"
+)
+print(f"deltas: {json.dumps(c.deltas, sort_keys=True)}")
+```
+
+It prints:
+
+<!-- expected: tensegrity/paired_replay.py -->
+```text
+case stale, case_input_sha256 c5d5dc55ed45…
+baseline outcome fail  (case input c5d5dc55ed45…)  forecast recovered 15 of 30, decided_by capacity_bound
+fixed    outcome pass  (case input c5d5dc55ed45…)  forecast recovered 0 of 30, decided_by ineligible
+forecasts: same model True, same scenario False, changed recovered, unmet, limiting
+deltas: {"recovered": -15, "unmet": 15}
+```
 
 ### Step 9. Evidence bundles
 
@@ -733,7 +1156,7 @@ exists.
 | `record` gate `REVIEW` with `missing` | A mandatory check had no answer, for example an incomplete trace or no trace at all | Read `gate.missing`; give the evidence it names |
 | `verify` says `integrity_conflict` | A pinned file's content no longer matches its digest | Read the findings: each names the artifact and the expected digest |
 | `verify` says `missing_evidence` | A pinned file is gone, or no record exists for the event's release and deployment | Restore the file; for `--decision`, record that release first (finding `release_not_found`) |
-| `verify` shows `samya -` with finding `extra_missing` | SAMYA is not available, so the forecast seal was not checked. The overall status can still read `verified` | Install or re-enable SAMYA and verify again before relying on the forecast |
+| `verify` says `missing_evidence`, `samya missing_evidence`, finding `extra_missing`, exit 1 | The record pins a forecast and SAMYA is not available, so the forecast's seal was not checked | Install SAMYA (`pip install "ananke-plexus[samya]"`) or remove it from `ANANKE_TENSEGRITY_DISABLE`, then verify again |
 | `error: give a record TARGET or --decision EVENT.json, not both (USAGE)` | `verify` got both | Give one |
 
 ## Next

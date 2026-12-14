@@ -40,7 +40,18 @@ make trivy-scan    # Trivy filesystem CVE scan (blocks on CRITICAL/HIGH)
 make coverage      # coverage report
 make acceptance-wheel  # capability scenarios against the built wheel + release gate
 make scan          # what package firewalls check, on the built wheel and sdist (scan-report/summary.md)
+make docs-figures-check  # the docs figures, walkthroughs and example data still match fresh runs
+make examples-check      # examples/tensegrity/ and every checked block in the docs match fresh runs
+mkdocs build --strict    # the docs site builds with no warnings
 ```
+
+The two docs checks re-run real commands, so they need `uv sync --all-extras` (both SAMYA and Dhrithi installed).
+When a change moves an output on purpose, regenerate and review the diff before committing: `make docs-figures`
+rewrites `docs/assets/figures/`, the `tensegrity-*` walkthroughs and `examples/tensegrity/data/`, and
+`make examples-update` rewrites `examples/tensegrity/expected/` and the checked doc blocks. A block is checked when
+an HTML comment right before it names its source: `<!-- example: tensegrity/<name>.py -->` (the example file),
+`<!-- expected: tensegrity/<name>.py -->` (its output) or `<!-- console: tensegrity/data -->` (the commands in the
+block, run in a fresh copy of that folder). The kit is described in `scripts/docs_figures/README.md`.
 
 The **acceptance gate** (`acceptance/`) installs the built wheel into a fresh virtual environment and runs more than
 60 Gherkin scenarios against the real CLI, each in its own sandbox project. The scenarios cover install, specs,

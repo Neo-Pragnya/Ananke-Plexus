@@ -10,7 +10,10 @@ observed call is attributed to the deployment that was live in its environment *
 span that arrives late still lands on its own deployment, not on whatever is running when Plexus reads it. It needs
 neither SAMYA nor Dhrithi.
 
-<!-- FIGURE: late-span-attaches -->
+![A late span attaches to the deployment that sent it](../assets/figures/late-span-attaches.svg)
+
+*Span late-1 has `event_time` 12:04:58 but arrives at 12:06:00, inside guide-B's window. It still resolves to
+guide-A, the deployment that was live when it happened.*
 
 ## ananke graph observed
 
@@ -263,4 +266,58 @@ The example above is the common case: a rollout, a canary and a collector that f
 - **A declared route that saw no traffic.** `guide → audit` is an `observation_gap`. It may be dead code, or the
   telemetry may be missing; the join cannot tell which, so it records `observed: null` rather than a false.
 
-<!-- FIGURE: example/observed_join.py -->
+## From Python
+
+`load_observation_input` and `join_observations` run the same join from Python. This example joins the input
+shown above, kept at `examples/tensegrity/data/observed.yaml`, and prints every row and the counts
+([`examples/tensegrity/observed_join.py`](https://github.com/Neo-Pragnya/Ananke-Plexus/blob/main/examples/tensegrity/observed_join.py)):
+
+<!-- example: tensegrity/observed_join.py -->
+```python
+"""Join observed spans to declared routes by deployment and event time.
+
+A rollout of service "guide" hands over from deployment guide-A to guide-B at 12:05. A span sent by guide-A at
+12:04:58 but collected at 12:06 still belongs to guide-A: Plexus attributes a span by its event_time, never by when
+it was ingested, and keeps both times on the row. Needs neither samya nor dhrithi.
+
+    pip install ananke-plexus
+    python observed_join.py
+
+data/observed.yaml is synthetic.
+"""
+
+from pathlib import Path
+
+from ananke.plexus.graph.observed import join_observations, load_observation_input
+
+DATA = Path(__file__).resolve().parent / "data"
+
+observed = load_observation_input(DATA / "observed.yaml")
+join = join_observations(
+    None, observed.deployments, observed.spans, observed.declarations, observed.aliases
+)
+
+for row in join.rows:
+    when = row.event_time.strftime("%H:%M:%S") if row.event_time else "-"
+    ingested = row.ingested_at.strftime("%H:%M:%S") if row.ingested_at else "-"
+    print(
+        f"{row.classification:<22} {row.source} -> {row.target:<8} span {row.span_id or '-':<7} "
+        f"event {when:<8} ingested {ingested:<8} deployment {row.deployment_id or '-':<8} "
+        f"candidates [{', '.join(row.candidates)}]"
+    )
+print("counts:", ", ".join(f"{k} {v}" for k, v in join.counts.items()))
+print(f"report_sha256 {join.report_sha256[:12]}…")
+```
+
+It prints:
+
+<!-- expected: tensegrity/observed_join.py -->
+```text
+observation_gap        guide -> audit    span -       event -        ingested -        deployment -        candidates []
+unmatched_declaration  guide -> cache    span span-4  event 12:50:00 ingested 12:50:01 deployment guide-B  candidates [guide-B]
+ambiguous              guide -> mirror   span span-3  event 12:30:00 ingested 12:30:01 deployment -        candidates [guide-B, guide-canary]
+resolved               guide -> mirror   span span-2  event 12:10:00 ingested 12:10:01 deployment guide-B  candidates [guide-B]
+resolved               guide -> primary  span late-1  event 12:04:58 ingested 12:06:00 deployment guide-A  candidates [guide-A]
+counts: resolved 2, ambiguous 1, unmatched_declaration 1, observation_gap 1, unresolved_identity 0
+report_sha256 16959c8c62d9…
+```

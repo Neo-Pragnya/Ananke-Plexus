@@ -10,7 +10,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — [SemVer](ht
 
 ---
 
-## [0.3.47] — unreleased
+## [0.3.47] — 2026-12-14
 
 ### Added
 - **SAMYA and Dhrithi as optional extras.** `pip install "ananke-plexus[tensegrity]"`, or `[samya]` / `[dhrithi]`,
@@ -24,11 +24,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — [SemVer](ht
   The commands:
   - `doctor`: install state, version, range, installed-files digest; `--strict` exits 2 unless both are usable.
   - `import-decisions`: Dhrithi decision events become `policy` spans that keep their identity; accepted, duplicate
-    and conflict are reported verbatim.
+    and conflict are reported verbatim. A later import into the same run merges into that run's trace: its spans
+    are kept, an event already there adds no second span but its status is still reported, a conflict is recorded
+    as a `conflict_not_imported` loss, and a trace the importer did not write is refused (exit 2).
   - `forecast`: a SAMYA forecast.
   - `record`: writes a sealed `ananke.tensegrity.release-record/1` with a Dhrithi provenance manifest under
     `.ananke/tensegrity/records/`.
-  - `verify`: checks a record offline, or the release of a decision event with `--decision`.
+  - `verify`: checks a record offline, or the release of a decision event with `--decision`. A record that pins a
+    forecast is `missing_evidence` (exit 1) when SAMYA is not available, with an `extra_missing` finding that names
+    the extra and the install command; it is never reported `verified` unchecked.
   - `replay`: grades two builds on one case input.
   - `crosswalk`: who owns each decision and how far its evidence goes.
 
@@ -53,9 +57,22 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — [SemVer](ht
   - [Three verdicts for a release](docs/concepts/tensegrity-verdicts.md);
   - the guide [Using SAMYA and Dhrithi](docs/guides/samya-dhrithi.md), from `pip install` to a verified record;
   - references for the tensegrity commands, observed topology and connector operations;
-  - a generated traceability page.
+  - a generated traceability page;
+  - eight animated figures and three terminal walkthroughs, all drawn from real runs;
+  - eight runnable examples in `examples/tensegrity/`, each with its expected output. The pages quote them, and a
+    check fails when a page, an example and a fresh run disagree.
 
   Acceptance gains the capabilities `tensegrity`, `tensegrity-optional`, `observed-graph` and `lifecycle-reconcile`.
+  Feature 27 covers the last two: a late span attaches to the deployment live at its event time, a rolling update
+  without a deployment id is ambiguous with both candidates, a lost acknowledgement reconciles to one pull request,
+  `--resolve` confirms an ambiguous operation, and `--not-created` on an unknown key exits 2.
+- The domain oracle's degraded-outcome and full-answer-control requirements (DHR-REGRESS-AC02 and AC03) are now
+  verified on three new synthetic lab cases: a partial answer at 10 s passes `degraded_outcome`, at 50 s it fails
+  with `response_after_deadline`, and an always-partial answer fails `full_answer_control` with
+  `partial_where_full_required`. The crosswalk has 48 rows (38 verified, 10 specified) and no findings.
+- Make targets for the docs figure kit: `make docs-figures` regenerates the figures, walkthroughs and example data
+  from fresh runs, and `make docs-figures-check` fails when they drift; `make examples-check` runs the examples and
+  every checked block in the docs, and `make examples-update` rewrites them from fresh runs.
 
 ### Changed
 - `ananke lifecycle pr-create` and `issue-transition`: before, they always exited 0. Now they exit 1 when the outcome

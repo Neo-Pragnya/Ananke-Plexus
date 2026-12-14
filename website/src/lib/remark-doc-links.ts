@@ -2,9 +2,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Root } from "mdast";
 import type { Plugin } from "unified";
+import { docAssetRoute } from "./doc-assets";
 
 // Rewrites relative links between Markdown files in the docs folder (e.g. `../guides/release.md#3-what`) to site
-// routes (`/docs/guides/release/#3-what`), so the same Markdown works on GitHub and on the site.
+// routes (`/docs/guides/release/#3-what`), so the same Markdown works on GitHub and on the site. A link to a
+// walkthrough or figure SVG (`../assets/flows/x.svg`) goes to its copy under /docs/assets/ (see doc-assets.ts).
 const docsRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../docs");
 const siteBase = process.env.SITE_BASE ?? "/";
 const basePrefix = siteBase === "/" ? "" : `/${siteBase.replace(/^\/+|\/+$/g, "")}`;
@@ -36,7 +38,8 @@ export const remarkDocLinks: Plugin<[], Root> = () => (tree, file) => {
         !/^(?:[a-z][a-z\d+.-]*:|\/|#)/i.test(child.url)
       ) {
         const [pathname, ...fragment] = child.url.split("#");
-        const route = docRoute(path.resolve(path.dirname(source), pathname ?? ""));
+        const target = path.resolve(path.dirname(source), pathname ?? "");
+        const route = docRoute(target) ?? docAssetRoute(target);
         if (route) child.url = `${basePrefix}${route}${fragment.length ? `#${fragment.join("#")}` : ""}`;
       }
       walk(child);
