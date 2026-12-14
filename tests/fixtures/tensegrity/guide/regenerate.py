@@ -5,7 +5,8 @@
                                                                                     # samya and dhrithi installed)
 
 Vendored files (``lab/cases``, ``wire``, ``conformance``, ``dhrithi/requirements.json``) are copied byte for byte and
-never written here. Derived files:
+never written here. ``lab/regress`` holds Plexus's own synthetic cases for the degraded-outcome and full-answer-control
+oracles; they are written by hand, not here. Derived files:
 
 - ``lab/perturbations/``: the recovered case with the mirror's revision changed to r6, and marked incomplete.
 - ``samya/``: the guide capacity model (mirror 50 capacity, 35 used; optionally a shared index with headroom 6) and
@@ -211,11 +212,15 @@ def digests() -> dict[str, Any]:
         for p in sorted(HERE.rglob("*.json"))
         if p.name != "DIGESTS.json"
     }
-    lab = "".join(f"{k}  {v}\n" for k, v in files.items() if k.startswith("lab/cases/"))
+
+    def digest_of(prefix: str) -> str:
+        lines = "".join(f"{k}  {v}\n" for k, v in files.items() if k.startswith(prefix))
+        return hashlib.sha256(lines.encode("ascii")).hexdigest()
+
     return {
         "algorithm": "sha256 of the file bytes",
         "files": files,
-        "sets": {"lab-cases": hashlib.sha256(lab.encode("ascii")).hexdigest()},
+        "sets": {"lab-cases": digest_of("lab/cases/"), "lab-regress": digest_of("lab/regress/")},
         "set_rule": "sha256 over '<path>  <sha256>\\n' lines of the set's files, sorted by path",
     }
 

@@ -8,10 +8,10 @@ Maturity: `specified` (written down, not built), `implemented` (code and a named
 
 | Maturity | Rows |
 |---|---|
-| specified | 12 |
+| specified | 10 |
 | implemented | 0 |
 | exercised | 0 |
-| verified | 36 |
+| verified | 38 |
 
 | Spec ID | Decision | Owner | Maturity | Artifact | Test | Scope | Missing evidence |
 |---|---|---|---|---|---|---|---|
@@ -23,8 +23,8 @@ Maturity: `specified` (written down, not built), `implemented` (code and a named
 | `DHR-PROVENANCE-AC02` | Detect a changed artifact whose recorded digest was kept | `dhrithi` | verified | `src/ananke/plexus/tensegrity/dhrithi_adapter.py` | `tests/unit/test_tensegrity_provenance.py::test_dhr_provenance_ac02_mutated_limit_in_a_stored_bundle_is_an_integrity_conflict` | - | - |
 | `DHR-PROVENANCE-AC03` | Report missing evidence with its expected identity | `dhrithi` | verified | `src/ananke/plexus/tensegrity/dhrithi_adapter.py` | `tests/unit/test_tensegrity_provenance.py::test_dhr_provenance_ac03_absent_bundle_is_missing_evidence_with_its_expected_identity` | - | - |
 | `DHR-REGRESS-AC01` | Grade a regression case against its oracle | `dhrithi` | verified | `src/ananke/plexus/tensegrity/evaluators.py` | `tests/unit/test_tensegrity_evaluators.py::test_int_guide_ac02_late_and_stale_fail_for_distinct_reasons` | evaluator `ananke.tensegrity.domain_oracle` v1; fixture `c7256eb7cbad…` | - |
-| `DHR-REGRESS-AC02` | Grade a regression case against its oracle | `dhrithi` | specified | - | - | - | no Plexus test grades the degraded-outcome oracle |
-| `DHR-REGRESS-AC03` | Grade a regression case against its oracle | `dhrithi` | specified | - | - | - | no Plexus test runs the always-partial full-answer control |
+| `DHR-REGRESS-AC02` | Grade a regression case against its oracle | `dhrithi` | verified | `src/ananke/plexus/tensegrity/evaluators.py` | `tests/unit/test_tensegrity_evaluators.py::test_dhr_regress_ac02_partial_answer_outside_the_degraded_bound_fails_with_its_own_reason` | evaluator `ananke.tensegrity.domain_oracle` v1; fixture `4bc2fd11fbc9…` | - |
+| `DHR-REGRESS-AC03` | Grade a regression case against its oracle | `dhrithi` | verified | `src/ananke/plexus/tensegrity/evaluators.py` | `tests/unit/test_tensegrity_evaluators.py::test_dhr_regress_ac03_always_partial_control_fails_the_full_answer_control` | evaluator `ananke.tensegrity.domain_oracle` v1; fixture `4bc2fd11fbc9…` | - |
 | `DHR-REGRESS-AC04` | Link a reviewed regression case to a learning candidate with a distinct oracle revision | `plexus.learning` | specified | - | - | - | a learning-candidate link from the regression case; a test that a new oracle revision preserves the earlier case |
 | `DHR-SLO` | Evaluate SLO burn rates as a release check | `plexus.evals` | specified | - | - | - | apply_gate_policy keeps an unknown metric unknown instead of coercing it to 0.0; tests for DHR-SLO-AC01..AC04 |
 | `DHR-WIRE-AC03` | Import Dhrithi decisions into an AgentTrace keeping their identity, duplicates, conflicts and losses | `plexus.tensegrity` | verified | `src/ananke/plexus/tensegrity/trace_import.py` | `tests/unit/test_tensegrity_import.py::test_accepted_duplicate_and_conflict_are_surfaced_verbatim` | - | - |

@@ -198,7 +198,7 @@ def test_shipped_crosswalk_covers_every_acceptance_id_of_this_release() -> None:
         "INT-GUIDE-AC01", "INT-GUIDE-AC02", "INT-GUIDE-AC03", "INT-GUIDE-AC04",
         "INT-QUALITY-AC01", "INT-QUALITY-AC02", "INT-QUALITY-AC04",
         "DHR-PROVENANCE-AC01", "DHR-PROVENANCE-AC02", "DHR-PROVENANCE-AC03",
-        "DHR-REGRESS-AC01",
+        "DHR-REGRESS-AC01", "DHR-REGRESS-AC02", "DHR-REGRESS-AC03",
         "DHR-BIND-AC03",
     }  # fmt: skip
     assert claimed <= ids
@@ -211,8 +211,6 @@ def test_shipped_crosswalk_records_every_deferred_item_as_specified() -> None:
         "DHR-SLO",
         "DHR-BIND-AC01",
         "DHR-BIND-AC02",
-        "DHR-REGRESS-AC02",
-        "DHR-REGRESS-AC03",
         "DHR-REGRESS-AC04",
         "INT-SEAMS",
         "INT-RECOVER",

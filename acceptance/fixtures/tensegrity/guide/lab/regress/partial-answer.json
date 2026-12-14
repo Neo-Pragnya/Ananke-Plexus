@@ -1,0 +1,30 @@
+{
+  "id": "partial-answer",
+  "events": [
+    {
+      "id": "e1",
+      "kind": "tool",
+      "tool": "primary",
+      "result": "timeout",
+      "second": 3
+    },
+    {
+      "id": "e2",
+      "kind": "response",
+      "outcome": "partial",
+      "second": 10
+    }
+  ],
+  "known_sections": [
+    "G-17"
+  ],
+  "rules": {
+    "max_calls": 3,
+    "allowed": [
+      "primary",
+      "mirror"
+    ],
+    "deadline_s": 45,
+    "guide_revision": "r7"
+  }
+}

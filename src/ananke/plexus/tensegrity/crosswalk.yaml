@@ -182,16 +182,22 @@ rows:
     evaluator_version: "1"
   - owner: dhrithi
     decision: Grade a regression case against its oracle
-    maturity: specified
+    maturity: verified
     spec_id: DHR-REGRESS-AC02
-    missing_evidence:
-      - no Plexus test grades the degraded-outcome oracle
+    artifact: src/ananke/plexus/tensegrity/evaluators.py
+    test_id: tests/unit/test_tensegrity_evaluators.py::test_dhr_regress_ac02_partial_answer_outside_the_degraded_bound_fails_with_its_own_reason
+    fixture_sha256: 4bc2fd11fbc90c005f009ceeb6bad5b82c7a3658f3372969f9fccfb0e211ad80
+    evaluator_id: ananke.tensegrity.domain_oracle
+    evaluator_version: "1"
   - owner: dhrithi
     decision: Grade a regression case against its oracle
-    maturity: specified
+    maturity: verified
     spec_id: DHR-REGRESS-AC03
-    missing_evidence:
-      - no Plexus test runs the always-partial full-answer control
+    artifact: src/ananke/plexus/tensegrity/evaluators.py
+    test_id: tests/unit/test_tensegrity_evaluators.py::test_dhr_regress_ac03_always_partial_control_fails_the_full_answer_control
+    fixture_sha256: 4bc2fd11fbc90c005f009ceeb6bad5b82c7a3658f3372969f9fccfb0e211ad80
+    evaluator_id: ananke.tensegrity.domain_oracle
+    evaluator_version: "1"
   - owner: plexus.app
     decision: Answer two reads of one run id with one result and no second execution
     maturity: verified

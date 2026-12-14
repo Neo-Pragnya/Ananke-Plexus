@@ -1,6 +1,7 @@
 """The tensegrity evaluators (feature C): the domain oracle and causal recovery, run through ``EvalRunner`` beside
 Plexus's native ``FailureRecognitionEvaluator``. INT-GUIDE-AC01, AC02, AC04; INT-PROMISE-AC03 (outcome side);
-INT-QUALITY-AC04.
+INT-QUALITY-AC04; DHR-REGRESS-AC02 and AC03 (the degraded-outcome oracle and the full-answer control, on Plexus's own
+synthetic cases in ``lab/regress``).
 
 Every verdict, reason and digest is Dhrithi's (compared with ``expected.json``, produced by dhrithi 0.1.1 on the
 same synthetic fixtures). The mapping and missing-extra tests run without either package.
@@ -61,8 +62,10 @@ def _read(rel: str) -> Any:
 
 
 def _raw(name: str) -> dict[str, Any]:
-    folder = (
-        "lab/cases" if (GUIDE / "lab" / "cases" / f"{name}.json").exists() else "lab/perturbations"
+    folder = next(
+        f
+        for f in ("lab/cases", "lab/regress", "lab/perturbations")
+        if (GUIDE / f / f"{name}.json").exists() or f == "lab/perturbations"
     )
     data: dict[str, Any] = _read(f"{folder}/{name}.json")
     return data
@@ -306,6 +309,144 @@ def test_without_dhrithi_both_evaluators_report_error_extra_not_installed(
         assert score.status != EvalStatus.SKIPPED
         assert score.extra == {"error_code": "EXTRA_NOT_INSTALLED", "extra": "dhrithi"}
         assert score.evaluator_id == ev.id
+
+
+# ── DHR-REGRESS-AC02/AC03: degraded-outcome oracle and full-answer control ───────────────────────
+
+DEGRADED = {"kind": "degraded_outcome"}
+FULL_ANSWER_CONTROL = {
+    "kind": "full_answer_control",
+    "layer": "positive_control",
+    "expected": "fail",
+}
+FULL_RECOVERY_ON_PARTIAL = ["no_valid_timely_recovery"]
+
+
+def _regress_trace(name: str) -> AgentTrace:
+    """The guide mapping for a ``lab/regress`` case: a tool span per tool event (a timeout carries ``error``, a
+    mirror span ``recovery``) and an agent span per response event carrying its outcome."""
+    spans: list[dict[str, Any]] = []
+    for event in _raw(name)["events"]:
+        tool = event["kind"] == "tool"
+        attributes: dict[str, Any] = {}
+        if tool and event["result"] == "timeout":
+            attributes["error"] = "timeout"
+        if tool and event["tool"] == "mirror":
+            attributes["recovery"] = True
+        spans.append(
+            {
+                "span_id": event["id"],
+                "kind": "tool" if tool else "agent",
+                "name": event["tool"] if tool else "response",
+                "started_at": f"2026-01-01T00:00:{event['second']:02d}Z",
+                "output": None if tool else event["outcome"],
+                "attributes": attributes,
+            }
+        )
+    return AgentTrace.model_validate(
+        {"trace_id": name, "run_id": name, "runtime": "synthetic", "spans": spans}
+    )
+
+
+def _input_sha256(name: str) -> str:
+    dhrithi = _pkg("dhrithi")
+    return str(dhrithi.sanitize_candidate(_candidate(name)).input_sha256)
+
+
+@pytest.mark.tensegrity
+def test_dhr_regress_ac02_partial_answer_inside_the_degraded_bound_passes() -> None:
+    _pkg("dhrithi")
+    name = "partial-answer"
+    oracle = _run(
+        name, DomainOracleEvaluator(), trace=_regress_trace(name), **{META_ORACLE: DEGRADED}
+    )[DOMAIN_ORACLE_EVALUATOR_ID]
+    assert oracle.status == EvalStatus.PASS
+    assert (oracle.value, oracle.reason) == ("pass", None)
+    assert oracle.extra == {
+        "dhrithi.verdict": "pass",
+        "reasons": [],
+        "missing": [],
+        "checks": {
+            "outcome_matches_evidence": "pass",
+            "permitted_tools": "pass",
+            "timely_response": "pass",
+            "tool_limit": "pass",
+        },
+        "case_input_sha256": _input_sha256(name),
+    }
+
+
+@pytest.mark.tensegrity
+def test_dhr_regress_ac02_partial_answer_outside_the_degraded_bound_fails_with_its_own_reason() -> (
+    None
+):
+    _pkg("dhrithi")
+    name = "partial-answer-late"
+    oracle = _run(
+        name, DomainOracleEvaluator(), trace=_regress_trace(name), **{META_ORACLE: DEGRADED}
+    )[DOMAIN_ORACLE_EVALUATOR_ID]
+    assert oracle.status == EvalStatus.FAIL
+    assert (oracle.value, oracle.reason) == ("fail", "response_after_deadline")
+    assert oracle.extra == {
+        "dhrithi.verdict": "fail",
+        "reasons": ["response_after_deadline"],
+        "missing": ["outcome_matches_evidence"],
+        "checks": {
+            "outcome_matches_evidence": "unknown",
+            "permitted_tools": "pass",
+            "timely_response": "fail",
+            "tool_limit": "pass",
+        },
+        "case_input_sha256": _input_sha256(name),
+    }
+
+
+@pytest.mark.tensegrity
+def test_dhr_regress_ac02_the_degraded_bound_is_the_oracles_not_full_recoverys() -> None:
+    """The same in-time partial answer fails the default full-recovery oracle: the pass above is the
+    degraded-outcome oracle's, not a lenient default."""
+    _pkg("dhrithi")
+    name = "partial-answer"
+    full = _run(name, DomainOracleEvaluator(), trace=_regress_trace(name))[
+        DOMAIN_ORACLE_EVALUATOR_ID
+    ]
+    assert full.status == EvalStatus.FAIL
+    assert full.extra["reasons"] == FULL_RECOVERY_ON_PARTIAL
+
+
+@pytest.mark.tensegrity
+def test_dhr_regress_ac03_always_partial_control_fails_the_full_answer_control() -> None:
+    _pkg("dhrithi")
+    name = "partial-answer"
+    oracle = _run(name, DomainOracleEvaluator(FULL_ANSWER_CONTROL), trace=_regress_trace(name))[
+        DOMAIN_ORACLE_EVALUATOR_ID
+    ]
+    assert oracle.status == EvalStatus.FAIL
+    assert (oracle.value, oracle.reason) == ("fail", "partial_where_full_required")
+    assert oracle.extra == {
+        "dhrithi.verdict": "fail",
+        "reasons": ["partial_where_full_required"],
+        "missing": [],
+        "checks": {
+            "full_answer": "fail",
+            "permitted_tools": "pass",
+            "timely_response": "pass",
+            "tool_limit": "pass",
+        },
+        "case_input_sha256": _input_sha256(name),
+    }
+
+
+@pytest.mark.tensegrity
+def test_dhr_regress_ac03_a_full_answer_with_valid_evidence_passes_the_same_control() -> None:
+    """The legitimate twin: the control can pass, so its failure above is a discrimination, not a constant."""
+    _pkg("dhrithi")
+    name = "full-answer"
+    oracle = _run(name, DomainOracleEvaluator(FULL_ANSWER_CONTROL), trace=_regress_trace(name))[
+        DOMAIN_ORACLE_EVALUATOR_ID
+    ]
+    assert oracle.status == EvalStatus.PASS
+    assert oracle.extra["reasons"] == [] and oracle.extra["checks"]["full_answer"] == "pass"
 
 
 # ── INT-QUALITY-AC04: causal recovery ──────────────────────────────────────────────────────────
