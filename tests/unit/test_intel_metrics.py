@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import shutil
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -1171,6 +1172,11 @@ def test_package_lock_v1_deep_tree_doesnt_overflow(tmp_path: Path) -> None:
         text = '{"version": "1.0.0", "dependencies": {"x": ' + text + "}}"
     write(tmp_path, {"package-lock.json": '{"dependencies": {"x": ' + text + "}}"})
     section = dependencies.analyze(open_repo(tmp_path))
+    if sys.version_info < (3, 12):
+        # Python 3.11's json decoder stops at the interpreter's recursion limit: the lock is reported unreadable
+        assert section["status"] == "none"
+        assert section["limits"] == ["package-lock.json couldn't be read: RecursionError"]
+        return
     assert section["status"] == "not_scanned"
     assert len(section["packages"]) == 1
 

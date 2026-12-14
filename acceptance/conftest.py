@@ -10,9 +10,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import re
 
+import pytest
 from harness import *  # noqa: F403  (steps, sandbox fixture and the release-gate hooks)
 from harness import REPO, Sandbox
-from pytest_bdd import then
+from pytest_bdd import given, then
 
 collect_ignore = ["fixtures"]  # fixture projects carry their own tests; they are data here
 
@@ -22,6 +23,19 @@ def _package_version() -> str:
     match = re.search(r'__version__\s*=\s*"([^"]+)"', text)
     assert match, "version.py has no __version__"
     return match.group(1)
+
+
+@given("the build under test has neither samya nor dhrithi")
+def build_without_tensegrity(sandbox: Sandbox) -> None:
+    """Skips when the build under test has either package: the ANANKE_TENSEGRITY_DISABLE scenarios cover that."""
+    probe = (
+        "import importlib.util, sys; "
+        "sys.exit(any(importlib.util.find_spec(n) for n in ('samya', 'dhrithi')))"
+    )
+    run = sandbox.run(f'python -c "{probe}"')
+    assert run.code in (0, 1), f"could not probe the build under test\n{run.describe()}"
+    if run.code == 1:
+        pytest.skip("the build under test has the tensegrity extras")
 
 
 @then("the output is the package version")

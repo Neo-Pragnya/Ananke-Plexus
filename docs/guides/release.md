@@ -145,7 +145,7 @@ and sdist the release will publish, using free tools at pinned versions:
 | Check | Tool | Effect |
 | --- | --- | --- |
 | Secrets in the wheel and sdist | gitleaks | blocks publish |
-| Vulnerable dependencies in the tree the wheel resolves to (`all,mcp,dex` extras) | pip-audit | blocks publish |
+| Vulnerable dependencies in the tree the wheel resolves to (`all,mcp,dex,tensegrity` extras) | pip-audit | blocks publish |
 | Minified or third-party code, and whether `License-Expression` covers it | built in | blocks publish unless accepted |
 | Malware-shaped code, docs included: keychain dumps, browser password stores, SSH and cloud keys, pipe-to-shell, encoded PowerShell, running decoded data, chat webhooks, tunnels, hidden Unicode | built in | blocks publish unless accepted |
 | Malicious-package heuristics | GuardDog | blocks on any rule not in the reviewed baseline |

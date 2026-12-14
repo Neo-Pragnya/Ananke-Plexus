@@ -1,0 +1,16 @@
+{
+  "subject": "guide-agent",
+  "sources": [{"id": "GUIDE-17", "revision": "r7"}],
+  "obligations": [
+    {
+      "rule_id": "retrieval-attempt-ceiling",
+      "source": "GUIDE-17",
+      "operation": "retrieve",
+      "scope": "root_run",
+      "unit": "reserved_attempts",
+      "enforcement_point": "before_dispatch",
+      "mode": "enforce",
+      "bound": {"comparison": "<=", "limit": 3}
+    }
+  ]
+}

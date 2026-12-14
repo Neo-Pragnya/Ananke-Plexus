@@ -108,7 +108,7 @@ publish-pypi: build trivy-scan
 # Gherkin scenarios in acceptance/features drive the real CLI in sandbox projects; the gate writes
 # acceptance/report/{acceptance.json,summary.md} and fails on BLOCK. See acceptance/README.md.
 ACCEPTANCE_VENV := .acceptance-venv
-ACCEPTANCE_EXTRAS := dex,docs,mcp,test-python
+ACCEPTANCE_EXTRAS := dex,docs,mcp,test-python,tensegrity
 ACCEPTANCE_ARGS ?=
 
 acceptance:
@@ -118,7 +118,7 @@ acceptance:
 # and run the suite from that venv. Release workflows run exactly this.
 # Scan the built wheel and sdist the way package firewalls do (secrets, vulnerable dependencies, malicious-code
 # heuristics, inventory) with free tools: gitleaks, pip-audit, GuardDog, Bandit. Report in scan-report/.
-SCAN_EXTRAS ?= all,mcp,dex
+SCAN_EXTRAS ?= all,mcp,dex,tensegrity
 scan: build scan-dist
 
 scan-dist:

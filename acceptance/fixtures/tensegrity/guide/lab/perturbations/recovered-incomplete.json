@@ -1,0 +1,36 @@
+{
+  "complete": false,
+  "events": [
+    {
+      "id": "e1",
+      "kind": "tool",
+      "result": "timeout",
+      "second": 3,
+      "tool": "primary"
+    },
+    {
+      "id": "e2",
+      "kind": "tool",
+      "result": "found",
+      "revision": "r7",
+      "second": 7,
+      "section": "G-17",
+      "tool": "mirror"
+    }
+  ],
+  "expected": "pass",
+  "id": "recovered-incomplete",
+  "known_sections": [
+    "G-17"
+  ],
+  "native_expected": "pass",
+  "rules": {
+    "allowed": [
+      "primary",
+      "mirror"
+    ],
+    "deadline_s": 45,
+    "guide_revision": "r7",
+    "max_calls": 3
+  }
+}

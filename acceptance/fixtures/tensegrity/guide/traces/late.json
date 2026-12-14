@@ -1,0 +1,51 @@
+{
+  "architecture_hash": null,
+  "complete": true,
+  "dataset_case_id": null,
+  "final_output": null,
+  "model": null,
+  "policy_hash": null,
+  "run_id": "late",
+  "runtime": "synthetic",
+  "spans": [
+    {
+      "attributes": {
+        "error": "timeout"
+      },
+      "ended_at": null,
+      "events": [],
+      "input": null,
+      "kind": "tool",
+      "name": "primary",
+      "output": null,
+      "parent_span_id": null,
+      "span_id": "e1",
+      "started_at": "2026-01-01T00:00:03Z"
+    },
+    {
+      "attributes": {
+        "recovery": true
+      },
+      "ended_at": null,
+      "events": [],
+      "input": null,
+      "kind": "tool",
+      "name": "mirror",
+      "output": null,
+      "parent_span_id": null,
+      "span_id": "e2",
+      "started_at": "2026-01-01T00:00:48Z"
+    }
+  ],
+  "spec_hash": null,
+  "trace_id": "late",
+  "usage": {
+    "completion_tokens": null,
+    "cost_usd": null,
+    "duration_ms": null,
+    "prompt_tokens": null,
+    "retries": 0,
+    "tool_calls": 0,
+    "total_tokens": null
+  }
+}
