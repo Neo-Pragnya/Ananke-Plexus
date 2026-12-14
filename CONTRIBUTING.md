@@ -56,6 +56,7 @@ pytest
 ruff check .
 mypy src
 mkdocs build --strict
+make docs-figures-check && make examples-check   # needs uv sync --all-extras
 ```
 
 ### 6. Commit and push
