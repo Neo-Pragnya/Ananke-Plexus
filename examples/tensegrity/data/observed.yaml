@@ -1,0 +1,22 @@
+# Synthetic observed-topology input for `ananke graph observed --input observed.yaml`.
+# Service "guide" is rolled out in production at 12:05 UTC: deployment guide-A (revision r6) hands over to
+# guide-B (revision r7). Validity is half-open: [valid_from, valid_to). A canary of r7 runs next to guide-B from
+# 12:20 to 12:40.
+deployments:
+  - {deployment_id: guide-A, logical_service: guide, environment: production, revision: r6, valid_from: "2026-12-01T11:00:00Z", valid_to: "2026-12-01T12:05:00Z"}
+  - {deployment_id: guide-B, logical_service: guide, environment: production, revision: r7, valid_from: "2026-12-01T12:05:00Z"}
+  - {deployment_id: guide-canary, logical_service: guide, environment: production, revision: r7, valid_from: "2026-12-01T12:20:00Z", valid_to: "2026-12-01T12:40:00Z"}
+aliases: []
+declarations:
+  - {source: guide, target: primary, environment: production}
+  - {source: guide, target: mirror, environment: production}
+  - {source: guide, target: audit, environment: production}
+spans:
+  # sent by guide-A two seconds before the handover, but collected a minute later
+  - {span_id: late-1, source_service: guide, target_service: primary, event_time: "2026-12-01T12:04:58Z", ingested_at: "2026-12-01T12:06:00Z", deployment_id: guide-A}
+  # no deployment id: only guide-B is valid at 12:10
+  - {span_id: span-2, source_service: guide, target_service: mirror, event_time: "2026-12-01T12:10:00Z", ingested_at: "2026-12-01T12:10:01Z", environment: production}
+  # no deployment id during the canary: guide-B and guide-canary are both valid
+  - {span_id: span-3, source_service: guide, target_service: mirror, event_time: "2026-12-01T12:30:00Z", ingested_at: "2026-12-01T12:30:01Z", environment: production}
+  # a route nobody declared
+  - {span_id: span-4, source_service: guide, target_service: cache, event_time: "2026-12-01T12:50:00Z", ingested_at: "2026-12-01T12:50:01Z", deployment_id: guide-B}

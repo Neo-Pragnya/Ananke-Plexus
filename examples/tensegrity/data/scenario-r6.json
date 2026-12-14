@@ -1,0 +1,12 @@
+{
+  "demand": 30,
+  "eligibility": {
+    "mirror": false
+  },
+  "fallback_routes": [
+    "mirror"
+  ],
+  "scenario_id": "primary-timeout",
+  "schema": "samya.outage-scenario/1",
+  "unit": "reads/min"
+}
