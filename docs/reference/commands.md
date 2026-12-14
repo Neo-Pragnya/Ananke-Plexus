@@ -94,6 +94,7 @@ Named, ordered sequences of `ananke`/`apm` commands — see the [Workflows guide
 - `ananke graph diff --base REF [--head REF] [--project PATH] [--json] [-o FILE]`: the graph at two revisions and the relationships that changed, between components too. [Advanced insights](../guides/advanced-insights.md).
 - `ananke graph whatif --change PATH|SYMBOL … [--depth N] [--both] [--json]`: what a change would reach, simulated; `--backtest N` measures it on the repository's history.
 - `ananke graph twin [--snapshot FILE]… [--openapi FILE|URL] [--json]`: one model per component with each fact observed, inferred or unknown, and stale reports flagged.
+- `ananke graph observed --input FILE [--snapshot SNAP.json] [--json] [-o PATH]`: join observed spans to declared routes by deployment, environment and event time; each row resolved, ambiguous (with every candidate), unmatched, an observation gap or unresolved. Exit 2 on invalid input. [Observed topology](observed-topology.md).
 
 ---
 
@@ -148,8 +149,10 @@ Named, ordered sequences of `ananke`/`apm` commands — see the [Workflows guide
 ## ananke lifecycle
 
 - `ananke lifecycle branch --type TYPE --ticket KEY --slug TEXT [--project PATH]`: generate policy branch name.
-- `ananke lifecycle issue-transition --issue KEY --to STATE --idempotency-key KEY [--mode local|auto|remote-dry-run|remote-live] [--project PATH]`: transition issue.
-- `ananke lifecycle pr-create --title TEXT --branch NAME --idempotency-key KEY [--mode local|auto|remote-dry-run|remote-live] [--project PATH]`: create PR.
+- `ananke lifecycle issue-transition --issue KEY --to STATE --idempotency-key KEY [--mode local|auto|remote-dry-run|remote-live] [--requirement ID] [--plan-digest DIGEST] [--project PATH]`: transition an issue once per operation. Exit 1 when the outcome is unknown.
+- `ananke lifecycle pr-create --title TEXT --branch NAME --idempotency-key KEY [--mode local|auto|remote-dry-run|remote-live] [--requirement ID] [--plan-digest DIGEST] [--project PATH]`: create a PR once per operation. Exit 1 when the outcome is unknown or the create is ambiguous.
+- `ananke lifecycle operations [--state intended|attempted|confirmed|failed|ambiguous] [--project PATH] [--json]`: the connector-operation journal. [Connector operations](lifecycle-operations.md).
+- `ananke lifecycle reconcile [--key KEY]… [--mode local|auto|remote-dry-run|remote-live] [--resolve KEY=PR_ID]… [--not-created KEY]… [--project PATH] [--json]`: look operations left attempted or ambiguous up before anything is created again; `--resolve` / `--not-created` record a person's answer for an ambiguous operation (check the remote first). Exit 1 while an operation is still ambiguous.
 - `ananke lifecycle worktrees [--project PATH]`: list isolated run worktree paths.
 - `ananke lifecycle confluence-upsert --space SPACE --title TITLE --content FILE --idempotency-key KEY [--mode local|auto|remote-dry-run|remote-live] [--project PATH]`: upsert Confluence page.
 - `ananke lifecycle telemetry [--project PATH]`: show remote adapter telemetry and circuit-breaker counters.
@@ -280,6 +283,18 @@ The [app facade](app-facade.md) as JSON commands, for products such as Dev Guru.
 
 - `ananke cve import EXPORT [--db FILE]`: load an OSV export (`<Ecosystem>/all.zip` or a folder of OSV JSON) into a local database. With `ANANKE_OSV_DB` set, `--check-vulnerabilities` answers offline.
 - `ananke cve status [--db FILE]`: what the local database holds and when it was imported.
+
+## ananke tensegrity
+
+The optional SAMYA and Dhrithi integration (`pip install "ananke-plexus[tensegrity]"`, or `[samya]` / `[dhrithi]`). A command that needs a missing package exits 2 with `EXTRA_NOT_INSTALLED` and the install command. Full reference: [Tensegrity commands and records](tensegrity.md); walk-through: [Using SAMYA and Dhrithi](../guides/samya-dhrithi.md).
+
+- `ananke tensegrity doctor [--json] [--import-check/--no-import-check] [--strict]`: each package's install state, version, range, files digest and whether `ANANKE_TENSEGRITY_DISABLE` turns it off; `--strict` exits 2 unless both are usable.
+- `ananke tensegrity import-decisions --events FILE --run-id RUN [--bundle FILE] [--tenant T] [--deployment-id D] [--trace-id T] [--complete/--incomplete] [--project PATH] [--json]`: import Dhrithi decision events into a Plexus trace, keeping each event's identity; exit 1 on a conflict or a refused event. Needs dhrithi.
+- `ananke tensegrity forecast --model FILE --scenario FILE [--store/--no-store] [--project PATH] [--json]`: a SAMYA capacity forecast (simulated; never gates). Needs samya.
+- `ananke tensegrity record --release-id R --deployment-id D --requirement-id REQ --requirements FILE --receipt FILE [--decision FILE]… [--model FILE --scenario FILE] [--trace FILE] [--case FILE] [--candidate-events FILE] [--spec-hash H] [--run-id ID] [--advisory NAME=DECIMAL]… [--project PATH] [--json]`: record authority, feasibility and outcome as three verdicts and the gate; exit 1 when the gate is BLOCK. Needs dhrithi; uses samya when installed.
+- `ananke tensegrity verify [TARGET] [--decision FILE] [--project PATH] [--json]`: verify a record offline (record seal, Dhrithi manifest, SAMYA seal); exit 1 unless `verified`. Needs dhrithi.
+- `ananke tensegrity replay --case FILE --baseline-trace FILE --fixed-trace FILE [--baseline-events FILE] [--fixed-events FILE] [--model FILE --baseline-scenario FILE --fixed-scenario FILE] [--project PATH] [--json]`: grade two builds on one case input and keep both results. Needs dhrithi; uses samya for the forecasts.
+- `ananke tensegrity crosswalk [--check] [--path FILE] [--repo-root DIR] [--json]`: who owns each integration decision and how far its evidence goes; `--check` exits 1 on findings. [Traceability](tensegrity-traceability.md).
 
 ## ananke learning
 

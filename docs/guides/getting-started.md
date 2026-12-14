@@ -41,7 +41,13 @@ pip install "ananke-plexus[registry]"
 
 # All extras
 pip install "ananke-plexus[all]"
+
+# SAMYA and Dhrithi (not part of [all]): three-verdict release records
+pip install "ananke-plexus[tensegrity]"
 ```
+
+`[all]` leaves out the SAMYA and Dhrithi extras on purpose. To record releases with them, install `[tensegrity]`
+and follow [Using SAMYA and Dhrithi](samya-dhrithi.md); `ananke tensegrity doctor` shows what is installed.
 
 ### Behind a package firewall
 
