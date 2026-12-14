@@ -573,15 +573,58 @@ def lifecycle_reconcile(
     key: list[str] = typer.Option(
         [], "--key", help="Only this operation key or idempotency key (repeat)"
     ),
-    mode: str = typer.Option("auto", "--mode", help="local|auto|remote-dry-run|remote-live"),
+    mode: str | None = typer.Option(
+        None,
+        "--mode",
+        help="Look every operation up in this remote (local|auto|remote-dry-run|remote-live); default: the "
+        "remote that sent it",
+    ),
+    resolve: list[str] = typer.Option(
+        [],
+        "--resolve",
+        help="KEY=PR_ID: a person confirms an ambiguous operation with the PR it created (repeat)",
+    ),
+    not_created: list[str] = typer.Option(
+        [],
+        "--not-created",
+        help="KEY: a person states an ambiguous operation was not created; the next submit retries (repeat)",
+    ),
     project: Path = _PROJECT,
     as_json: bool = _JSON,
 ) -> None:
     """Resolve connector operations left attempted or ambiguous by looking the result up at the remote before
-    anything is created again. Exit 1 when an operation is still ambiguous."""
-    from ananke.plexus.lifecycle.operations import reconcile, remote_for
+    anything is created again. Exit 1 when an operation is still ambiguous. --resolve and --not-created record a
+    person's answer for an ambiguous operation instead (a key, idempotency key or unique prefix of 8+ characters)."""
+    from ananke.plexus.lifecycle.operations import (
+        OperationKeyError,
+        reconcile,
+        remote_for,
+        resolve_by_operator,
+    )
 
-    report = reconcile(project, remote=remote_for(project, mode), keys=key)
+    if resolve or not_created:
+        if key or mode is not None:
+            typer.echo(
+                "error: --resolve and --not-created cannot be combined with --key or --mode (USAGE)",
+                err=True,
+            )
+            raise typer.Exit(2)
+        answers: list[tuple[str, str | None]] = []
+        for item in resolve:
+            op_key, sep, pr_id = item.partition("=")
+            if not sep or not op_key:
+                typer.echo(f"error: --resolve takes KEY=PR_ID, got {item!r} (USAGE)", err=True)
+                raise typer.Exit(2)
+            answers.append((op_key, pr_id))
+        answers.extend((op_key, None) for op_key in not_created)
+        try:
+            report = resolve_by_operator(project, answers)
+        except OperationKeyError as exc:
+            _fail(exc)
+    elif mode is None:
+        report = reconcile(project, remote=remote_for(project, "auto"), keys=key, recorded=True)
+    else:
+        report = reconcile(project, remote=remote_for(project, mode), keys=key)
     _emit(
         report,
         as_json,

@@ -220,13 +220,27 @@ def _call_tool(repository_root: Path, tool_name: str, args: dict[str, object]) -
         transition = str(args.get("transition", ""))
         if not ticket or not transition:
             return {"ok": False, "summary": "ticket and transition required", "details": {}}
-        return app.lifecycle_issue_transition(ticket=ticket, transition=transition).model_dump()
+        return app.lifecycle_transition_issue(
+            ticket,
+            transition,
+            str(args.get("idempotency_key", "")),
+            str(args.get("mode", "auto")),
+            requirement=str(args.get("requirement", "")),
+            plan_digest=str(args.get("plan_digest", "")),
+        ).model_dump()
 
     if tool_name == "ananke.lifecycle.create_pr":
         title = str(args.get("title", ""))
         branch = str(args.get("branch", ""))
         if not title or not branch:
             return {"ok": False, "summary": "title and branch required", "details": {}}
-        return app.lifecycle_pr_create(title=title, branch=branch).model_dump()
+        return app.lifecycle_create_pr(
+            title,
+            branch,
+            str(args.get("idempotency_key", "")),
+            str(args.get("mode", "auto")),
+            requirement=str(args.get("requirement", "")),
+            plan_digest=str(args.get("plan_digest", "")),
+        ).model_dump()
 
     return {"ok": False, "summary": "unsupported tool", "details": {"tool": tool_name}}

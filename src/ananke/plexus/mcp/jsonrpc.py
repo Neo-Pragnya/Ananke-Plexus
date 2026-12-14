@@ -139,11 +139,31 @@ TOOL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
     "ananke.git.commit": ("Create a git commit.", _obj({"message": _S}, ["message"])),
     "ananke.lifecycle.transition_issue": (
         "Move a tracker issue to a new state.",
-        _obj({"ticket": _S, "transition": _S}, ["ticket", "transition"]),
+        _obj(
+            {
+                "ticket": _S,
+                "transition": _S,
+                "idempotency_key": _S,
+                "mode": _S,
+                "requirement": _S,
+                "plan_digest": _S,
+            },
+            ["ticket", "transition"],
+        ),
     ),
     "ananke.lifecycle.create_pr": (
         "Open a pull request.",
-        _obj({"title": _S, "branch": _S}, ["title", "branch"]),
+        _obj(
+            {
+                "title": _S,
+                "branch": _S,
+                "idempotency_key": _S,
+                "mode": _S,
+                "requirement": _S,
+                "plan_digest": _S,
+            },
+            ["title", "branch"],
+        ),
     ),
 }
 
