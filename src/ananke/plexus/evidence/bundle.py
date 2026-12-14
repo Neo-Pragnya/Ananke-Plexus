@@ -61,6 +61,15 @@ def create_evidence_bundle(
             extra_hashes[EVIDENCE_FILE] = sha256_file(written)
     except Exception:  # noqa: S110 - evidence must never fail because of the registry
         pass
+    try:  # pin the samya and dhrithi packages and the latest tensegrity release records
+        from ananke.plexus.tensegrity.evidence import PINS_FILE
+        from ananke.plexus.tensegrity.evidence import write_run_evidence as write_pins
+
+        written = write_pins(repository_root, bundle)
+        if written is not None:
+            extra_hashes[PINS_FILE] = sha256_file(written)
+    except Exception:  # noqa: S110 - evidence must never fail because of the tensegrity pins
+        pass
 
     manifest = {
         "run_id": run_id,
