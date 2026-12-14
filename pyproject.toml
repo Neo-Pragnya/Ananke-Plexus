@@ -69,6 +69,11 @@ jira = ["atlassian-python-api>=3"]
 keychain = ["keyring>=25"]
 # Dex Trove: a licence-clean library of skills, agents and plugins (see docs/guides/dex-trove.md)
 dex = ["dex-trove>=0.3.0"]
+# SAMYA (capacity forecasts) and Dhrithi (contracts and evidence): optional, outside `all` like `dex`.
+# Plexus imports, runs its CLI and passes its suite without them (see docs/guides/samya-dhrithi.md).
+samya = ["samya>=0.1.1,<0.2"]
+dhrithi = ["dhrithi>=0.1.1,<0.2"]
+tensegrity = ["ananke-plexus[samya,dhrithi]"]
 security = [
   "pip-audit>=2.8",
 ]
@@ -314,6 +319,11 @@ module = [
   "mkdocs.*",
   "keyring",  # optional: the keychain extra
   "keyring.*",
+  # optional: the samya, dhrithi and tensegrity extras (both ship py.typed; checked when installed)
+  "samya",
+  "samya.*",
+  "dhrithi",
+  "dhrithi.*",
 ]
 ignore_missing_imports = true
 
@@ -345,6 +355,9 @@ ignore_errors = true
 
 [tool.pytest.ini_options]
 addopts = "-ra --strict-markers --strict-config"
+markers = [
+  "tensegrity: needs the samya and dhrithi extras (pip install \"ananke-plexus[tensegrity]\")",
+]
 testpaths = ["tests"]
 # fixture repositories hold sample tests that are read as data, never run
 norecursedirs = ["*.egg", ".*", "_darcs", "build", "CVS", "dist", "node_modules", "venv", "{arch}", "tests/fixtures/api-contract"]

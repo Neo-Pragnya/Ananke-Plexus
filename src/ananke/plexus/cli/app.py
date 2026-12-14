@@ -64,6 +64,10 @@ eval_judge_app = typer.Typer(help="Judge management")
 from ananke.plexus.cli.insight_cli import register as _register_insights  # noqa: E402
 
 _register_insights(graph_app, triage_app, context_app, arch_app)
+from ananke.plexus.cli.tensegrity_cli import register as _register_tensegrity  # noqa: E402
+from ananke.plexus.cli.tensegrity_cli import tensegrity_app  # noqa: E402
+
+_register_tensegrity(graph_app, lifecycle_app)
 from ananke.plexus.cli.insight_cli import cve_app  # noqa: E402
 
 app.add_typer(cve_app, name="cve")
@@ -90,6 +94,7 @@ app.add_typer(process_app, name="process")
 app.add_typer(learning_app, name="learning")
 app.add_typer(skill_app, name="skill")
 app.add_typer(agent_app, name="agent")
+app.add_typer(tensegrity_app, name="tensegrity")
 app.command("sync")(sync_command)
 eval_app.add_typer(eval_suite_app, name="suite")
 eval_app.add_typer(eval_dataset_app, name="dataset")
