@@ -677,3 +677,152 @@ def test_verify_status_values_are_dhrithis(tmp_path: Path) -> None:
     ours = verify_manifest(dir_a)
     assert (ours.status, [f.code for f in ours.findings]) == (str(direct.status), direct.codes())
     assert copy.deepcopy(ours.findings[0].expected) == dict(direct.findings[0].expected)
+
+
+# ── verify --decision: every matching record, findings once, paths as given ──────────────────────
+
+
+def _two_records_of_one_release(tmp_path: Path) -> tuple[TensegrityStore, Path, Path]:
+    """guide-r7 at guide-canary-01 recorded twice (run-recovered, then run-late), with run-recovered's bundle limit
+    raised from 3 to 4 afterwards: the older record is bad, the newer one is clean."""
+    store = TensegrityStore.for_project(tmp_path)
+    requirements = _read("dhrithi/requirements.json")
+    recovered = _write_release(store, requirements, "guide-r7", "guide-canary-01", "run-recovered")
+    late = _write_release(store, requirements, "guide-r7", "guide-canary-01", "run-late")
+    bundle = json.loads((recovered / "bundle.json").read_text(encoding="utf-8"))
+    bundle["rules"][0]["limit_inclusive"] = 4
+    (recovered / "bundle.json").write_bytes(_encode(bundle))
+    return store, recovered, late
+
+
+def _finding_keys(findings: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
+    return [(f["code"], f["artifact"], f["run_id"]) for f in findings]
+
+
+@pytest.mark.tensegrity
+def test_verify_decision_checks_every_record_of_the_bundle_and_deployment(tmp_path: Path) -> None:
+    _pkg("dhrithi")
+    _store, recovered, _late = _two_records_of_one_release(tmp_path)
+    event_file = tmp_path / "decision.json"
+    event_file.write_text(json.dumps(_event()), encoding="utf-8")
+    # the directory form already says the older record is bad
+    direct = runner.invoke(
+        app, ["tensegrity", "verify", str(recovered), "--project", str(tmp_path), "--json"]
+    )
+    assert direct.exit_code == 1, direct.output
+    assert json.loads(direct.output)["status"] == "integrity_conflict"
+
+    cli = runner.invoke(
+        app,
+        [
+            "tensegrity",
+            "verify",
+            "--decision",
+            str(event_file),
+            "--project",
+            str(tmp_path),
+            "--json",
+        ],
+    )
+    assert cli.exit_code == 1, cli.output
+    data = json.loads(cli.output)
+    assert data["status"] == "integrity_conflict"
+    assert data["dhrithi_status"] == "integrity_conflict"
+    assert [(r["run_id"], r["status"]) for r in data["records"]] == [
+        ("run-late", "verified"),
+        ("run-recovered", "integrity_conflict"),
+    ]
+    assert all(r["release_id"] == "guide-r7" for r in data["records"])
+    # the top-level record is the one that decides the status
+    assert data["record_sha256"] == data["records"][1]["record_sha256"]
+    assert data["findings"], data
+    assert {f["run_id"] for f in data["findings"]} == {"run-recovered"}
+
+    human = runner.invoke(
+        app, ["tensegrity", "verify", "--decision", str(event_file), "--project", str(tmp_path)]
+    )
+    assert human.exit_code == 1
+    assert "run-late" in human.output and "run-recovered" in human.output
+
+
+@pytest.mark.tensegrity
+def test_verify_decision_run_id_restricts_the_check_to_one_record(tmp_path: Path) -> None:
+    _pkg("dhrithi")
+    _two_records_of_one_release(tmp_path)
+    event_file = tmp_path / "decision.json"
+    event_file.write_text(json.dumps(_event()), encoding="utf-8")
+    base = ["tensegrity", "verify", "--decision", str(event_file), "--project", str(tmp_path)]
+    late = runner.invoke(app, [*base, "--run-id", "run-late", "--json"])
+    assert late.exit_code == 0, late.output
+    assert [r["run_id"] for r in json.loads(late.output)["records"]] == ["run-late"]
+    bad = runner.invoke(app, [*base, "--run-id", "run-recovered", "--json"])
+    assert bad.exit_code == 1
+    assert json.loads(bad.output)["status"] == "integrity_conflict"
+    none = runner.invoke(app, [*base, "--run-id", "run-nope", "--json"])
+    assert none.exit_code == 1
+    data = json.loads(none.output)
+    assert data["status"] == "missing_evidence"
+    assert [f["code"] for f in data["findings"]] == ["release_not_found"]
+    assert data["findings"][0]["expected"]["run_id"] == "run-nope"
+    # --run-id belongs to --decision only
+    usage = runner.invoke(
+        app,
+        ["tensegrity", "verify", "records/x", "--run-id", "run-late", "--project", str(tmp_path)],
+    )
+    assert usage.exit_code == 2
+
+
+@pytest.mark.tensegrity
+def test_one_matching_record_lists_one_run_and_keeps_the_top_level_fields(tmp_path: Path) -> None:
+    _pkg("dhrithi")
+    store, dir_a, _, _ = _two_releases(tmp_path)
+    result = verify_decision(_event(), store=store)
+    assert result.status == "verified"
+    (only,) = result.records
+    assert (only.run_id, only.status, only.record_seal) == ("run-a", "verified", "verified")
+    assert only.record_sha256 == result.record_sha256 == store.read_record(dir_a).record_sha256
+    assert result.manifest_id == only.manifest_id == f"record-{result.record_sha256}"
+    assert verify_record(dir_a, store=store).records == []
+
+
+@pytest.mark.tensegrity
+def test_verify_decision_reports_each_finding_once_and_sources_the_coverage_check(
+    tmp_path: Path,
+) -> None:
+    _pkg("dhrithi")
+    store, recovered, _ = _two_records_of_one_release(tmp_path)
+    result = verify_decision(_event(), store=store, run_id="run-recovered")
+    keys = _finding_keys([f.model_dump() for f in result.findings])
+    assert len(keys) == len(set(keys)), keys
+    codes = [f.code for f in result.findings]
+    assert {"receipt_bundle_mismatch", "bundle_missing"} <= set(codes)
+    # the record check and Dhrithi's join report the same facts about the same event under the same names
+    assert codes.count("receipt_bundle_mismatch") == 1, codes
+    assert codes.count("bundle_missing") == 1, codes
+    direct = verify_record(recovered, store=store)
+    assert all(f.check == "record" for f in direct.findings)
+    direct_keys = {(f.code, f.artifact) for f in direct.findings}
+    for f in result.findings:
+        # what the directory form shows is labelled as the record check; the rest says where it comes from
+        if (f.code, f.artifact) in direct_keys:
+            assert f.check == "record", f
+        else:
+            assert f.check in {"decision_join", "assess_coverage"}, f
+    for f in (f for f in result.findings if f.code == "identity_mismatch"):
+        assert (f.source, f.check) == ("dhrithi", "assess_coverage")
+        assert "verify --decision" in f.message and "open question 20" in f.message
+
+
+@pytest.mark.tensegrity
+def test_verify_record_heading_prints_the_path_as_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _pkg("dhrithi")
+    _two_releases(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    given = ".ananke/tensegrity/records/guide-r7/guide-canary-01/run-a"
+    result = runner.invoke(app, ["tensegrity", "verify", given], env={"COLUMNS": "200"})
+    assert result.exit_code == 0, result.output
+    heading = result.output.splitlines()[0]
+    assert heading.endswith(f"{given}: verified"), heading
+    assert str(tmp_path) not in result.output
