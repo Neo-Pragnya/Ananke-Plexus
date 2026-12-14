@@ -354,7 +354,8 @@ module = [
 ignore_errors = true
 
 [tool.pytest.ini_options]
-addopts = "-ra --strict-markers --strict-config"
+# -p no:plugins: the locked deepeval registers a pytest plugin that cannot import (see tests/conftest.py)
+addopts = "-ra --strict-markers --strict-config -p no:plugins"
 markers = [
   "tensegrity: needs the samya and dhrithi extras (pip install \"ananke-plexus[tensegrity]\")",
 ]
