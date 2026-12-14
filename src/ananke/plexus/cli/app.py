@@ -1,6 +1,7 @@
 """Main Typer CLI entrypoint."""
 
 import json
+import sys
 from datetime import UTC
 from pathlib import Path
 from typing import Any
@@ -30,10 +31,31 @@ from ananke.plexus.specs.models import Requirement
 app = typer.Typer(help="Ananke Plexus ADLC control plane")
 
 
+_UNICODE_ENCODINGS = frozenset(
+    {"utf8", "utf16", "utf32", "utf16le", "utf16be", "utf32le", "utf32be"}
+)
+
+
+def tolerant_streams() -> None:
+    """Make stdout and stderr print ``?`` for a character their encoding lacks instead of failing.
+
+    A redirected Windows console writes in its code page (cp1252), which has no ``✓`` or ``✗``; without this a
+    command that prints one ends in ``UnicodeEncodeError`` after doing its work. Unicode streams are left strict.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        encoding = getattr(stream, "encoding", None)
+        reconfigure = getattr(stream, "reconfigure", None)
+        if not encoding or reconfigure is None:
+            continue
+        if encoding.lower().replace("-", "").replace("_", "") not in _UNICODE_ENCODINGS:
+            reconfigure(errors="replace")
+
+
 def main() -> None:
     """The ``ananke`` command: an identifier that can't name a project path is a clean refusal."""
     from ananke.plexus.core.paths import UnsafeIdentifierError
 
+    tolerant_streams()
     try:
         app()
     except UnsafeIdentifierError as exc:

@@ -586,7 +586,8 @@ def test_adversarial_source_stays_fast(name: str, rel: str) -> None:
 def test_adversarial_config_stays_fast(text: str) -> None:
     started = time.perf_counter()
     strip_jsonc(text)
-    assert time.perf_counter() - started < 1.0
+    budget = 3.0 if sys.gettrace() is not None else 1.0  # a line tracer: see the note above
+    assert time.perf_counter() - started < budget
 
 
 def test_strip_jsonc_leaves_strings_alone() -> None:

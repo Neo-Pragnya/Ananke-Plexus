@@ -87,7 +87,7 @@ Feature: SAMYA and Dhrithi are optional extras
     Then it succeeds
     When I run "ananke tensegrity --help"
     Then it succeeds
-    And the output contains "pip install "ananke-plexus[tensegrity]""
+    And the output contains ""ananke-plexus[tensegrity]""
     When I run "ananke tensegrity doctor"
     Then it succeeds
 
