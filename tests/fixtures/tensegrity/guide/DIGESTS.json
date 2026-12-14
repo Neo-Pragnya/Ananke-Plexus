@@ -10,6 +10,9 @@
     "lab/cases/unrecovered.json": "e87851e7773afe2289674c69f4bbafa0d9e777b8feec80346a28eb07315a37f7",
     "lab/perturbations/recovered-incomplete.json": "18a892f41ffc0aaf95999787ca36baa9e4e2975b66b905bd7bf0ef2ae099ed75",
     "lab/perturbations/recovered-trace-r6.json": "24d16c5b36a37302b6cb2861ca69355f6dc4312680833a7c8c5a0eac6d51d199",
+    "lab/regress/full-answer.json": "b775332a06e46f8663b7cafba0a86a4a8d7a4d043fa788f11bd742dcab6ca44c",
+    "lab/regress/partial-answer-late.json": "3099e20aabcfd01bf088fe6f9fe3893ba4ccaf2c8ad53d828085c51c38228d4e",
+    "lab/regress/partial-answer.json": "3baa56f07baa63c65f71ac4df3d814d8d8a60b6b01d937f6903fd1bbbcdeec5f",
     "samya/model-headroom6.json": "c1d2f7dd1800fc006316d94e27927eea680bca9336812c243de04a3836687748",
     "samya/model.json": "bd2068a77e32d66a3a3229a12e1f94f6eef496c5455d0593e53ec58745df84fe",
     "samya/scenario-r6.json": "11529a4cb6fe385f68989ac3337c2e01c487dd8bd257ed4702f18fa190709200",
@@ -26,6 +29,7 @@
   },
   "set_rule": "sha256 over '<path>  <sha256>\\n' lines of the set's files, sorted by path",
   "sets": {
-    "lab-cases": "c7256eb7cbadd3c9953730957ba02f31f63af8b5f30e77e54c698cabe7f8d3eb"
+    "lab-cases": "c7256eb7cbadd3c9953730957ba02f31f63af8b5f30e77e54c698cabe7f8d3eb",
+    "lab-regress": "4bc2fd11fbc90c005f009ceeb6bad5b82c7a3658f3372969f9fccfb0e211ad80"
   }
 }
