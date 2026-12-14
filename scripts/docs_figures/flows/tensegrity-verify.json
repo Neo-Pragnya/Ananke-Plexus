@@ -65,16 +65,17 @@
       "show_exit": true,
       "output": [
         "✓ dhrithi:fixture-runtime:evt-004: verified",
-        "┏━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┓",
-        "┃ Field         ┃ Value           ┃",
-        "┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━┩",
-        "│ release_id    │ guide-r7        │",
-        "│ deployment_id │ guide-canary-01 │",
-        "│ record seal   │ verified        │",
-        "│ dhrithi       │ verified        │",
-        "│ samya         │ verified        │",
-        "│ findings      │ -               │",
-        "└───────────────┴─────────────────┘"
+        "┏━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┓",
+        "┃ Field             ┃ Value           ┃",
+        "┡━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━┩",
+        "│ release_id        │ guide-r7        │",
+        "│ deployment_id     │ guide-canary-01 │",
+        "│ record seal       │ verified        │",
+        "│ dhrithi           │ verified        │",
+        "│ samya             │ verified        │",
+        "│ run run-recovered │ verified        │",
+        "│ findings          │ -               │",
+        "└───────────────────┴─────────────────┘"
       ],
       "exit": 0
     },
@@ -90,17 +91,18 @@
       "show_exit": true,
       "output": [
         "✗ dhrithi:fixture-runtime:evt-004: integrity_conflict",
-        "┏━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓",
-        "┃ Field         ┃ Value                                                                            ┃",
-        "┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩",
-        "│ release_id    │ guide-r7                                                                         │",
-        "│ deployment_id │ guide-canary-01                                                                  │",
-        "│ record seal   │ verified                                                                         │",
-        "│ dhrithi       │ integrity_conflict                                                               │",
-        "│ samya         │ verified                                                                         │",
-        "│ findings      │ digest_mismatch, dependency_mismatch, receipt_bundle_mismatch, bundle_missing,   │",
-        "│               │ receipt_bundle_mismatch, bundle_missing, identity_mismatch                       │",
-        "└───────────────┴──────────────────────────────────────────────────────────────────────────────────┘"
+        "┏━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓",
+        "┃ Field             ┃ Value                                                                        ┃",
+        "┡━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩",
+        "│ release_id        │ guide-r7                                                                     │",
+        "│ deployment_id     │ guide-canary-01                                                              │",
+        "│ record seal       │ verified                                                                     │",
+        "│ dhrithi           │ integrity_conflict                                                           │",
+        "│ samya             │ verified                                                                     │",
+        "│ run run-recovered │ integrity_conflict                                                           │",
+        "│ findings          │ digest_mismatch, dependency_mismatch, receipt_bundle_mismatch,               │",
+        "│                   │ bundle_missing, identity_mismatch (assess_coverage)                          │",
+        "└───────────────────┴──────────────────────────────────────────────────────────────────────────────┘"
       ],
       "exit": 1
     }
