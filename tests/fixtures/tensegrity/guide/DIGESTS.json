@@ -1,0 +1,31 @@
+{
+  "algorithm": "sha256 of the file bytes",
+  "files": {
+    "conformance/conformance.json": "f6641e715289e7e6726f359dec0f61a43e5326a6776214f6de0ecb679f1fbbe3",
+    "dhrithi/requirements.json": "dd1d7c7dd46b58ef2405308bdc3b828bbeacf9118abec370889dc043a04e589d",
+    "expected.json": "81daf60b2d81573fc0776095a1c900dd309a2c67b014c2db9ad1d68334efc552",
+    "lab/cases/late.json": "cb54629e2133adaca3ecb15159ee5220cb503558bfeed8076d5697ecfb831f80",
+    "lab/cases/recovered.json": "bf43819a7341cdfab4b69a571d300096df65f0b32640f44a11c068990776402a",
+    "lab/cases/stale.json": "7c27da154f387a2fde8f8c85f0b1ed43ef3d25b9bdf8b11a3b3719eb09d3851b",
+    "lab/cases/unrecovered.json": "e87851e7773afe2289674c69f4bbafa0d9e777b8feec80346a28eb07315a37f7",
+    "lab/perturbations/recovered-incomplete.json": "18a892f41ffc0aaf95999787ca36baa9e4e2975b66b905bd7bf0ef2ae099ed75",
+    "lab/perturbations/recovered-trace-r6.json": "24d16c5b36a37302b6cb2861ca69355f6dc4312680833a7c8c5a0eac6d51d199",
+    "samya/model-headroom6.json": "c1d2f7dd1800fc006316d94e27927eea680bca9336812c243de04a3836687748",
+    "samya/model.json": "bd2068a77e32d66a3a3229a12e1f94f6eef496c5455d0593e53ec58745df84fe",
+    "samya/scenario-r6.json": "11529a4cb6fe385f68989ac3337c2e01c487dd8bd257ed4702f18fa190709200",
+    "samya/scenario-r7.json": "bbc8d42af4e639efdb9378500d36b7176499254839b24180143d8aadadefa3c6",
+    "traces/late.json": "300caa4a97bee4b1f4cb512ef1032e5de9effcf01b138d432d8ce34f06c50d54",
+    "traces/recovered-incomplete.json": "2a18cd6f47599e60ac2c69dcc0341c6ba03d61fc810e578e2f6dcff9778910d2",
+    "traces/recovered-trace-r6.json": "8c50708659930eac53c427e0c43a89de370f2e24f879c2f44fc7331204d5d64f",
+    "traces/recovered.json": "85f7af11a90751b42662529a1db7299e65a5a3a9b6cde68bba587d0f8543a303",
+    "traces/stale.json": "8c38d0222969ecf8ef4db003887e4736c8d3c0eb39b6f5889f32572ec3af40bd",
+    "traces/unrecovered.json": "fd3e98fbc8079b0ac90e46a635bc1bcd045a4f895316aa3238ff12aa1b69de9f",
+    "wire/contract.json": "532b84f1fcb1d29c559898dac73031d09f567a88f04250726f6d678b80173d7a",
+    "wire/decision.json": "962841170dd3d1f8ee74b6fd06853e0738e6f29e5e23d0df884775ad3c4ee5e4",
+    "wire/receipt.json": "363f2b88e5023b114aa1dcdc84356d16e585f44a629599c07743c04616fe0d54"
+  },
+  "set_rule": "sha256 over '<path>  <sha256>\\n' lines of the set's files, sorted by path",
+  "sets": {
+    "lab-cases": "c7256eb7cbadd3c9953730957ba02f31f63af8b5f30e77e54c698cabe7f8d3eb"
+  }
+}

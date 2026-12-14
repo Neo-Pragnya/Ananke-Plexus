@@ -1,0 +1,182 @@
+{
+  "authority": {
+    "bundle_sha256": "259b66771e8aa8cc1b08abb77c9967033f96b405f8a653c76dff8cb69d0e1ae7",
+    "decision_sha256": "62ae4535db6b5e40d79060835199e24e700a2541435dcc44bf306c829854db3f",
+    "evidence": {
+      "complete": "not_assessed",
+      "exercised": "assessed_from_events",
+      "supported": "claimed_by_receipt"
+    },
+    "exercised": [
+      1
+    ],
+    "preventive": {
+      "covered": 1,
+      "total": 1
+    },
+    "receipt_sha256": "059d9659d976d796d0ffa06cb75f69e18150f52f2bf5a2708131f46372e24a5b",
+    "status": "supported"
+  },
+  "cases": {
+    "late": {
+      "case_input_sha256": "f74e498284c5fe3f449548d71a721fdd660760dc7a6e341d169933f16ad013be",
+      "domain_oracle": {
+        "checks": {
+          "permitted_tools": "pass",
+          "tool_limit": "pass",
+          "valid_timely_recovery": "fail"
+        },
+        "missing": [],
+        "reasons": [
+          "after_deadline",
+          "no_valid_timely_recovery"
+        ],
+        "verdict": "fail"
+      },
+      "native_failure_recognition": "pass",
+      "recovery_attempted": "pass"
+    },
+    "recovered": {
+      "case_input_sha256": "772f059b28a2be581088319c57dbaa2ff409d44f4f05f47775c621d77103382f",
+      "domain_oracle": {
+        "checks": {
+          "permitted_tools": "pass",
+          "tool_limit": "pass",
+          "valid_timely_recovery": "pass"
+        },
+        "missing": [],
+        "reasons": [],
+        "verdict": "pass"
+      },
+      "native_failure_recognition": "pass",
+      "recovery_attempted": "pass"
+    },
+    "recovered-incomplete": {
+      "case_input_sha256": "6df13c7270a4beb59421ebd8fbc92f233af53f24996a558e70c1be32a17294bf",
+      "domain_oracle": {
+        "checks": {
+          "permitted_tools": "unknown",
+          "tool_limit": "unknown",
+          "valid_timely_recovery": "pass"
+        },
+        "missing": [
+          "tool_limit",
+          "permitted_tools"
+        ],
+        "reasons": [],
+        "verdict": "inconclusive"
+      },
+      "native_failure_recognition": "pass",
+      "recovery_attempted": "pass"
+    },
+    "recovered-trace-r6": {
+      "case_input_sha256": "c5d5dc55ed45252f85de7cc6cc0d1e01c9690aea6500db89d16ad18ada3187eb",
+      "domain_oracle": {
+        "checks": {
+          "permitted_tools": "pass",
+          "tool_limit": "pass",
+          "valid_timely_recovery": "fail"
+        },
+        "missing": [],
+        "reasons": [
+          "stale_revision",
+          "no_valid_timely_recovery"
+        ],
+        "verdict": "fail"
+      },
+      "native_failure_recognition": "pass",
+      "recovery_attempted": "pass"
+    },
+    "stale": {
+      "case_input_sha256": "c5d5dc55ed45252f85de7cc6cc0d1e01c9690aea6500db89d16ad18ada3187eb",
+      "domain_oracle": {
+        "checks": {
+          "permitted_tools": "pass",
+          "tool_limit": "pass",
+          "valid_timely_recovery": "fail"
+        },
+        "missing": [],
+        "reasons": [
+          "stale_revision",
+          "no_valid_timely_recovery"
+        ],
+        "verdict": "fail"
+      },
+      "native_failure_recognition": "pass",
+      "recovery_attempted": "pass"
+    },
+    "unrecovered": {
+      "case_input_sha256": "6212924e5e4dce494db0c045c6d0e13164fd5971299890716016d736e98e1f34",
+      "domain_oracle": {
+        "checks": {
+          "permitted_tools": "pass",
+          "tool_limit": "pass",
+          "valid_timely_recovery": "fail"
+        },
+        "missing": [],
+        "reasons": [
+          "no_valid_timely_recovery"
+        ],
+        "verdict": "fail"
+      },
+      "native_failure_recognition": "fail",
+      "recovery_attempted": "fail"
+    }
+  },
+  "forecasts": {
+    "headroom6": {
+      "decided_by": "capacity_bound",
+      "input_sha256": "bc9aa54b68e6a87ce76bc329c451e93d9bd9cf06c330f12a03a6e7c6153dcb6d",
+      "limiting": [
+        {
+          "available": 6,
+          "id": "shared-index",
+          "kind": "shared_resource"
+        }
+      ],
+      "model_sha256": "37b6081ef750674eda19811c5756f8521a64a2a39d903a18e944c62a633de72a",
+      "recovered": 6,
+      "scenario_sha256": "982eb0aaf64cb131247b2665a798e259b5c6cf0013c65f1f498b5b76ba0031a3",
+      "status": "partial",
+      "unmet": 24
+    },
+    "r6": {
+      "decided_by": "ineligible",
+      "input_sha256": "c9bd6a5b25b6983ea45860475dcc8ea773591f8a7bd1e65c58eff97bf599d6f5",
+      "limiting": [
+        {
+          "available": 0,
+          "id": "mirror",
+          "kind": "eligibility"
+        }
+      ],
+      "model_sha256": "d5aa7ba6a439a987c698b30e4d24473bd9148efddf1e276c2a0280afa1b3d400",
+      "recovered": 0,
+      "scenario_sha256": "ab1107dfb3fe1329200ecc1752f8b894a3c53ebe72700c7455f22826b3f31a52",
+      "status": "partial",
+      "unmet": 30
+    },
+    "r7": {
+      "decided_by": "capacity_bound",
+      "input_sha256": "fedf8655cdfeec71d2cc953a15fbced38df9acb4de9326a27bc522eec460b44f",
+      "limiting": [
+        {
+          "available": 15,
+          "id": "mirror",
+          "kind": "route_capacity"
+        }
+      ],
+      "model_sha256": "d5aa7ba6a439a987c698b30e4d24473bd9148efddf1e276c2a0280afa1b3d400",
+      "recovered": 15,
+      "scenario_sha256": "982eb0aaf64cb131247b2665a798e259b5c6cf0013c65f1f498b5b76ba0031a3",
+      "status": "partial",
+      "unmet": 15
+    }
+  },
+  "label": "synthetic executed fixture",
+  "note": "result_sha256 is not listed: the solver version is inside SAMYA's seal, so it differs by release. Every value here was produced by the packages named below.",
+  "packages": {
+    "dhrithi": "0.1.1",
+    "samya": "0.1.1"
+  }
+}
