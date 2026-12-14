@@ -146,7 +146,7 @@ jobs:
           path: dist/
 
       - name: Scan the wheel and sdist (secrets and vulnerable dependencies block)
-        run: python3 scripts/scan_dist.py --dist dist --out scan-report --require-all --extras all,mcp,dex
+        run: python3 scripts/scan_dist.py --dist dist --out scan-report --require-all --extras all,mcp,dex,tensegrity
 
       - name: Upload scan report
         if: always()

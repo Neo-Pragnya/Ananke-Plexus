@@ -16,6 +16,11 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13", "3.14"]
+    # Every uv command uses the matrix Python. Without it, `uv run` followed .python-version (3.14) or `--python 3.12`,
+    # found a venv built for another Python and rebuilt it without the extras: every leg ran mypy on 3.12 and pytest
+    # on 3.14 with the default dependencies only.
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -29,10 +34,10 @@ jobs:
           enable-cache: true
 
       - name: Set up Python ${{ matrix.python-version }}
-        run: uv python install ${{ matrix.python-version }}
+        run: uv python install "$UV_PYTHON"
 
       - name: Install dependencies
-        run: uv sync --all-extras --python ${{ matrix.python-version }}
+        run: uv sync --all-extras
 
       - name: Lint (ruff check)
         run: uv run ruff check src tests
@@ -40,8 +45,8 @@ jobs:
       - name: Format check (ruff format)
         run: uv run ruff format --check src tests
 
-      - name: Type check (mypy)
-        run: uv run --python 3.12 mypy src
+      - name: Type check (mypy, checks against Python 3.12 as configured in pyproject.toml)
+        run: uv run mypy src
 
       - name: Tests with coverage
         run: uv run pytest --cov=src/ananke --cov-report=xml --cov-report=term --cov-fail-under=73
@@ -62,6 +67,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      UV_PYTHON: "3.12" # keeps `uv run` on the venv the install step built (see quality)
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -75,10 +82,90 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies
-        run: uv sync --all-extras --python 3.12
+        run: uv sync --all-extras
 
       - name: The same graph on every platform
         run: uv run pytest -p no:cacheprovider tests/unit/test_graph_portable.py tests/unit/test_intel_cache.py
+
+  core-only:
+    # SAMYA and Dhrithi are optional extras. Everything else must import, run and pass with neither installed.
+    name: core only (no samya, no dhrithi)
+    runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: "3.12"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081
+        with:
+          version: "latest"
+          enable-cache: true
+
+      - name: Install every extra except samya, dhrithi and tensegrity
+        run: uv sync --all-extras --no-extra samya --no-extra dhrithi --no-extra tensegrity
+
+      - name: Neither package is importable
+        run: |
+          uv run python - <<'PY'
+          import importlib.util
+          import sys
+
+          found = [name for name in ("samya", "dhrithi") if importlib.util.find_spec(name) is not None]
+          sys.exit(f"must not be installed in this job: {found}" if found else 0)
+          PY
+
+      - name: doctor reports both missing, and --strict refuses
+        run: |
+          uv run ananke tensegrity doctor
+          if uv run ananke tensegrity doctor --strict; then
+            echo "doctor --strict passed without samya and dhrithi"
+            exit 1
+          fi
+
+      - name: The whole suite (no coverage floor; quality holds it)
+        run: uv run pytest -p no:cacheprovider
+
+  tensegrity:
+    # The SAMYA and Dhrithi integration with the real packages, on every platform, oldest and newest Python.
+    # ANANKE_REQUIRE_TENSEGRITY=1 turns a test's importorskip into a failure, so a missing wheel cannot pass as a skip.
+    name: tensegrity (${{ matrix.os }}, ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.11", "3.14"]
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
+      ANANKE_REQUIRE_TENSEGRITY: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081
+        with:
+          version: "latest"
+          enable-cache: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install "$UV_PYTHON"
+        shell: bash
+
+      - name: Install with the samya and dhrithi extras
+        run: uv sync --extra tensegrity
+
+      - name: Both packages installed, in the supported range and importable
+        run: uv run ananke tensegrity doctor --strict
+
+      - name: Tests that need the packages
+        run: uv run pytest -p no:cacheprovider -m tensegrity
 
   build:
     name: build & validate
@@ -215,7 +302,7 @@ jobs:
         run: uv build
 
       - name: Scan the wheel and sdist (secrets and vulnerable dependencies block)
-        run: python3 scripts/scan_dist.py --dist dist --out scan-report --require-all --extras all,mcp,dex
+        run: python3 scripts/scan_dist.py --dist dist --out scan-report --require-all --extras all,mcp,dex,tensegrity
 
       - name: Upload scan report
         if: always()
