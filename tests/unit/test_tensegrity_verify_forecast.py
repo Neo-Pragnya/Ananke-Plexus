@@ -120,3 +120,68 @@ def test_a_missing_forecast_is_missing_evidence(tmp_path: Path) -> None:
         "artifact_missing",
         "forecast",
     )
+
+
+# ── a pinned forecast that cannot be seal-checked (samya missing or disabled) ──────────────────
+
+
+def test_a_pinned_forecast_without_samya_is_missing_evidence_not_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record_dir, pin, _ = _record(tmp_path)
+    monkeypatch.setenv(_optional.DISABLE_ENV, "samya")
+    result = verify_record(record_dir, store=TensegrityStore.for_project(tmp_path))
+    assert (result.status, result.record_seal, result.dhrithi_status, result.samya_status) == (
+        "missing_evidence",
+        "verified",
+        "verified",
+        "missing_evidence",
+    )
+    (finding,) = result.findings
+    assert (finding.source, finding.status, finding.code, finding.artifact) == (
+        "plexus",
+        "missing_evidence",
+        "extra_missing",
+        pin.name,
+    )
+    assert finding.expected == {
+        "extra": "samya",
+        "hint": 'pip install "ananke-plexus[samya]"',
+        "result_sha256": pin.sha256,
+    }
+
+
+def test_cli_verify_without_samya_exits_1_on_a_pinned_forecast(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from ananke.plexus.cli.app import app
+
+    record_dir, _, _ = _record(tmp_path)
+    monkeypatch.setenv(_optional.DISABLE_ENV, "samya")
+    result = CliRunner().invoke(
+        app, ["tensegrity", "verify", str(record_dir), "--project", str(tmp_path), "--json"]
+    )
+    assert result.exit_code == 1, result.output
+    data = json.loads(result.output)
+    assert (data["status"], data["samya_status"]) == ("missing_evidence", "missing_evidence")
+    assert [f["code"] for f in data["findings"]] == ["extra_missing"]
+
+
+def test_a_record_without_a_forecast_still_verifies_without_samya(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = m.RecordRequest(
+        release_id=RELEASE_ID,
+        deployment_id=DEPLOYMENT_ID,
+        requirement_id="GUIDE-17",
+        run_id="run-no-forecast",
+        requirements=str(GUIDE / "dhrithi" / "requirements.json"),
+        receipt=str(GUIDE / "wire" / "receipt.json"),
+    )
+    out = record_release(request, project=tmp_path)
+    assert not [a for a in out.record.artifacts if a.kind == "samya_result"]
+    monkeypatch.setenv(_optional.DISABLE_ENV, "samya")
+    result = verify_record(tmp_path / out.record_dir, store=TensegrityStore.for_project(tmp_path))
+    assert (result.status, result.samya_status, result.findings) == ("verified", None, [])

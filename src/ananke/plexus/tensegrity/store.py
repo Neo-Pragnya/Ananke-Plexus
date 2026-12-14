@@ -613,12 +613,17 @@ def _check_samya(
         try:
             seal = check_seal(document)
         except ExtraNotInstalledError as exc:
+            # the forecast's seal was not checked: never report the record as verified
             findings.append(
                 _plexus_finding(
-                    "missing_evidence", "extra_missing", pin.name, exc.message, {"extra": "samya"}
+                    "missing_evidence",
+                    "extra_missing",
+                    pin.name,
+                    f"the pinned forecast's seal was not checked: {exc.message}",
+                    {"extra": exc.extra, "hint": exc.hint, "result_sha256": pin.sha256},
                 )
             )
-            return None, findings
+            return "missing_evidence", findings
         status = worst_status(status, seal.status)
         if seal.status != "verified":
             findings.append(
@@ -652,8 +657,11 @@ def verify_record(target: Path, *, store: TensegrityStore | None = None) -> Veri
     """Verify a record directory (or its ``record.json``) offline, from any working directory.
 
     Checks the record seal (Plexus), the Dhrithi manifest with ``dhrithi.verify`` (statuses and findings verbatim)
-    and, when a forecast is pinned, its seal with ``samya_adapter.check_seal``. Needs ``dhrithi``; without
-    ``samya`` a pinned forecast gives ``samya_status=None`` and a ``plexus`` finding ``extra_missing``.
+    and, when a forecast is pinned, its seal with ``samya_adapter.check_seal``. Needs ``dhrithi`` (every check of a
+    Dhrithi record goes through it, so it raises ``ExtraNotInstalledError`` rather than skip one). Without ``samya``
+    (missing or disabled) a pinned forecast cannot be seal-checked: ``samya_status`` is ``missing_evidence``, so the
+    overall status is at best ``missing_evidence``, with a ``plexus`` finding ``extra_missing`` naming the extra and
+    its install command. A record that pins no forecast does not need samya.
 
     ``record_seal`` is Plexus's verdict on its own record: the seal, and (when they can be read) agreement with the
     store index, with the manifest id ``record-<record_sha256>``, with the digests the manifest lists for the pinned

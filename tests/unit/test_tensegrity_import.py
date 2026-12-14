@@ -486,3 +486,110 @@ def test_cli_import_decisions_refuses_a_non_utf8_file(tmp_path: Path) -> None:
     )
     assert result.exit_code == 2
     assert "INVALID_INPUT" in result.output
+
+
+# ── importing into an existing run merges ───────────────────────────────────────────────────────
+
+
+def _trace_file(tmp_path: Path, run_id: str = "run-1") -> Path:
+    return tmp_path / ".ananke" / "traces" / f"{run_id}.json"
+
+
+@pytest.mark.tensegrity
+def test_event_redelivery_and_changed_copy_into_one_run_keep_one_span(tmp_path: Path) -> None:
+    _pkg("dhrithi")
+    store = _store(tmp_path)
+    first = import_decisions([_decision()], bundle=None, store=store, run_id="run-1")
+    second = import_decisions([_decision()], bundle=None, store=store, run_id="run-1")
+    third = import_decisions(
+        [_decision(action_id="action-099")], bundle=None, store=store, run_id="run-1"
+    )
+    assert [d.status for d in (first.decisions + second.decisions + third.decisions)] == [
+        "accepted",
+        "duplicate",
+        "conflict",
+    ]
+    assert second.decisions[0].span_id == decision_span_id("fixture-runtime", "evt-004")
+    assert third.decisions[0].span_id is None
+    assert [loss.code for loss in third.losses] == ["conflict_not_imported"]
+    assert first.losses == second.losses == []
+    trace = AgentTrace.model_validate_json(_trace_file(tmp_path).read_text(encoding="utf-8"))
+    assert len(trace.spans) == 1
+    (span,) = trace.spans
+    assert span.attributes["dhrithi.import_status"] == "accepted"  # the conflict never alters it
+    assert span.attributes["dhrithi.action_id"] == "action-004"
+    assert third.trace == trace and third.policy_hash == BUNDLE_SHA
+
+
+@pytest.mark.tensegrity
+def test_two_events_in_two_calls_give_two_spans_in_event_order(tmp_path: Path) -> None:
+    _pkg("dhrithi")
+    store = _store(tmp_path)
+    import_decisions([_decision()], bundle=None, store=store, run_id="run-1")
+    second = import_decisions(
+        [_decision(event_id="evt-005")], bundle=None, store=store, run_id="run-1"
+    )
+    assert [s.span_id for s in second.trace.spans] == [
+        "dhrithi:fixture-runtime:evt-004",
+        "dhrithi:fixture-runtime:evt-005",
+    ]
+    assert load_trace_from_file(_trace_file(tmp_path)) == second.trace
+
+
+@pytest.mark.tensegrity
+def test_mixed_bundles_are_judged_over_the_merged_trace(tmp_path: Path) -> None:
+    _pkg("dhrithi")
+    store = _store(tmp_path)
+    import_decisions([_decision()], bundle=None, store=store, run_id="run-1")
+    second = import_decisions(
+        [_decision(event_id="evt-005", bundle_sha256="a" * 64)],
+        bundle=None,
+        store=store,
+        run_id="run-1",
+    )
+    assert second.policy_hash is None and second.trace.policy_hash is None
+    assert [loss.code for loss in second.losses] == ["mixed_bundles"]
+
+
+@pytest.mark.tensegrity
+def test_identical_reimport_leaves_the_trace_bytes_unchanged(tmp_path: Path) -> None:
+    _pkg("dhrithi")
+    store = _store(tmp_path)
+    events = [_decision(), _decision(event_id="evt-005")]
+    import_decisions(events, bundle=None, store=store, run_id="run-1", complete=True)
+    before = _trace_file(tmp_path).read_bytes()
+    again = import_decisions(events, bundle=None, store=store, run_id="run-1")
+    assert [d.status for d in again.decisions] == ["duplicate", "duplicate"]
+    assert again.losses == [] and again.rejected == []
+    assert again.trace.complete is True  # not stated this time: the run's flag is kept
+    assert _trace_file(tmp_path).read_bytes() == before
+
+
+@pytest.mark.tensegrity
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"{not json",
+        json.dumps(
+            AgentTrace(trace_id="run-1", run_id="run-1", runtime="langgraph").model_dump(
+                mode="json"
+            )
+        ).encode(),
+        json.dumps(
+            AgentTrace.model_validate(
+                _read("traces/recovered.json") | {"runtime": "dhrithi", "run_id": "run-1"}
+            ).model_dump(mode="json")
+        ).encode(),
+    ],
+)
+def test_a_foreign_trace_at_the_run_id_is_refused_and_left_untouched(
+    tmp_path: Path, content: bytes
+) -> None:
+    _pkg("dhrithi")
+    path = _trace_file(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(content)
+    with pytest.raises(InvalidInputError):
+        import_decisions([_decision()], bundle=None, store=_store(tmp_path), run_id="run-1")
+    assert path.read_bytes() == content
+    assert not (tmp_path / ".ananke" / "tensegrity" / "dhrithi").exists()

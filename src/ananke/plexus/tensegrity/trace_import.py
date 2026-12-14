@@ -38,9 +38,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
+from pydantic import ValidationError as PydanticValidationError
+
 from ananke.plexus.core.paths import UnsafeIdentifierError, safe_child
 from ananke.plexus.evals.models.trace import AgentSpan, AgentTrace, SpanKind
-from ananke.plexus.evals.traces.exporters import export_trace_to_json
 from ananke.plexus.tensegrity import _optional
 from ananke.plexus.tensegrity.errors import InvalidInputError, PackageError
 from ananke.plexus.tensegrity.models import (
@@ -53,7 +54,7 @@ from ananke.plexus.tensegrity.models import (
     TranslationLoss,
     decision_span_id,
 )
-from ananke.plexus.tensegrity.store import DHRITHI_STORE_FILE, TensegrityStore
+from ananke.plexus.tensegrity.store import DHRITHI_STORE_FILE, TensegrityStore, _atomic_write
 
 TRACE_RUNTIME = "dhrithi"
 """``AgentTrace.runtime`` of an imported trace."""
@@ -186,6 +187,39 @@ def _span(payload: Mapping[str, Any], status: str, receipt: Any) -> AgentSpan:
     )
 
 
+def _existing_trace(path: Path, run_id: str) -> AgentTrace | None:
+    """The run's trace when this importer wrote it; None when there is none. Anything else is refused: an
+    unreadable file, another runtime's trace, another run's, or a span that is not an imported decision."""
+    if not path.exists():
+        return None
+    try:
+        trace = AgentTrace.model_validate_json(path.read_bytes())
+    except (OSError, PydanticValidationError) as exc:
+        raise InvalidInputError(
+            f"{path} exists and is not a readable trace; not overwriting it ({exc})", str(path)
+        ) from exc
+    foreign = (
+        trace.runtime != TRACE_RUNTIME
+        or trace.run_id != run_id
+        or any(
+            span.kind != SpanKind.POLICY
+            or span.span_id
+            != decision_span_id(
+                str(span.attributes.get("dhrithi.producer")),
+                str(span.attributes.get("dhrithi.event_id")),
+            )
+            or "dhrithi.payload_sha256" not in span.attributes
+            for span in trace.spans
+        )
+    )
+    if foreign:
+        raise InvalidInputError(
+            f"{path} holds a trace this importer did not write; not merging into or overwriting it",
+            str(path),
+        )
+    return trace
+
+
 def _trace_file(store: TensegrityStore, run_id: str) -> Path:
     if not isinstance(run_id, str) or not run_id:
         raise InvalidInputError("run_id must be a non-empty string")
@@ -221,9 +255,26 @@ def import_decisions(
     after being used unpinned: ``store_scope_mode_mismatch``) raise ``PackageError``; a ``run_id`` that cannot
     name a trace file raises ``InvalidInputError`` before anything is recorded. Accepted payloads are also kept in
     the object store under their ``payload_sha256``.
+
+    **Importing into an existing run merges.** When ``<run_id>.json`` already holds a trace this importer wrote, its
+    spans are kept and new spans are appended in delivery order. An event whose span is already there adds none
+    (one span per logical event per trace) but its delivery status is still reported, and a conflict never
+    removes or alters the existing span (it is a ``conflict_not_imported`` loss, as always). ``policy_hash`` and
+    ``mixed_bundles`` are judged over the merged trace. ``trace_id`` and ``complete`` default to the run's; a
+    different ``trace_id`` is refused. Re-importing the same deliveries leaves the file byte for byte unchanged
+    (every delivery reports ``duplicate``, no losses). A file at that path that is unreadable or was not written
+    by this importer is refused with ``InvalidInputError`` before anything is recorded, and left untouched. The
+    file is replaced atomically. ``losses`` and ``rejected`` describe this call's deliveries only. Without
+    ``write_trace`` the returned trace holds this call's spans only.
     """
     dhrithi = _optional.require("dhrithi")
     trace_file = _trace_file(store, run_id) if write_trace else None
+    existing = None if trace_file is None else _existing_trace(trace_file, run_id)
+    if existing is not None and trace_id is not None and trace_id != existing.trace_id:
+        raise InvalidInputError(
+            f"run {run_id!r} already has trace {existing.trace_id!r}, not {trace_id!r}",
+            str(trace_file),
+        )
     bundle_doc = None if bundle is None else dict(bundle)
     bundle_sha256: str | None = None
     if bundle_doc is not None:
@@ -255,8 +306,8 @@ def import_decisions(
     decisions: list[ImportedDecision] = []
     rejected: list[RejectedDecision] = []
     losses: list[TranslationLoss] = []
-    spans: list[AgentSpan] = []
-    seen: set[str] = set()
+    spans: list[AgentSpan] = [] if existing is None else list(existing.spans)
+    seen: set[str] = {span.span_id for span in spans}
     try:
         for index, event in enumerate(events):
             delivery = dict(event) if isinstance(event, Mapping) else event
@@ -341,16 +392,17 @@ def import_decisions(
             )
         )
     trace = AgentTrace(
-        trace_id=trace_id or run_id,
+        trace_id=trace_id or (existing.trace_id if existing is not None else run_id),
         run_id=run_id,
         runtime=TRACE_RUNTIME,
         spans=spans,
         policy_hash=policy_hash,
-        complete=complete,
+        complete=complete if complete is not None or existing is None else existing.complete,
     )
     trace_path: str | None = None
     if trace_file is not None:
-        export_trace_to_json(trace, trace_file)
+        if trace != existing:
+            _atomic_write(trace_file, trace.model_dump_json(indent=2).encode("utf-8"))
         trace_path = trace_file.relative_to(os.path.realpath(store.project_root)).as_posix()
     return DecisionImport(
         run_id=run_id,
