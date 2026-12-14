@@ -7,6 +7,10 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+#: Methods whose repetition has no further effect; they are retried after a timeout or a 5xx by default.
+IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "PUT", "DELETE", "OPTIONS"})
+#: The server refused before acting, so any method may be sent again.
+REFUSED_STATUS_CODES = {429}
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
@@ -18,7 +22,13 @@ def json_request(
     timeout_seconds: float = 10.0,
     retries: int = 2,
     backoff_seconds: float = 0.25,
+    retry_safe: bool | None = None,
 ) -> dict[str, object]:
+    """Send one JSON request. After a timeout, a connection error or a 5xx the request is sent again (up to
+    ``retries`` times) only when repeating it is safe: ``retry_safe`` when given, else whether ``method`` is
+    idempotent. A POST that creates something is therefore never re-sent automatically: its outcome is unknown, and
+    the caller's operation journal reconciles it. A 429 is always retried (the server did not act)."""
+    may_resend = method.upper() in IDEMPOTENT_METHODS if retry_safe is None else retry_safe
     parsed = urlsplit(url)
     if parsed.scheme not in {"https", "http"}:
         return {"ok": False, "status": 0, "error": "unsupported_url_scheme"}
@@ -55,7 +65,10 @@ def json_request(
         except HTTPError as exc:
             status = int(getattr(exc, "code", 500))
             raw_error = exc.read().decode("utf-8", errors="replace")
-            if status in RETRYABLE_STATUS_CODES and attempt < retries:
+            resend = status in REFUSED_STATUS_CODES or (
+                status in RETRYABLE_STATUS_CODES and may_resend
+            )
+            if resend and attempt < retries:
                 delay = backoff_seconds * (2**attempt)
                 retry_delays.append(delay)
                 time.sleep(delay)
@@ -70,7 +83,7 @@ def json_request(
                 "elapsed_ms": int((time.time() - started) * 1000),
             }
         except (URLError, OSError) as exc:
-            if attempt < retries:
+            if may_resend and attempt < retries:
                 delay = backoff_seconds * (2**attempt)
                 retry_delays.append(delay)
                 time.sleep(delay)

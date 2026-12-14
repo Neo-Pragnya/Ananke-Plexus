@@ -142,6 +142,7 @@ def remote_transition_issue(
             method="POST",
             payload={"transition": {"id": target_state}},
             auth_header=auth_header,
+            retry_safe=True,  # moving an issue to a named state is safe to repeat
         )
         attempts = str(response.get("attempts", 1))
         elapsed_ms = str(response.get("elapsed_ms", 0))
@@ -276,6 +277,7 @@ def remote_create_pr(
                 },
             },
             auth_header=auth_header,
+            retry_safe=False,  # a create: an unknown outcome goes to the operation journal, never resent
         )
         attempts = str(response.get("attempts", 1))
         elapsed_ms = str(response.get("elapsed_ms", 0))
