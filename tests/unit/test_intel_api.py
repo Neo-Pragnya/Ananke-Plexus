@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -1111,21 +1110,14 @@ TEXT_INPUTS: dict[str, str] = {
 }
 
 
-def time_budget() -> float:
-    """Seconds allowed for one hostile input.
-
-    A line tracer (coverage on Python 3.11; 3.12+ uses sys.monitoring and leaves this None) slows the parse about
-    threefold; a catastrophic regex is orders of magnitude slower, so the wider budget still catches one.
-    """
-    return 3.0 if sys.gettrace() is not None else 1.0
-
-
+@pytest.mark.wallclock
 @pytest.mark.parametrize("name", sorted(TEXT_INPUTS))
 def test_scanning_stays_linear(name: str) -> None:
     text = TEXT_INPUTS[name]
-    assert best_of_three(lambda: scan(text)) < time_budget()
+    assert best_of_three(lambda: scan(text)) < 1.0
 
 
+@pytest.mark.wallclock
 @pytest.mark.parametrize(
     ("label", "work"),
     [
@@ -1158,7 +1150,7 @@ def test_scanning_stays_linear(name: str) -> None:
     ],
 )
 def test_each_small_parser_stays_linear(label: str, work: Callable[[], object]) -> None:
-    assert best_of_three(work) < time_budget(), label
+    assert best_of_three(work) < 1.0, label
 
 
 HOSTILE_REPOS: dict[str, dict[str, str]] = {
@@ -1240,9 +1232,10 @@ HOSTILE_REPOS: dict[str, dict[str, str]] = {
 }
 
 
+@pytest.mark.wallclock
 @pytest.mark.parametrize("name", sorted(HOSTILE_REPOS))
 def test_hostile_repositories_stay_fast(tmp_path: Path, name: str) -> None:
     write(tmp_path, HOSTILE_REPOS[name])
     ctx = RepoContext.open(tmp_path)  # the graph has its own tests; this times only the analysis
-    assert best_of_three(lambda: api.analyze(ctx)) < time_budget()
+    assert best_of_three(lambda: api.analyze(ctx)) < 1.0
     assert api.analyze(ctx)["status"] in {"found", "none"}

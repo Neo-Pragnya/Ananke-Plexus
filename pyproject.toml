@@ -358,6 +358,7 @@ ignore_errors = true
 addopts = "-ra --strict-markers --strict-config -p no:plugins"
 markers = [
   "tensegrity: needs the samya and dhrithi extras (pip install \"ananke-plexus[tensegrity]\")",
+  "wallclock: asserts a wall-clock budget, so it runs without a line tracer (see tests/conftest.py)",
 ]
 testpaths = ["tests"]
 # fixture repositories hold sample tests that are read as data, never run

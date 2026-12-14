@@ -125,7 +125,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — [SemVer](ht
 - Tests on Python 3.11, which CI had never really run:
   - The deep `package-lock.json` test expects the graceful "couldn't be read" outcome, because 3.11's json decoder
     raises `RecursionError` on a 1000-deep lock.
-  - Three parse-time budgets allow 3.0 s while a line tracer (coverage on 3.11) is active, and 1.0 s otherwise.
+  - Tests that assert a wall-clock budget are marked `wallclock` and run without a line tracer. Coverage on
+    3.11 slowed them about threefold, so they failed at random on a slow machine; the budgets themselves are
+    unchanged.
 - **Output on a redirected Windows console.** Before: a command that printed `✓` or `✗` to a stream in a code
   page such as cp1252 (a pipe or a CI log on Windows) ended in `UnicodeEncodeError` after doing its work. After:
   the `ananke` command prints `?` for a character the stream cannot encode; Unicode streams are unchanged.

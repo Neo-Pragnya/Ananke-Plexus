@@ -933,6 +933,7 @@ def test_tests_and_fixtures_arent_the_data_model(tmp_path: Path) -> None:
     assert any("test and fixture files" in line for line in report["limits"])
 
 
+@pytest.mark.wallclock
 @pytest.mark.parametrize(
     "hostile",
     [
@@ -973,6 +974,7 @@ def test_adversarial_sql_finishes_quickly(hostile: str) -> None:
     assert quickest(lambda: data_model._read_sql(hostile, trusted=False)) < 1.0
 
 
+@pytest.mark.wallclock
 @pytest.mark.parametrize(
     ("name", "hostile"),
     [

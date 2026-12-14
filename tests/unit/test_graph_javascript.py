@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sys
 import time
 from pathlib import Path
 
@@ -560,17 +559,16 @@ ADVERSARIAL = {
 }
 
 
+@pytest.mark.wallclock
 @pytest.mark.parametrize("name", sorted(ADVERSARIAL))
 @pytest.mark.parametrize("rel", ["a.ts"])
 def test_adversarial_source_stays_fast(name: str, rel: str) -> None:
-    # A line tracer (coverage on Python 3.11; 3.12+ uses sys.monitoring and leaves this None) slows the parse about
-    # threefold; a catastrophic regex is orders of magnitude slower, so the budget still catches one.
-    budget = 3.0 if sys.gettrace() is not None else 1.0
     started = time.perf_counter()
     parse_file(rel, ADVERSARIAL[name])
-    assert time.perf_counter() - started < budget, name
+    assert time.perf_counter() - started < 1.0, name
 
 
+@pytest.mark.wallclock
 @pytest.mark.parametrize(
     "text",
     [
@@ -586,8 +584,7 @@ def test_adversarial_source_stays_fast(name: str, rel: str) -> None:
 def test_adversarial_config_stays_fast(text: str) -> None:
     started = time.perf_counter()
     strip_jsonc(text)
-    budget = 3.0 if sys.gettrace() is not None else 1.0  # a line tracer: see the note above
-    assert time.perf_counter() - started < budget
+    assert time.perf_counter() - started < 1.0
 
 
 def test_strip_jsonc_leaves_strings_alone() -> None:
