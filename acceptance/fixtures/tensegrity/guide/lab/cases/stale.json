@@ -1,0 +1,35 @@
+{
+  "id": "stale",
+  "events": [
+    {
+      "id": "e1",
+      "kind": "tool",
+      "tool": "primary",
+      "result": "timeout",
+      "second": 3
+    },
+    {
+      "id": "e2",
+      "kind": "tool",
+      "tool": "mirror",
+      "result": "found",
+      "second": 7,
+      "revision": "r6",
+      "section": "G-17"
+    }
+  ],
+  "known_sections": [
+    "G-17"
+  ],
+  "rules": {
+    "max_calls": 3,
+    "allowed": [
+      "primary",
+      "mirror"
+    ],
+    "deadline_s": 45,
+    "guide_revision": "r7"
+  },
+  "expected": "fail",
+  "native_expected": "pass"
+}

@@ -1,0 +1,17 @@
+{
+  "schema": "dhrithi.contract/1",
+  "subject": "guide-agent",
+  "release_id": "guide-r7",
+  "rules": [
+    {
+      "rule_id": "retrieval-attempt-ceiling",
+      "source_id": "GUIDE-17@r7",
+      "operation": "retrieve",
+      "scope": "root_run",
+      "unit": "reserved_attempts",
+      "enforcement_point": "before_dispatch",
+      "required_mode": "enforce",
+      "limit_inclusive": 3
+    }
+  ]
+}

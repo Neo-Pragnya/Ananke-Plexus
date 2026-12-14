@@ -45,6 +45,10 @@ capabilities:
   - { id: lifecycle, title: "Lifecycle helpers: branches, worktrees, evidence events, adapter auth", dimension: automation, blocker: false }
   - { id: eval, title: "Eval harness: runs report a gate decision; nothing scored is never a pass", dimension: quality, blocker: false }
   - { id: cli-ux, title: "Errors are clean: no tracebacks, no success marks on failure", dimension: usability, blocker: false }
+  - { id: tensegrity, title: "SAMYA and Dhrithi extras: decisions imported with their identity, three verdicts recorded and sealed, verified offline, paired replay", dimension: integration, blocker: false }
+  - { id: tensegrity-optional, title: "Without the samya and dhrithi extras every command that needs them fails with EXTRA_NOT_INSTALLED and the install command; the rest of Plexus works", dimension: release, blocker: true }
+  - { id: observed-graph, title: "Observed topology: spans join declared routes by deployment, environment and event time; ambiguous and unknown stay visible", dimension: core, blocker: false }
+  - { id: lifecycle-reconcile, title: "Connector operations: intent journalled before the remote call; a lost acknowledgement reconciles to one pull request", dimension: automation, blocker: false }
 
 # Every user-facing command (from `ananke --help` and `apm --help`), for coverage reporting.
 surface:
@@ -226,6 +230,16 @@ surface:
   - ananke context callers
   - ananke context enable
   - ananke context disable
+  - ananke tensegrity doctor
+  - ananke tensegrity import-decisions
+  - ananke tensegrity forecast
+  - ananke tensegrity record
+  - ananke tensegrity verify
+  - ananke tensegrity replay
+  - ananke tensegrity crosswalk
+  - ananke graph observed
+  - ananke lifecycle reconcile
+  - ananke lifecycle operations
   - apm list
   - apm search
   - apm install
