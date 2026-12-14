@@ -269,3 +269,6 @@ scan-report/
 # Local context tools
 .serena/
 graphify-out/
+
+# deepeval writes its local cache here when its pytest plugin or CLI runs
+.deepeval/
