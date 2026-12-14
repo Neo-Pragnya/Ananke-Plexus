@@ -770,7 +770,11 @@ class Verification(_Model):
         default=None, description="dhrithi.verify(...).status verbatim."
     )
     samya_status: VerificationStatus | None = Field(
-        default=None, description="SealCheck.status; None when no forecast is pinned."
+        default=None,
+        description=(
+            "SealCheck.status; missing_evidence when a forecast is pinned but samya could not check its seal; "
+            "None when no forecast is pinned."
+        ),
     )
     manifest_id: str | None = None
     findings: list[VerificationFinding] = Field(default_factory=list)
