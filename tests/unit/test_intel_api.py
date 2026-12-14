@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -1234,5 +1235,8 @@ HOSTILE_REPOS: dict[str, dict[str, str]] = {
 def test_hostile_repositories_stay_fast(tmp_path: Path, name: str) -> None:
     write(tmp_path, HOSTILE_REPOS[name])
     ctx = RepoContext.open(tmp_path)  # the graph has its own tests; this times only the analysis
-    assert best_of_three(lambda: api.analyze(ctx)) < 1.0
+    # A line tracer (coverage on Python 3.11; 3.12+ uses sys.monitoring and leaves this None) slows the parse about
+    # threefold; a catastrophic regex is orders of magnitude slower, so the budget still catches one.
+    budget = 3.0 if sys.gettrace() is not None else 1.0
+    assert best_of_three(lambda: api.analyze(ctx)) < budget
     assert api.analyze(ctx)["status"] in {"found", "none"}
