@@ -24,6 +24,25 @@ All of it is one analysis (`ananke app run repo.analyze`), described in
 
 **Saving tokens**: `ananke context` gives a small map, `outline`, `symbol` and `callers` from Ananke's own graph, all current with every edit, and `enable` makes a project use them by default in Claude Code, Codex, Copilot, Kiro, Cursor and Amazon Q.
 
+## Shipped in 0.3.47: SAMYA and Dhrithi
+
+The optional `samya` and `dhrithi` extras (`pip install "ananke-plexus[tensegrity]"`) record a release with three
+separate verdicts: authority, feasibility and delivered outcome. Records are sealed and verified offline, and a fix
+can be replayed on one case input. The release also adds an observed-topology join (`ananke graph observed`) and a
+connector-operation journal (`ananke lifecycle operations`, `reconcile`), which need neither package. See
+[Using SAMYA and Dhrithi](docs/guides/samya-dhrithi.md).
+
+Recorded as `specified` in the crosswalk (`ananke tensegrity crosswalk`) and not built yet:
+
+- Looking a pull request up on live Bitbucket before creating it again (today an unknown outcome stays `ambiguous`
+  until `lifecycle reconcile --resolve` or `--not-created`).
+- Projecting the code graph into a SAMYA capacity model, and indexing observed topology in SQLite or DuckDB.
+- SLO burn rates as a release check.
+- Binding a registry capability's permissions to a Dhrithi contract revision, and linking a reviewed regression case
+  to a learning candidate.
+- Enforcing compiled obligations at a runtime adapter (only the schema exists), ranking refactoring seams from the
+  graph, and carrying a feasible proposal through observed recovery and restore. These belong to other owners.
+
 ## Next
 
 - Closing the gaps with a language server, so you don't need Serena for them: references that follow types rather than names, more languages than Python, JavaScript and TypeScript, and diagnostics.

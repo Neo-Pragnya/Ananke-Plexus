@@ -120,6 +120,7 @@ export const DOC_NAV: { section: string; items: string[]; shapes: string; tint: 
       "reference/policy",
       "reference/eval-harness",
       "reference/tensegrity",
+      "reference/tensegrity-traceability",
       "reference/observed-topology",
       "reference/lifecycle-operations",
       "reference/registry",
@@ -173,6 +174,7 @@ export const DOC_TITLES: Record<string, string> = {
   "reference/registry": "Registry Reference",
   "reference/test-harness": "Test Harness Reference",
   "reference/tensegrity": "Tensegrity Commands and Records",
+  "reference/tensegrity-traceability": "Tensegrity Traceability",
   "reference/observed-topology": "Observed Topology",
   "reference/lifecycle-operations": "Connector Operations"
 };
@@ -205,13 +207,20 @@ export const FEATURES: { title: string; text: string; href: string; shapes: stri
     "href": "docs/reference/commands/",
     "shapes": "octagon>gear",
     "tint": "violet"
+  },
+  {
+    "title": "SAMYA and Dhrithi",
+    "text": "Optional extras · three verdicts per release · verified offline",
+    "href": "docs/guides/samya-dhrithi/",
+    "shapes": "triangle>star",
+    "tint": "jade"
   }
 ];
 
 export const STATS: { label: string; value: string; tint: string }[] = [
   {
     "label": "Docs pages",
-    "value": "23",
+    "value": "43",
     "tint": "gold"
   },
   {

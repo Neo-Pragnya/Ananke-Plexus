@@ -28,7 +28,8 @@ Ananke Plexus connects **specifications, CALM architecture, code graphs, tests, 
 | **Skill & Agent Registry** | Immutable, content-addressed skills/agents with importers, policy-aware resolver, `ananke.lock`, activation and generated docs |
 | **Skill library** | [Dex Trove](guides/dex-trove.md): 970 licence-clean skills, agents and plugins, loadable with `ananke registry learn python:dex-trove` |
 | **Evaluation & testing** | Enterprise eval harness and unified test/quality harness with evidence |
-| **Lifecycle** | Jira, Bitbucket, Git worktrees, PR evidence storytelling |
+| **Lifecycle** | Jira, Bitbucket, Git worktrees, PR evidence storytelling; a connector-operation journal so a lost acknowledgement never opens a second PR ([connector operations](reference/lifecycle-operations.md)) |
+| **SAMYA and Dhrithi** (optional extras) | Release records with three separate verdicts (authority, feasibility, delivered outcome), verified offline ([guide](guides/samya-dhrithi.md)) |
 | **Evidence** | SARIF 2.1.0, SHA-256 manifests, policy decisions, checksums |
 
 ---
@@ -98,6 +99,12 @@ ananke serve-mcp --allow-mutations
 | [Registry Reference](reference/registry.md) | CLI, manifest, policy, resolver, schemas, Python API |
 | [Evaluation Harness](concepts/evaluation.md) | Agent quality: traces, evaluators, judges |
 | [Testing & Quality Harness](concepts/testing.md) | Unified test runner, profiles, quality gate |
+| [Three Verdicts for a Release](concepts/tensegrity-verdicts.md) | SAMYA and Dhrithi: authority, feasibility and outcome, and why never one score |
+| [Using SAMYA and Dhrithi](guides/samya-dhrithi.md) | Install the extras; import, forecast, record, verify and replay one guide agent |
+| [Tensegrity Commands and Records](reference/tensegrity.md) | Every `ananke tensegrity` command, record schema and error code |
+| [Tensegrity Traceability](reference/tensegrity-traceability.md) | Who owns each decision of the integration, and the test behind it |
+| [Observed Topology](reference/observed-topology.md) | Observed spans joined to declared routes by deployment, environment and event time |
+| [Connector Operations](reference/lifecycle-operations.md) | The operation journal, `lifecycle reconcile`, `--resolve` and `--not-created` |
 | [Getting Started](guides/getting-started.md) | Install, init, first spec, first verify |
 | [CLI Reference](reference/commands.md) | Full command taxonomy |
 | [Configuration](reference/configuration.md) | Config files, secrets, precedence |

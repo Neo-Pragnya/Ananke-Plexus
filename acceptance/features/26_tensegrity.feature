@@ -90,3 +90,95 @@ Feature: SAMYA and Dhrithi are optional extras
     And the output contains "pip install "ananke-plexus[tensegrity]""
     When I run "ananke tensegrity doctor"
     Then it succeeds
+
+  # ── with both packages installed (the `tensegrity` extra) ────────────────────────────────────────────────────────
+
+  @cap_tensegrity
+  Scenario: A clean release record verifies offline
+    Given the build under test has samya and dhrithi
+    And the guide candidates are written to "guide/candidates"
+    When I run "ananke tensegrity record --release-id guide-r7 --deployment-id guide-canary-01 --requirement-id GUIDE-17 --requirements guide/dhrithi/requirements.json --receipt guide/wire/receipt.json --decision guide/wire/decision.json --model guide/samya/model.json --scenario guide/samya/scenario-r7.json --trace guide/traces/recovered.json --case guide/candidates/recovered.json --run-id run-recovered --json"
+    Then it succeeds
+    And the JSON output at "record.authority.status" equals "supported"
+    And the JSON output at "record.feasibility.status" equals "partial"
+    And the JSON output at "record.feasibility.recovered" equals 15
+    And the JSON output at "record.outcome.status" equals "pass"
+    And the JSON output at "record.gate.verdict" equals "PASS"
+    And the JSON output at "record_dir" equals ".ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered"
+    When I run "ananke tensegrity verify .ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered --json"
+    Then it succeeds
+    And the JSON output at "status" equals "verified"
+    And the JSON output at "record_seal" equals "verified"
+    And the JSON output at "dhrithi_status" equals "verified"
+    And the JSON output at "samya_status" equals "verified"
+    And the JSON output at "findings" equals []
+
+  @cap_tensegrity
+  Scenario: A record whose stored bundle was changed fails verify with integrity_conflict
+    Given the build under test has samya and dhrithi
+    And the guide candidates are written to "guide/candidates"
+    And I have run "ananke tensegrity record --release-id guide-r7 --deployment-id guide-canary-01 --requirement-id GUIDE-17 --requirements guide/dhrithi/requirements.json --receipt guide/wire/receipt.json --decision guide/wire/decision.json --trace guide/traces/recovered.json --case guide/candidates/recovered.json --run-id run-recovered"
+    When I run:
+      """
+      python - <<'PY'
+      import pathlib, re
+      p = pathlib.Path(".ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered/bundle.json")
+      text = p.read_text(encoding="utf-8")
+      changed = re.sub(r'("limit_inclusive":\s*)3', r"\g<1>4", text, count=1)
+      assert changed != text, "no limit_inclusive 3 in the stored bundle"
+      p.write_text(changed, encoding="utf-8")
+      PY
+      """
+    Then it succeeds
+    When I run "ananke tensegrity verify .ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered --json"
+    Then the exit code is 1
+    And the JSON output at "status" equals "integrity_conflict"
+    And the JSON output at "record_seal" equals "verified"
+    And the JSON output at "dhrithi_status" equals "integrity_conflict"
+    And the JSON output at "findings.code" contains "digest_mismatch"
+    And the JSON output at "findings.code" contains "receipt_bundle_mismatch"
+
+  @cap_tensegrity
+  Scenario: With samya switched off the release is still recorded, with feasibility extra_missing
+    Given the build under test has samya and dhrithi
+    And the guide candidates are written to "guide/candidates"
+    And the environment variable "ANANKE_TENSEGRITY_DISABLE" is "samya"
+    When I run "ananke tensegrity record --release-id guide-r7 --deployment-id guide-canary-01 --requirement-id GUIDE-17 --requirements guide/dhrithi/requirements.json --receipt guide/wire/receipt.json --decision guide/wire/decision.json --model guide/samya/model.json --scenario guide/samya/scenario-r7.json --trace guide/traces/recovered.json --case guide/candidates/recovered.json --run-id run-no-samya --json"
+    Then it succeeds
+    And the JSON output at "record.feasibility.availability" equals "extra_missing"
+    And the JSON output at "record.feasibility.error_code" equals "EXTRA_NOT_INSTALLED"
+    And the JSON output at "record.feasibility.recovered" equals null
+    And the JSON output at "record.feasibility.unmet" equals null
+    And the JSON output at "record.feasibility.route_mask" equals {"mirror": true}
+    And the JSON output at "record.authority.status" equals "supported"
+    And the JSON output at "record.gate.verdict" equals "PASS"
+    And the file ".ananke/tensegrity/records/guide-r7/guide-canary-01/run-no-samya/record.json" exists
+    And no file matching ".ananke/tensegrity/records/guide-r7/guide-canary-01/run-no-samya/forecast.json" exists
+
+  @cap_tensegrity
+  Scenario: Importing an event, its redelivery and a changed copy reports accepted, duplicate and conflict
+    Given the build under test has samya and dhrithi
+    And I have run "python -c "import json; d = json.load(open('guide/wire/decision.json')); c = dict(d, action_id='action-099'); open('deliveries.jsonl', 'w').write(''.join(json.dumps(e) + chr(10) for e in (d, d, c)))""
+    When I run "ananke tensegrity import-decisions --events deliveries.jsonl --run-id guide-run-1 --json"
+    Then the exit code is 1
+    And the JSON output at "decisions.status" equals ["accepted", "duplicate", "conflict"]
+    And the JSON output at "decisions.span_id" equals ["dhrithi:fixture-runtime:evt-004", "dhrithi:fixture-runtime:evt-004", null]
+    And the JSON output at "losses.code" equals ["conflict_not_imported"]
+    And the JSON output at "trace.spans.span_id" equals ["dhrithi:fixture-runtime:evt-004"]
+    And the file ".ananke/traces/guide-run-1.json" exists
+
+  @cap_tensegrity
+  Scenario: Paired replay grades both builds on one case input and keeps both results
+    Given the build under test has samya and dhrithi
+    And the guide candidates are written to "guide/candidates"
+    And I have run "python -c "import json; [json.dump(json.load(open(f'guide/candidates/{n}.json'))['raw']['events'], open(f'{n}-events.json', 'w')) for n in ('stale', 'recovered')]""
+    When I run "ananke tensegrity replay --case guide/candidates/stale.json --baseline-trace guide/traces/stale.json --fixed-trace guide/traces/recovered.json --baseline-events stale-events.json --fixed-events recovered-events.json --model guide/samya/model.json --baseline-scenario guide/samya/scenario-r6.json --fixed-scenario guide/samya/scenario-r7.json --json"
+    Then it succeeds
+    And the JSON output at "schema" equals "ananke.tensegrity.paired-replay/1"
+    And the JSON output at "case_input_sha256" equals "c5d5dc55ed45252f85de7cc6cc0d1e01c9690aea6500db89d16ad18ada3187eb"
+    And the JSON output at "baseline.outcome.case_input_sha256" equals "c5d5dc55ed45252f85de7cc6cc0d1e01c9690aea6500db89d16ad18ada3187eb"
+    And the JSON output at "fixed.outcome.case_input_sha256" equals "c5d5dc55ed45252f85de7cc6cc0d1e01c9690aea6500db89d16ad18ada3187eb"
+    And the JSON output at "baseline.outcome.status" equals "fail"
+    And the JSON output at "fixed.outcome.status" equals "pass"
+    And the JSON output at "forecast_comparison.same_model" equals true
+    And the JSON output at "forecast_comparison.deltas" equals {"recovered": 15, "unmet": -15}

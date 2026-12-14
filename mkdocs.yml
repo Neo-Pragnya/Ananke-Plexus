@@ -106,6 +106,7 @@ nav:
       - Policy Language: reference/policy.md
       - Eval Harness API: reference/eval-harness.md
       - Tensegrity Commands and Records: reference/tensegrity.md
+      - Tensegrity Traceability: reference/tensegrity-traceability.md
       - Observed Topology: reference/observed-topology.md
       - Connector Operations: reference/lifecycle-operations.md
       - Registry Reference: reference/registry.md
