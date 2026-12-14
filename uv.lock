@@ -328,6 +328,9 @@ dev = [
 dex = [
     { name = "dex-trove", marker = "python_full_version >= '3.11.5'" },
 ]
+dhrithi = [
+    { name = "dhrithi", marker = "python_full_version >= '3.11.5'" },
+]
 docs = [
     { name = "mkdocs", marker = "python_full_version >= '3.11.5'" },
     { name = "mkdocs-material", marker = "python_full_version >= '3.11.5'" },
@@ -395,12 +398,19 @@ registry-watch = [
 registry-zstd = [
     { name = "zstandard", marker = "python_full_version >= '3.11.5'" },
 ]
+samya = [
+    { name = "samya", marker = "python_full_version >= '3.11.5'" },
+]
 security = [
     { name = "pip-audit", marker = "python_full_version >= '3.11.5'" },
 ]
 telemetry = [
     { name = "opentelemetry-api", marker = "python_full_version >= '3.11.5'" },
     { name = "opentelemetry-sdk", marker = "python_full_version >= '3.11.5'" },
+]
+tensegrity = [
+    { name = "dhrithi", marker = "python_full_version >= '3.11.5'" },
+    { name = "samya", marker = "python_full_version >= '3.11.5'" },
 ]
 test-all = [
     { name = "hypothesis", marker = "python_full_version >= '3.11.5'" },
@@ -471,6 +481,8 @@ requires-dist = [
     { name = "cryptography", marker = "extra == 'registry-signing'", specifier = ">=42" },
     { name = "deepeval", marker = "extra == 'eval-deepeval'", specifier = ">=1.0" },
     { name = "dex-trove", marker = "extra == 'dex'", specifier = ">=0.3.0" },
+    { name = "dhrithi", marker = "extra == 'dhrithi'", specifier = ">=0.1.1,<0.2" },
+    { name = "dhrithi", marker = "extra == 'tensegrity'", specifier = ">=0.1.1,<0.2" },
     { name = "duckdb", marker = "extra == 'registry-analytics'", specifier = ">=1.0" },
     { name = "hatchling", marker = "extra == 'dev'", specifier = ">=1.26" },
     { name = "httpx", specifier = ">=0.28,<1" },
@@ -538,6 +550,8 @@ requires-dist = [
     { name = "repomix", marker = "extra == 'context'", specifier = ">=0.5,<0.6" },
     { name = "rich", specifier = ">=14,<16" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.12" },
+    { name = "samya", marker = "extra == 'samya'", specifier = ">=0.1.1,<0.2" },
+    { name = "samya", marker = "extra == 'tensegrity'", specifier = ">=0.1.1,<0.2" },
     { name = "schemathesis", marker = "extra == 'test-all'", specifier = ">=3.28" },
     { name = "schemathesis", marker = "extra == 'test-api'", specifier = ">=3.28" },
     { name = "syrupy", marker = "extra == 'test-all'", specifier = ">=4" },
@@ -550,7 +564,7 @@ requires-dist = [
     { name = "zstandard", marker = "extra == 'registry'", specifier = ">=0.22" },
     { name = "zstandard", marker = "extra == 'registry-zstd'", specifier = ">=0.22" },
 ]
-provides-extras = ["all", "context", "dev", "dex", "docs", "eval-agentevals", "eval-deepeval", "eval-enterprise", "eval-inspect", "eval-mlflow", "eval-openevals", "eval-otel", "eval-pydantic", "jira", "keychain", "mcp", "registry", "registry-analytics", "registry-fast", "registry-signing", "registry-validate", "registry-watch", "registry-zstd", "security", "telemetry", "test-all", "test-api", "test-automation", "test-bdd", "test-contract", "test-mutation", "test-property", "test-python", "test-snapshot", "typed"]
+provides-extras = ["all", "context", "dev", "dex", "dhrithi", "docs", "eval-agentevals", "eval-deepeval", "eval-enterprise", "eval-inspect", "eval-mlflow", "eval-openevals", "eval-otel", "eval-pydantic", "jira", "keychain", "mcp", "registry", "registry-analytics", "registry-fast", "registry-signing", "registry-validate", "registry-watch", "registry-zstd", "samya", "security", "telemetry", "tensegrity", "test-all", "test-api", "test-automation", "test-bdd", "test-contract", "test-mutation", "test-property", "test-python", "test-snapshot", "typed"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1813,6 +1827,19 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/d0/88/1863a7cad85fe5d302e1b1f760b2e615a7dfbf583426cc27b6fa50027954/dex_trove-0.3.1.tar.gz", hash = "sha256:05c72aecb060adf5f3559474b25ed43e793a65fffec812e45c721113727e1a47", size = 11711220, upload-time = "2026-11-03T01:58:51.465Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/22/db/f1f87d307f7b5c9d616866c1945ee1a3a1d0df42674428ad175aeda1c6e8/dex_trove-0.3.1-py3-none-any.whl", hash = "sha256:977b9779da2acfb2bebec23348ce224864be35ca5c54446aed87ad16992003c5", size = 15072742, upload-time = "2026-11-03T01:58:47.887Z" },
+]
+
+[[package]]
+name = "dhrithi"
+version = "0.1.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/c2/30/0c6cb6799044bba491c71278bada0aa1d313d0d3010c631617aeb2006848/dhrithi-0.1.1.tar.gz", hash = "sha256:274820ff0b93cfadf84d5dad419a526c09a43c43e90b38a84d86b95c5fb54bb8", size = 188252, upload-time = "2026-12-14T02:54:50.321Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/fe/70/af52b311c102f17855652df92cd7225f0ac79f2d261fda03efb5b723eb21/dhrithi-0.1.1-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:b83c26db14bae5defb7065e654c35fdb91544d2908d6f12c83b379ec98b79352", size = 1913728, upload-time = "2026-12-14T02:54:43.924Z" },
+    { url = "https://files.pythonhosted.org/packages/34/e2/cf6ed270653adfac71f9514da88ebba31f5835daac9812093165d63a6f8e/dhrithi-0.1.1-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:7b9cb648d9158fb115eec44f536f60fa90c33c83a2f5e9f5e842ca8782f0c11c", size = 1794521, upload-time = "2026-12-14T02:54:45.307Z" },
+    { url = "https://files.pythonhosted.org/packages/ee/0f/490c33ebcd8502b7bdfae1543ea865dbe656961d0efc7cb062af3b7a5856/dhrithi-0.1.1-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:579d582c1077f480b7ad20b42677e63e175552a3eb137a9b4a88f961f9553388", size = 1799191, upload-time = "2026-12-14T02:54:46.464Z" },
+    { url = "https://files.pythonhosted.org/packages/93/89/a148254873cc349729b32a3cd4e3094ca0f118c3b41e8fc15de4b92437eb/dhrithi-0.1.1-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:11f45995b3c3886a97afad842cb7f17e2d05d03eb8a93b0a96fb44a474ba97e4", size = 1911512, upload-time = "2026-12-14T02:54:48.035Z" },
+    { url = "https://files.pythonhosted.org/packages/6c/ce/75fcb6b048de11a46ee6da9233264113162265b43b7ecccf2d67c0df00a1/dhrithi-0.1.1-cp311-abi3-win_amd64.whl", hash = "sha256:4f9772b3265a7d3699c4d51f2913718288a7bf549c3675dd49352bce319cd427", size = 1897489, upload-time = "2026-12-14T02:54:49.242Z" },
 ]
 
 [[package]]
@@ -6870,6 +6897,19 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/76/43/35e4d8aa320bffe8287fe8f65f578fa2d2db0a64212f0e710dce58267854/s3transfer-0.19.2.tar.gz", hash = "sha256:ba0309fd86be3c27dbf78cdd813c13c5e1df16e5874b99d2535ebbdfb9892993", size = 165592, upload-time = "2026-07-22T19:30:44.432Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/bc/e7/5c595c75e9f41a44f30e526eda465ea0b4eec93470e074e4a111b253f13a/s3transfer-0.19.2-py3-none-any.whl", hash = "sha256:d8168eccca828cbb2cd573675333f3bddd254313a9c42494b84c76b539e8ba25", size = 90216, upload-time = "2026-07-22T19:30:43.251Z" },
+]
+
+[[package]]
+name = "samya"
+version = "0.1.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/b0/34/8fb5b03fd85bd9f291d43f54d565642652052d6d7edb178623e88ff5fea3/samya-0.1.1.tar.gz", hash = "sha256:d596f81bb99007fec0e3ff74747c36a94f60c22dd458b1e52dc495918666f65c", size = 234498, upload-time = "2026-12-14T03:30:54.994Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6b/7e/8f4a72f393b239ee715957ad71e0ef782bc6417c15701bba2fbb0a6a95a2/samya-0.1.1-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:e1767ef43b274376d687c70663df63d7336bc888d7d2cba69d4962881160e784", size = 1161284, upload-time = "2026-12-14T03:30:49.139Z" },
+    { url = "https://files.pythonhosted.org/packages/e1/cd/0f5feb1657c1edbe5a5d2ac286cb5373dbdbc5a335150cedbe6e8316b6c3/samya-0.1.1-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:d5daa627f5acb254a7ac8a1c36fe10fedc5aea7a7c84793ade72671f427d3795", size = 1075541, upload-time = "2026-12-14T03:30:50.487Z" },
+    { url = "https://files.pythonhosted.org/packages/27/71/fa63076cfd9229c904186f9ed986a522b9b1ad23389f8afa896bfcc8eca5/samya-0.1.1-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:e8a3c7b0907def5e03cd6c1a10527539a16bc502658445f45d6a515d22fe35e8", size = 1121126, upload-time = "2026-12-14T03:30:51.542Z" },
+    { url = "https://files.pythonhosted.org/packages/8b/52/c37d04991e1d3f90d11ac18b62ed9f7cbb2434a8954a857e48124641e607/samya-0.1.1-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:29730ad373839a99e381e3e9c1006c1fed0f5b10fc0ac77bd01c1c6f1b1da724", size = 1210854, upload-time = "2026-12-14T03:30:52.81Z" },
+    { url = "https://files.pythonhosted.org/packages/6f/98/7cf1b9048bf522e281983942811452944bc925efd8cda0d7d9abd1ea3a7e/samya-0.1.1-cp311-abi3-win_amd64.whl", hash = "sha256:263d4abdf63e4ea1c11b067c0eb3cd3583107987eadda26dca3046f786dc8378", size = 1211575, upload-time = "2026-12-14T03:30:53.919Z" },
 ]
 
 [[package]]
