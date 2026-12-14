@@ -14,6 +14,7 @@ import pytest
 from harness import *  # noqa: F403  (steps, sandbox fixture and the release-gate hooks)
 from harness import REPO, Sandbox
 from pytest_bdd import given, then
+from steps_observed_lifecycle import *  # noqa: F403  (features/27 steps)
 
 collect_ignore = ["fixtures"]  # fixture projects carry their own tests; they are data here
 
