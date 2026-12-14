@@ -709,23 +709,28 @@ ananke tensegrity verify [OPTIONS] [TARGET]
 ```
 
 Verify a release record offline through the packages: the record seal, the Dhrithi manifest and the SAMYA result
-seal. Statuses are verbatim (`verified`, `missing_evidence`, `invalid_evidence`, `integrity_conflict`).
+seal. Statuses are verbatim (`verified`, `missing_evidence`, `invalid_evidence`, `integrity_conflict`). With
+`--decision`, every record of the event's bundle digest and deployment is checked and the worst status wins.
 
 | Argument or option | Description |
 | --- | --- |
 | `TARGET` | A record directory or its `record.json` |
-| `--decision <path>` | Instead: resolve and verify the release this decision event belongs to |
+| `--decision <path>` | Instead: resolve and verify every record this decision event belongs to |
+| `--run-id <str>` | With `--decision`: check only the record of this run |
 | `--project <path>` | Repository root (default: `.`) |
 | `--json` | Machine-readable output |
 
 Give either `TARGET` or `--decision`, not both. Exit: 0 when `verified`; **1** for any other status; 2 (including
-both or neither target).
+both or neither target, and `--run-id` without `--decision`: `error: --run-id goes with --decision (USAGE)`).
 
 The overall status is the worst of the record seal, the Dhrithi status and the SAMYA status, in the order
-`verified` < `missing_evidence` < `invalid_evidence` < `integrity_conflict`.
+`verified` < `missing_evidence` < `invalid_evidence` < `integrity_conflict`. The text output's first line repeats
+the target as you gave it; in `--json`, `target` is the absolute path of the record folder.
 
-All outputs below come from the [guide example](../guides/samya-dhrithi.md#step-7-verify-it-later). `target` is the
-absolute path of the record folder, shortened here to `…/`.
+All outputs below come from the [guide example](../guides/samya-dhrithi.md#step-7-verify-it-later), in a folder
+holding the `run-recovered` and `run-late` records of `guide-r7` and the `run-r8` record of `guide-r8`. `target`
+is shortened here to `…/`, and your `record_sha256` values will differ (they cover each package's
+`files_sha256`).
 
 **A clean record** (`verify .ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered --json`, exit 0):
 
@@ -733,7 +738,7 @@ absolute path of the record folder, shortened here to `…/`.
 {
   "schema": "ananke.tensegrity.verification/1",
   "status": "verified",
-  "target": "\u2026/.ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered",
+  "target": "…/.ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered",
   "release_id": "guide-r7",
   "deployment_id": "guide-canary-01",
   "record_sha256": "8cae5239daa02457f49a26287cca4c103f189585a53c96655329c840469079b3",
@@ -741,9 +746,12 @@ absolute path of the record folder, shortened here to `…/`.
   "dhrithi_status": "verified",
   "samya_status": "verified",
   "manifest_id": "record-8cae5239daa02457f49a26287cca4c103f189585a53c96655329c840469079b3",
-  "findings": []
+  "findings": [],
+  "records": []
 }
 ```
+
+`records` is filled only by `--decision`.
 
 **A mutated limit with its digest kept.** `limit_inclusive` 3 → 4 in the record's `bundle.json`; the record and the
 manifest still name the original digest. Exit 1:
@@ -752,7 +760,7 @@ manifest still name the original digest. Exit 1:
 {
   "schema": "ananke.tensegrity.verification/1",
   "status": "integrity_conflict",
-  "target": "\u2026/.ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered",
+  "target": "…/.ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered",
   "release_id": "guide-r7",
   "deployment_id": "guide-canary-01",
   "record_sha256": "8cae5239daa02457f49a26287cca4c103f189585a53c96655329c840469079b3",
@@ -775,7 +783,9 @@ manifest still name the original digest. Exit 1:
       },
       "actual": {
         "sha256": "2e17550e300dfca025c4b7ab2eb0585ef23c3b378802ea58b9924f6ac79e5fdb"
-      }
+      },
+      "run_id": "run-recovered",
+      "check": "record"
     },
     {
       "source": "dhrithi",
@@ -790,7 +800,9 @@ manifest still name the original digest. Exit 1:
       "actual": {
         "dependency": "bundle",
         "sha256": "2e17550e300dfca025c4b7ab2eb0585ef23c3b378802ea58b9924f6ac79e5fdb"
-      }
+      },
+      "run_id": "run-recovered",
+      "check": "record"
     },
     {
       "source": "dhrithi",
@@ -806,7 +818,9 @@ manifest still name the original digest. Exit 1:
       },
       "actual": {
         "sha256": "2e17550e300dfca025c4b7ab2eb0585ef23c3b378802ea58b9924f6ac79e5fdb"
-      }
+      },
+      "run_id": "run-recovered",
+      "check": "record"
     },
     {
       "source": "dhrithi",
@@ -819,9 +833,12 @@ manifest still name the original digest. Exit 1:
         "release_id": "guide-r7",
         "sha256": "259b66771e8aa8cc1b08abb77c9967033f96b405f8a653c76dff8cb69d0e1ae7"
       },
-      "actual": null
+      "actual": null,
+      "run_id": "run-recovered",
+      "check": "record"
     }
-  ]
+  ],
+  "records": []
 }
 ```
 
@@ -831,8 +848,9 @@ manifest still name the original digest. Exit 1:
 for the decision event). The record seal and the SAMYA seal still verify.
 
 **`--decision` after a second release.** With `guide-r8` recorded at `guide-canary-02`, an event from
-`guide-canary-01` on `guide-r7` still resolves to its own release (exit 0). The newest record of that release and
-deployment is used:
+`guide-canary-01` on `guide-r7` still resolves to its own release (exit 0). Both `guide-r7` records name the
+event's bundle digest, so both are checked and listed under `records`, newest first. The top-level
+`record_sha256` and `manifest_id` are those of the first record (newest first) with the worst status:
 
 ```json
 {
@@ -841,14 +859,84 @@ deployment is used:
   "target": "dhrithi:fixture-runtime:evt-late-a",
   "release_id": "guide-r7",
   "deployment_id": "guide-canary-01",
-  "record_sha256": "e13de44b3f5749ce5e9e06b533376d21e68e0ab5ddf4d1d84f6d08771662b3cb",
+  "record_sha256": "9eabf19d39f01e707dcf512889ef52a3e7d4e158f232cbffdceb5a7643025718",
   "record_seal": "verified",
   "dhrithi_status": "verified",
   "samya_status": "verified",
-  "manifest_id": "record-e13de44b3f5749ce5e9e06b533376d21e68e0ab5ddf4d1d84f6d08771662b3cb",
-  "findings": []
+  "manifest_id": "record-9eabf19d39f01e707dcf512889ef52a3e7d4e158f232cbffdceb5a7643025718",
+  "findings": [],
+  "records": [
+    {
+      "run_id": "run-late",
+      "release_id": "guide-r7",
+      "record_path": "records/guide-r7/guide-canary-01/run-late",
+      "record_sha256": "9eabf19d39f01e707dcf512889ef52a3e7d4e158f232cbffdceb5a7643025718",
+      "status": "verified",
+      "record_seal": "verified",
+      "dhrithi_status": "verified",
+      "samya_status": "verified",
+      "manifest_id": "record-9eabf19d39f01e707dcf512889ef52a3e7d4e158f232cbffdceb5a7643025718"
+    },
+    {
+      "run_id": "run-recovered",
+      "release_id": "guide-r7",
+      "record_path": "records/guide-r7/guide-canary-01/run-recovered",
+      "record_sha256": "8cae5239daa02457f49a26287cca4c103f189585a53c96655329c840469079b3",
+      "status": "verified",
+      "record_seal": "verified",
+      "dhrithi_status": "verified",
+      "samya_status": "verified",
+      "manifest_id": "record-8cae5239daa02457f49a26287cca4c103f189585a53c96655329c840469079b3"
+    }
+  ]
 }
 ```
+
+**`--decision` with one record damaged.** After the limit change above, `verify --decision data/decision.json
+--json` is `integrity_conflict`, exit 1. The text output has a `run <id>` row per record and lists the findings per
+run. Each finding appears once, with the run it belongs to and the check that produced it (`record`,
+`decision_join`, `assess_coverage` or `resolve`). Excerpt:
+
+```json
+{
+  "status": "integrity_conflict",
+  "target": "dhrithi:fixture-runtime:evt-004",
+  "record_sha256": "8cae5239daa02457f49a26287cca4c103f189585a53c96655329c840469079b3",
+  "findings": [
+    "… the four record findings of run-recovered, each with \"run_id\": \"run-recovered\" and \"check\": \"record\" …",
+    {
+      "source": "dhrithi",
+      "status": "integrity_conflict",
+      "code": "identity_mismatch",
+      "artifact": "receipt",
+      "message": "assess_coverage (run by verify --decision only, because Dhrithi's verifier joins a receipt to a bundle by digest alone, its open question 20): bundle_sha256 is '259b66771e8aa8cc1b08abb77c9967033f96b405f8a653c76dff8cb69d0e1ae7', the bundle has '2e17550e300dfca025c4b7ab2eb0585ef23c3b378802ea58b9924f6ac79e5fdb'",
+      "expected": {
+        "field": "bundle_sha256",
+        "value": "2e17550e300dfca025c4b7ab2eb0585ef23c3b378802ea58b9924f6ac79e5fdb"
+      },
+      "actual": {
+        "value": "259b66771e8aa8cc1b08abb77c9967033f96b405f8a653c76dff8cb69d0e1ae7"
+      },
+      "run_id": "run-recovered",
+      "check": "assess_coverage"
+    }
+  ],
+  "records": [
+    {
+      "run_id": "run-late",
+      "status": "verified",
+      "record_sha256": "9eabf19d39f01e707dcf512889ef52a3e7d4e158f232cbffdceb5a7643025718"
+    },
+    {
+      "run_id": "run-recovered",
+      "status": "integrity_conflict",
+      "record_sha256": "8cae5239daa02457f49a26287cca4c103f189585a53c96655329c840469079b3"
+    }
+  ]
+}
+```
+
+`--run-id run-late` on the same store checks only that record and gives `verified`, exit 0.
 
 An event whose release and deployment have no record gives `missing_evidence` with the Plexus finding
 `release_not_found`, exit 1 (excerpt):
@@ -872,17 +960,24 @@ An event whose release and deployment have no record gives `missing_evidence` wi
         "deployment_id": "guide-canary-09",
         "release_id": "guide-r7"
       },
-      "actual": null
+      "actual": null,
+      "run_id": null,
+      "check": "resolve"
     }
-  ]
+  ],
+  "records": []
 }
 ```
+
+With `--run-id` and no record of that run, the finding is the same, its message ends `with run id 'run-nope'`, and
+`expected` also holds `"run_id": "run-nope"`.
 
 **How the receipt is checked for `--decision` (Dhrithi open question 20).** Dhrithi 0.1.1's manifest verifier joins
 a receipt to a bundle by digest only, so a receipt for another release that names the bundle's digest still
 verifies there. `verify --decision` therefore also asks `dhrithi.assess_coverage` for the receipt of the event's
-deployment, and reports each `identity_mismatch` reason as a `dhrithi` finding with status `integrity_conflict`.
-`verify` of a record folder alone relies on the record's authority verdict, which already holds the coverage
+deployment, and reports each `identity_mismatch` reason as a `dhrithi` finding with status `integrity_conflict`
+and `check: "assess_coverage"`; the text output shows it as `identity_mismatch (assess_coverage)`. `verify` of a
+record folder does not run it: it relies on the record's authority verdict, which already holds the coverage
 status.
 
 ## ananke tensegrity replay
@@ -1270,13 +1365,14 @@ Every verdict's `availability` is one of `recorded`, `not_requested`, `extra_mis
 
 | Field | Meaning |
 | --- | --- |
-| `status` | The worst of `record_seal`, `dhrithi_status` and `samya_status` |
+| `status` | The worst of `record_seal`, `dhrithi_status` and `samya_status` (with `--decision`, the worst across every record checked) |
 | `target` | The record folder, or the decision's identity for `--decision` |
-| `release_id`, `deployment_id`, `record_sha256`, `manifest_id` | The record verified |
+| `release_id`, `deployment_id`, `record_sha256`, `manifest_id` | The record verified; with `--decision`, the first record (newest first) with the worst status, which is the one that decides the verdict |
 | `record_seal` | Plexus's check of its own record: the seal, and agreement with the store index, the manifest id and the manifest's digests of the pinned files |
 | `dhrithi_status` | Dhrithi's manifest verification, verbatim |
 | `samya_status` | The SAMYA seal check of the pinned forecast; `missing_evidence` when a forecast is pinned and samya is unavailable; `null` when none is pinned |
-| `findings` | Each: `source` (`dhrithi`, `samya`, `plexus`), `status`, `code`, `artifact`, `message`, `expected`, `actual` |
+| `findings` | Each: `source` (`dhrithi`, `samya`, `plexus`), `status`, `code`, `artifact`, `message`, `expected`, `actual`, `run_id` (the run the finding belongs to) and `check` (`record`, `decision_join`, `assess_coverage`, `resolve`, or `null`). A finding with the same code, artifact and run appears once |
+| `records` | `--decision` only: each record checked, newest first, with `run_id`, `release_id`, `record_path` (relative to the store root), `record_sha256`, `status`, `record_seal`, `dhrithi_status`, `samya_status`, `manifest_id`; empty for a record folder |
 
 ### PairedReplay
 

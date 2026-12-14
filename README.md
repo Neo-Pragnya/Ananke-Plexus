@@ -694,7 +694,7 @@ ananke tensegrity doctor           [--json] [--strict]
 ananke tensegrity import-decisions --events FILE --run-id RUN [--json]
 ananke tensegrity forecast         --model MODEL.json --scenario SCENARIO.json [--json]
 ananke tensegrity record           --release-id R --deployment-id D --requirement-id REQ --requirements FILE --receipt FILE [...]
-ananke tensegrity verify           RECORD_DIR | --decision EVENT.json [--json]
+ananke tensegrity verify           RECORD_DIR | --decision EVENT.json [--run-id ID] [--json]
 ananke tensegrity replay           --case FILE --baseline-trace FILE --fixed-trace FILE [...]
 ananke tensegrity crosswalk        [--check] [--json]
 ```

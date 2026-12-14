@@ -263,14 +263,18 @@ On the guide example, a clean record gives `status: "verified"` with `record_sea
 `samya_status` all `verified`. The same record, with the limit in its stored `bundle.json` changed from 3 to 4,
 gives `status: "integrity_conflict"`: the record seal still verifies, and Dhrithi reports `digest_mismatch`,
 `dependency_mismatch` and `receipt_bundle_mismatch`. A decision event from release `guide-r7` still verifies
-against `guide-r7` after `guide-r8` has been recorded. The full outputs are in the
+against `guide-r7` after `guide-r8` has been recorded: `verify --decision` checks every record of the event's
+bundle digest and deployment, names each run it checked, and reports the worst status. The full outputs are in the
 [reference](../reference/tensegrity.md#ananke-tensegrity-verify).
 
 ![A late decision event verifies against its own release](../assets/figures/tensegrity-late-event-resolution.svg)
 
 *Event evt-late-a arrives after release guide-r8 was recorded, yet `verify --decision` resolves it by its own
 bundle digest and deployment and verifies it against guide-r7.*
-<!-- FIGURE: tampered-record -->
+![Verify catches one changed number in a stored record](../assets/figures/tensegrity-tampered-record.svg)
+
+*Raising one limit from 3 to 4 in a stored record turns `verified` into `integrity_conflict`, with no
+recomputation: Dhrithi's listed digests no longer match the files.*
 
 ## Where to go next
 

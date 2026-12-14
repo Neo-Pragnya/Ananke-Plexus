@@ -30,7 +30,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — [SemVer](ht
   - `forecast`: a SAMYA forecast.
   - `record`: writes a sealed `ananke.tensegrity.release-record/1` with a Dhrithi provenance manifest under
     `.ananke/tensegrity/records/`.
-  - `verify`: checks a record offline, or the release of a decision event with `--decision`. A record that pins a
+  - `verify`: checks a record offline, or the release of a decision event with `--decision`. `--decision` checks
+    every record of the event's bundle digest and deployment, lists each run with its own status (`records` in
+    `--json`), and the worst status wins; `--run-id` narrows it to one record. Each finding appears once and names
+    its run and the check that produced it. A record that pins a
     forecast is `missing_evidence` (exit 1) when SAMYA is not available, with an `extra_missing` finding that names
     the extra and the install command; it is never reported `verified` unchecked.
   - `replay`: grades two builds on one case input.

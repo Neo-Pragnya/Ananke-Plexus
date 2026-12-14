@@ -162,7 +162,12 @@ step 6 with SAMYA switched off, and the forecast it pins goes unchecked:
 
 ```text
 $ ANANKE_TENSEGRITY_DISABLE=samya ananke tensegrity verify .ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered
-…
+✗ .ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered: missing_evidence
+┏━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━┓
+┃ Field         ┃ Value            ┃
+┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━┩
+│ release_id    │ guide-r7         │
+│ deployment_id │ guide-canary-01  │
 │ record seal   │ verified         │
 │ dhrithi       │ verified         │
 │ samya         │ missing_evidence │
@@ -874,10 +879,12 @@ A record is only useful if you can check it later, on another machine, without t
 - the Dhrithi manifest over every pinned file;
 - the SAMYA seal of the pinned forecast.
 
+The outputs below follow on from step 6, after all eight records of the table there (the seven runs and
+`run-late-advisory`) have been written.
+
 ```text
 $ ananke tensegrity verify .ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered
-✓ 
-…/.ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered: verified
+✓ .ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered: verified
 ┏━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┓
 ┃ Field         ┃ Value           ┃
 ┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━┩
@@ -890,17 +897,77 @@ $ ananke tensegrity verify .ananke/tensegrity/records/guide-r7/guide-canary-01/r
 └───────────────┴─────────────────┘
 ```
 
-The first line prints the record's absolute path; it is shortened to `…/` here. From any other folder, give the
-path relative to the store with `--project`: `ananke tensegrity verify
-records/guide-r7/guide-canary-01/run-recovered --project PATH/TO/examples/tensegrity` gives the same answer.
+The first line repeats the path as you gave it. From any other folder, give the path relative to the store with
+`--project`: `ananke tensegrity verify records/guide-r7/guide-canary-01/run-recovered --project
+PATH/TO/examples/tensegrity` gives the same answer.
 
-Now change one number. In the record's `bundle.json`, set `limit_inclusive` from 3 to 4, so the stored contract
-allows a fourth attempt, while the record and manifest still name the original digest:
+**Verify the release a decision event belongs to.** Often what you hold is not a record folder but a decision
+event, and the question is whether the release that produced it is still intact. `verify --decision` answers that.
+It finds the records by the event's own bundle digest and deployment, and checks **every** record that matches.
+
+Sometimes the event reaches you after a newer release has been recorded. `data/late-a.json` is such an event: it
+comes from `guide-canary-01` on release `guide-r7`. First record a second release, `guide-r8`, with limit 2, at
+`guide-canary-02`:
+
+```bash
+ananke tensegrity record --release-id guide-r8 --deployment-id guide-canary-02 --requirement-id GUIDE-17 \
+  --requirements data/release-r8/requirements.json --receipt data/release-r8/receipt.json --run-id run-r8
+```
+
+This record has no trace, so its outcome is `not_requested` and its gate is `REVIEW`, with `outcome` named under
+`missing`. Now verify the old event:
+
+```text
+$ ananke tensegrity verify --decision data/late-a.json
+✓ dhrithi:fixture-runtime:evt-late-a: verified
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┓
+┃ Field                      ┃ Value           ┃
+┡━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━┩
+│ release_id                 │ guide-r7        │
+│ deployment_id              │ guide-canary-01 │
+│ record seal                │ verified        │
+│ dhrithi                    │ verified        │
+│ samya                      │ verified        │
+│ run run-late-advisory      │ verified        │
+│ run run-no-samya           │ verified        │
+│ run run-incomplete         │ verified        │
+│ run run-headroom6          │ verified        │
+│ run run-unrecovered        │ verified        │
+│ run run-stale              │ verified        │
+│ run run-late               │ verified        │
+│ run run-recovered          │ verified        │
+│ findings run-late-advisory │ -               │
+│ findings run-no-samya      │ -               │
+│ findings run-incomplete    │ -               │
+│ findings run-headroom6     │ -               │
+│ findings run-unrecovered   │ -               │
+│ findings run-stale         │ -               │
+│ findings run-late          │ -               │
+│ findings run-recovered     │ -               │
+└────────────────────────────┴─────────────────┘
+```
+
+What it means:
+
+- **The event is judged against its own release.** It names `guide-r7` at `guide-canary-01`, so it is checked
+  against those records, never against the newer `guide-r8`.
+- **Every matching record is checked.** All eight `guide-r7` records at `guide-canary-01` name the event's bundle
+  digest, so each gets a `run` row, newest first. The status at the top is the worst of them.
+- **`--run-id` checks one.** `verify --decision data/late-a.json --run-id run-recovered` checks only that record
+  and shows a single `run run-recovered` row. `--run-id` goes with `--decision` only; on a record folder it stops
+  with `error: --run-id goes with --decision (USAGE)`, exit 2.
+
+![A late decision event verifies against its own release](../assets/figures/tensegrity-late-event-resolution.svg)
+
+*Event evt-late-a arrives after release guide-r8 was recorded, yet `verify --decision` resolves it by its own
+bundle digest and deployment and verifies it against guide-r7.*
+
+**Now change one number.** In the `run-recovered` record's `bundle.json`, set `limit_inclusive` from 3 to 4, so
+the stored contract allows a fourth attempt, while the record and manifest still name the original digest:
 
 ```text
 $ ananke tensegrity verify .ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered
-✗ 
-…/.ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered: integrity_conflict
+✗ .ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered: integrity_conflict
 ┏━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 ┃ Field         ┃ Value                                                                         ┃
 ┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
@@ -919,64 +986,176 @@ What it means:
 - **The record seal still verifies.** `record.json` was not touched.
 - **Dhrithi finds the change.** `bundle.json` no longer has the digest the manifest declares (`digest_mismatch`).
   The receipt was built against the original bundle (`dependency_mismatch`, `receipt_bundle_mismatch`). The bundle
-  the decision event names is no longer present (`bundle_missing`).
+  the pinned decision event names is no longer present (`bundle_missing`, artifact `decision-01`).
 - **Each finding names what it expected.** In `--json`, a finding gives the expected digest
-  (`259b66771e8a…`) and the actual one.
+  (`259b66771e8a…`), the run it belongs to (`run_id`) and the check that produced it (`check: "record"`).
 
 Deleting a pinned file gives `missing_evidence` instead. Remove `bundle.json` from the `run-late` record:
 
 ```text
+$ ananke tensegrity verify .ananke/tensegrity/records/guide-r7/guide-canary-01/run-late
+✗ .ananke/tensegrity/records/guide-r7/guide-canary-01/run-late: missing_evidence
+…
 │ record seal   │ verified                                                             │
 │ dhrithi       │ missing_evidence                                                     │
 │ samya         │ verified                                                             │
 │ findings      │ artifact_missing, dependency_missing, bundle_missing, bundle_missing │
+└───────────────┴──────────────────────────────────────────────────────────────────────┘
 [exit 1]
 ```
 
-<!-- FIGURE: walkthrough/tensegrity-verify -->
-<!-- FIGURE: tampered-record -->
-<!-- FIGURE: example/verify_tampered.py -->
+The two `bundle_missing` findings are about different files: one for the receipt, one for the pinned decision event.
 
-**A late event resolves to its own release.** Sometimes a decision event reaches you after a newer release has
-been recorded. `data/late-a.json` is such an event: it comes from `guide-canary-01` on release `guide-r7`. First
-record a second release, `guide-r8`, with limit 2, at `guide-canary-02`:
-
-```bash
-ananke tensegrity record --release-id guide-r8 --deployment-id guide-canary-02 --requirement-id GUIDE-17 \
-  --requirements data/release-r8/requirements.json --receipt data/release-r8/receipt.json --run-id run-r8
-```
-
-This record has no trace, so its outcome is `not_requested` and its gate is `REVIEW`, with `outcome` named under
-`missing`. Now verify the old event:
+Now ask about the guide's decision event. Both damaged records belong to its release, so both show up:
 
 ```text
-$ ananke tensegrity verify --decision data/late-a.json
-✓ dhrithi:fixture-runtime:evt-late-a: verified
-┏━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┓
-┃ Field         ┃ Value           ┃
-┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━┩
-│ release_id    │ guide-r7        │
-│ deployment_id │ guide-canary-01 │
-│ record seal   │ verified        │
-│ dhrithi       │ verified        │
-│ samya         │ verified        │
-│ findings      │ -               │
-└───────────────┴─────────────────┘
+$ ananke tensegrity verify --decision data/decision.json
+✗ dhrithi:fixture-runtime:evt-004: integrity_conflict
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Field                      ┃ Value                                                               ┃
+┡━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ release_id                 │ guide-r7                                                            │
+│ deployment_id              │ guide-canary-01                                                     │
+│ record seal                │ verified                                                            │
+│ dhrithi                    │ integrity_conflict                                                  │
+│ samya                      │ verified                                                            │
+│ run run-late-advisory      │ verified                                                            │
+│ run run-no-samya           │ verified                                                            │
+│ run run-incomplete         │ verified                                                            │
+│ run run-headroom6          │ verified                                                            │
+│ run run-unrecovered        │ verified                                                            │
+│ run run-stale              │ verified                                                            │
+│ run run-late               │ missing_evidence                                                    │
+│ run run-recovered          │ integrity_conflict                                                  │
+│ findings run-late-advisory │ -                                                                   │
+│ findings run-no-samya      │ -                                                                   │
+│ findings run-incomplete    │ -                                                                   │
+│ findings run-headroom6     │ -                                                                   │
+│ findings run-unrecovered   │ -                                                                   │
+│ findings run-stale         │ -                                                                   │
+│ findings run-late          │ artifact_missing, dependency_missing, bundle_missing,               │
+│                            │ bundle_missing                                                      │
+│ findings run-recovered     │ digest_mismatch, dependency_mismatch, receipt_bundle_mismatch,      │
+│                            │ bundle_missing, identity_mismatch (assess_coverage)                 │
+└────────────────────────────┴─────────────────────────────────────────────────────────────────────┘
+[exit 1]
 ```
 
-The event is judged against `guide-r7`, the release and deployment it names, and not against the newer `guide-r8`.
-Plexus uses the newest record of that release and deployment. Here that is the last `guide-r7` record you made.
+What it means:
 
-**How the receipt is checked here (Dhrithi open question 20).** Dhrithi 0.1.1's manifest verifier joins a receipt
-to a bundle by digest only. A receipt for another release that names the same bundle digest would still verify
-there. So `verify --decision` also asks Dhrithi's coverage check for the receipt of the event's deployment, and
-reports each `identity_mismatch` reason as a `dhrithi` finding with status `integrity_conflict`. `verify` of a
-record folder alone relies on the record's authority verdict, which already holds the coverage status.
+- **The worst record decides.** One record is `integrity_conflict` and one `missing_evidence`, so the event's
+  release is `integrity_conflict` and the command exits 1. The six untouched records still say `verified`.
+- **Findings are listed per run, each once.** In `--json`, `records` lists every run checked with its own status,
+  and each finding carries its `run_id` and `check`. The top-level `record_sha256` is that of the record that
+  decided the verdict, here `run-recovered`.
+- **One more finding than the folder check: `identity_mismatch (assess_coverage)`.** This is how the receipt is
+  checked here (Dhrithi open question 20). Dhrithi 0.1.1's manifest verifier joins a receipt to a bundle by digest
+  only, so a receipt for another release that names the same bundle digest would still verify there.
+  `verify --decision` therefore also asks Dhrithi's coverage check (`assess_coverage`) for the receipt of the
+  event's deployment, and reports each `identity_mismatch` reason as a `dhrithi` finding with status
+  `integrity_conflict` and `check: "assess_coverage"`. `verify` of a record folder does not run it: it relies on
+  the record's authority verdict, which already holds the coverage status.
+- **`--run-id` still narrows it.** `verify --decision data/decision.json --run-id run-headroom6` checks only that
+  untouched record and says `verified`, exit 0.
 
-![A late decision event verifies against its own release](../assets/figures/tensegrity-late-event-resolution.svg)
+![Terminal: verify a record, change one number, verify again](../assets/flows/tensegrity-verify.svg)
 
-*Event evt-late-a arrives after release guide-r8 was recorded, yet `verify --decision` resolves it by its own
-bundle digest and deployment and verifies it against guide-r7.*
+*`verify --decision` finds the record for a decision event and reports `verified`. After one limit is raised from
+3 to 4 in the stored bundle it reports `integrity_conflict`, exit 1, with Dhrithi's findings.*
+[Open full size](../assets/flows/tensegrity-verify.svg)
+
+![Verify catches one changed number in a stored record](../assets/figures/tensegrity-tampered-record.svg)
+
+*Raising one limit from 3 to 4 in a stored record turns `verified` into `integrity_conflict`, with no
+recomputation: Dhrithi's listed digests no longer match the files.*
+
+The same checks from Python: `verify_record` on a clean record, on one with the limit raised, and on one with
+`trace.json` deleted
+([`examples/tensegrity/verify_tampered.py`](https://github.com/Neo-Pragnya/Ananke-Plexus/blob/main/examples/tensegrity/verify_tampered.py)):
+
+<!-- example: tensegrity/verify_tampered.py -->
+```python
+"""Verify a stored release record offline, then change it and verify again.
+
+verify_record checks the record's own seal, Dhrithi's manifest of every pinned file, and SAMYA's seal on the stored
+forecast. It recomputes nothing: it compares what was written with what is there now.
+
+    pip install "ananke-plexus[tensegrity]"
+    python verify_tampered.py
+
+Every input in data/ is synthetic.
+"""
+
+import json
+import shutil
+import tempfile
+from pathlib import Path
+
+from ananke.plexus.tensegrity import RecordRequest, record_release, verify_record
+
+DATA = Path(__file__).resolve().parent / "data"
+
+
+def show(label: str, v) -> None:
+    print(f"{label}: {v.status}")
+    print(f"  record seal {v.record_seal}, dhrithi {v.dhrithi_status}, samya {v.samya_status}")
+    for f in v.findings:
+        print(f"  finding {f.code} ({f.source}, {f.artifact})")
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    project = Path(tmp)
+    written = record_release(
+        RecordRequest(
+            release_id="guide-r7",
+            deployment_id="guide-canary-01",
+            requirement_id="GUIDE-17",
+            run_id="run-recovered",
+            requirements=str(DATA / "requirements.json"),
+            receipt=str(DATA / "receipt.json"),
+            decisions=[str(DATA / "decision.json")],
+            model=str(DATA / "model.json"),
+            scenario=str(DATA / "scenario-r7.json"),
+            trace=str(DATA / "traces" / "recovered.json"),
+            case=str(DATA / "candidates" / "recovered.json"),
+        ),
+        project=project,
+    )
+    record_dir = project / written.record_dir
+    show("as written", verify_record(record_dir))
+
+    # A copy with the contract's limit raised from 3 to 4; the manifest still lists the old digest.
+    changed = project / "changed"
+    shutil.copytree(record_dir, changed)
+    bundle_file = changed / "bundle.json"
+    bundle = json.loads(bundle_file.read_text(encoding="utf-8"))
+    bundle["rules"][0]["limit_inclusive"] = 4
+    bundle_file.write_text(json.dumps(bundle, indent=2), encoding="utf-8")
+    show("limit changed from 3 to 4", verify_record(changed))
+
+    # A copy with the trace deleted.
+    missing = project / "missing"
+    shutil.copytree(record_dir, missing)
+    (missing / "trace.json").unlink()
+    show("trace.json deleted", verify_record(missing))
+```
+
+It prints:
+
+<!-- expected: tensegrity/verify_tampered.py -->
+```text
+as written: verified
+  record seal verified, dhrithi verified, samya verified
+limit changed from 3 to 4: integrity_conflict
+  record seal verified, dhrithi integrity_conflict, samya verified
+  finding digest_mismatch (dhrithi, bundle)
+  finding dependency_mismatch (dhrithi, receipt)
+  finding receipt_bundle_mismatch (dhrithi, receipt)
+  finding bundle_missing (dhrithi, decision-01)
+trace.json deleted: missing_evidence
+  record seal verified, dhrithi missing_evidence, samya verified
+  finding artifact_missing (dhrithi, trace)
+```
 
 ### Step 8. Replay a fix
 
