@@ -60,10 +60,18 @@ POSIX-only). `observed_join.py` and `reconcile_lost_ack.py` need neither package
    def my_figure() -> str:
        result = runs.my_run()
        expect(result.status == "verified", "the story needs a verified record")  # stops a stale figure
-       fig = Figure("tensegrity-my-figure", width=960, height=520, loop=14,
-                    title="One line", desc="What the finished picture shows, with the real values")
+       fig = Figure(
+           "tensegrity-my-figure",
+           width=960,
+           height=520,
+           loop=14,
+           title="One line",
+           desc="What the finished picture shows, with the real values",
+       )
        heading(fig, "Title", "Subtitle")
-       fig.add(group("card", box(36, 110, 400, 160, tone="lapis"), text(56, 146, result.status, size=18)))
+       fig.add(
+           group("card", box(36, 110, 400, 160, tone="lapis"), text(56, 146, result.status, size=18))
+       )
        fig.appear("card", 0.6)
        return fig.render()
    ```
