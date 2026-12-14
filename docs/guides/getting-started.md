@@ -269,7 +269,7 @@ ananke verify
 ### Pattern 2 — Jira to PR automation
 
 ```bash
-ananke lifecycle issue-transition --ticket PROJ-101 --state "In Progress"
+ananke lifecycle issue-transition --issue PROJ-101 --to "In Progress" --idempotency-key proj-101-start
 ananke run start PROJ-101
 ```
 
