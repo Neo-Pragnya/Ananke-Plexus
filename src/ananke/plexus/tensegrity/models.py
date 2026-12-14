@@ -737,6 +737,35 @@ class VerificationFinding(_Model):
     message: str
     expected: dict[str, Any] = Field(default_factory=dict)
     actual: dict[str, Any] | None = None
+    run_id: str | None = Field(
+        default=None,
+        description="The run of the record the finding belongs to (None when no record was resolved).",
+    )
+    check: Literal["record", "decision_join", "assess_coverage", "resolve"] | None = Field(
+        default=None,
+        description=(
+            "Which check produced it: record (the record directory check, what verify <dir> shows); "
+            "decision_join (verify --decision only: Dhrithi's verifier over the record's bundle, receipts and the "
+            "event); assess_coverage (verify --decision only: release and subject agreement from "
+            "dhrithi.assess_coverage, because Dhrithi's verifier joins a receipt to a bundle by digest alone, its "
+            "open question 20); resolve (finding the record from the event or the index)."
+        ),
+    )
+
+
+class RecordCheck(_Model):
+    """One record ``verify --decision`` checked: a record of the event's bundle digest and deployment, with its own
+    statuses (each as on :class:`Verification`)."""
+
+    run_id: str
+    release_id: str
+    record_path: str = Field(description="The record directory, relative to the store root.")
+    record_sha256: str | None = None
+    status: VerificationStatus
+    record_seal: VerificationStatus | None = None
+    dhrithi_status: VerificationStatus | None = None
+    samya_status: VerificationStatus | None = None
+    manifest_id: str | None = None
 
 
 class SealCheck(_Model):
@@ -778,6 +807,15 @@ class Verification(_Model):
     )
     manifest_id: str | None = None
     findings: list[VerificationFinding] = Field(default_factory=list)
+    records: list[RecordCheck] = Field(
+        default_factory=list,
+        description=(
+            "verify --decision: every record of the event's bundle digest and deployment that was checked, newest "
+            "first, each with its own status. The top-level statuses are the worst across them; release_id, "
+            "record_sha256 and manifest_id are those of the first record with the worst status. Empty for a "
+            "record directory and when no record matched."
+        ),
+    )
 
 
 def worst_status(*statuses: VerificationStatus | None) -> VerificationStatus:
@@ -919,6 +957,7 @@ __all__ = [
     "OutcomeVerdict",
     "PackagePin",
     "PairedReplay",
+    "RecordCheck",
     "RecordOutcome",
     "RecordRequest",
     "RejectedDecision",
