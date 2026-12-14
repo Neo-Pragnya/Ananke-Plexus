@@ -14,6 +14,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — [SemVer](ht
   4.2.6, numbered between CVE-2026-144333 and CVE-2026-144405 and all fixed by 4.3.0; the weekly `security` workflow
   failed on them on 2026-12-07. Only the filelock entry of the lock changed. Ananke Plexus does not depend on
   filelock itself.
+- The same run's Trivy gate failed on three more locked versions, now moved: mlflow (with mlflow-skinny and
+  mlflow-tracing) 3.17.2 to 3.18.0 for the `eval-mlflow` extra (CVE-2026-53995); semver 3.1.0 to 3.1.3, which
+  inspect-ai brings into `eval-inspect` (CVE-2026-140095); and, in the website's `package-lock.json`, dompurify
+  3.4.17 to 3.5.0, which Mermaid brings into the docs site (CVE-2026-144292). Only those entries of the two locks
+  changed.
 
 ---
 
