@@ -240,17 +240,19 @@ def test_authority_unsupported_receipt_major_is_a_status_with_unknown_counts() -
 
 
 @pytest.mark.tensegrity
-def test_authority_unsupported_requirement_is_availability_unsupported() -> None:
+def test_authority_unsupported_bundle_major_is_dhrithis_status() -> None:
     _pkg("dhrithi")
     bundle = _read("wire/contract.json") | {"schema": "dhrithi.contract/2"}
     verdict = authority(
         bundle, _read("wire/receipt.json"), release_id="guide-r7", deployment_id="guide-canary-01"
     )
-    assert verdict.availability in {"unsupported", "recorded"}
-    if verdict.availability == "recorded":
-        assert verdict.status == "unsupported_major"
-    else:
-        assert verdict.error_code
+    # dhrithi 0.1.1 reports an unsupported bundle major as a coverage status, not an exception
+    assert (verdict.availability, verdict.status) == ("recorded", "unsupported_major")
+    assert verdict.bundle_sha256 is None
+    assert verdict.preventive_total is None
+    assert [(r.code, r.field) for r in verdict.reasons] == [
+        ("unsupported_major", "$.bundle.schema")
+    ]
 
 
 @pytest.mark.tensegrity
