@@ -518,6 +518,7 @@ def test_cli_commands_are_registered(repo: Path) -> None:
     assert bad.exit_code == 2
 
 
+@pytest.mark.wallclock
 def test_incident_parsers_read_words_in_linear_time() -> None:
     import time
 

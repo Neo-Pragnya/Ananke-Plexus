@@ -135,6 +135,7 @@ class AppFacade:
             "graph.impact": _graph_impact,
             "workflow.run": _workflow_run,
             "repo.analyze": _repo_analyze,
+            "tensegrity.record": _tensegrity_record,
         }
 
     # ------------------------------------------------------------------ negotiation and discovery
@@ -982,6 +983,60 @@ def _workflow_run(app: AppFacade, run_id: str, params: dict[str, Any]) -> None:
     from ananke.plexus.workflow_run import execute
 
     execute(app, run_id, params)
+
+
+_RECORD_PATHS = (
+    "requirements",
+    "receipt",
+    "model",
+    "scenario",
+    "trace",
+    "case",
+    "candidate_events",
+)
+
+
+def _tensegrity_record(app: AppFacade, run_id: str, params: dict[str, Any]) -> None:
+    """``ananke tensegrity record`` as a run: the parameters are a ``RecordRequest`` (file paths relative to the
+    workspace); the sealed release record is the run's ``release-record.json`` artifact. The record's ``run_id``
+    defaults to this run's id. Needs the dhrithi extra (``EXTRA_NOT_INSTALLED`` otherwise)."""
+    from pydantic import ValidationError
+
+    from ananke.plexus.tensegrity.errors import TensegrityError
+    from ananke.plexus.tensegrity.models import RecordRequest
+    from ananke.plexus.tensegrity.record import record_release
+
+    fields = {k: v for k, v in params.items() if k != "kind"}
+    fields.setdefault("run_id", run_id)
+    for key in _RECORD_PATHS:
+        if isinstance(fields.get(key), str):
+            fields[key] = str(app.workspace / fields[key])
+    if isinstance(fields.get("decisions"), list):
+        fields["decisions"] = [
+            str(app.workspace / d) if isinstance(d, str) else d for d in fields["decisions"]
+        ]
+    try:
+        request = RecordRequest.model_validate(fields)
+    except ValidationError as exc:
+        raise AppError("INVALID_REQUEST", f"tensegrity.record parameters: {exc}") from exc
+    try:
+        outcome = record_release(request, project=app.workspace)
+    except TensegrityError as exc:
+        hint = getattr(exc, "hint", "")
+        raise AppError(exc.code, f"{exc.message} ({hint})" if hint else exc.message) from exc
+    record = outcome.record
+    app.register_artifact(
+        run_id,
+        "release-record.json",
+        (record.model_dump_json(indent=2) + "\n").encode(),
+        media_type="application/json",
+        producer="ananke.tensegrity.record",
+        input_refs=[
+            f"record:{record.record_sha256}",
+            f"evidence:{outcome.record_dir}",
+            *(f"{a.kind}:{a.sha256}" for a in record.artifacts),
+        ],
+    )
 
 
 __all__ = ["PROTOCOL", "SUPPORTED", "AppError", "AppFacade", "PreparedRun"]

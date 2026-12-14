@@ -1,0 +1,1057 @@
+[
+  {
+    "id": "C01",
+    "operation": "capacity",
+    "criteria": [
+      "SAM-CAPACITY-AC01"
+    ],
+    "input": {
+      "demand": 30,
+      "capacity": 50,
+      "used": 35,
+      "eligible": true,
+      "unit": "reads/min"
+    },
+    "expected": {
+      "status": "partial",
+      "recovered": 15,
+      "unmet": 15
+    }
+  },
+  {
+    "id": "C02",
+    "operation": "capacity",
+    "criteria": [
+      "SAM-CAPACITY-AC02",
+      "INT-GUIDE-AC03"
+    ],
+    "input": {
+      "demand": 30,
+      "capacity": 50,
+      "used": 35,
+      "eligible": true,
+      "unit": "reads/min",
+      "shared_headroom": 6
+    },
+    "expected": {
+      "status": "partial",
+      "recovered": 6,
+      "unmet": 24
+    }
+  },
+  {
+    "id": "C03",
+    "operation": "capacity",
+    "criteria": [
+      "SAM-CAPACITY-AC03"
+    ],
+    "input": {
+      "demand": 30,
+      "capacity": null,
+      "used": 35,
+      "eligible": false,
+      "unit": "reads/min"
+    },
+    "expected": {
+      "status": "partial",
+      "recovered": 0,
+      "unmet": 30
+    }
+  },
+  {
+    "id": "C04",
+    "operation": "capacity",
+    "criteria": [
+      "SAM-CAPACITY-AC04"
+    ],
+    "input": {
+      "demand": 30,
+      "capacity": null,
+      "used": 35,
+      "eligible": true,
+      "unit": "reads/min"
+    },
+    "expected": {
+      "status": "unknown",
+      "recovered": null,
+      "unmet": null
+    }
+  },
+  {
+    "id": "C05",
+    "operation": "capacity",
+    "criteria": [
+      "SAM-CAPACITY-AC05"
+    ],
+    "input": {
+      "demand": 0,
+      "capacity": null,
+      "used": null,
+      "eligible": true,
+      "unit": "reads/min"
+    },
+    "expected": {
+      "status": "complete",
+      "recovered": 0,
+      "unmet": 0
+    }
+  },
+  {
+    "id": "C06",
+    "operation": "capacity",
+    "criteria": [
+      "SAM-CAPACITY-AC01"
+    ],
+    "input": {
+      "demand": 30,
+      "capacity": 50,
+      "used": 50,
+      "eligible": true,
+      "unit": "reads/min"
+    },
+    "expected": {
+      "status": "partial",
+      "recovered": 0,
+      "unmet": 30
+    }
+  },
+  {
+    "id": "C07",
+    "operation": "capacity",
+    "criteria": [
+      "SAM-CAPACITY-AC04"
+    ],
+    "input": {
+      "demand": 30,
+      "capacity": 50,
+      "used": 35,
+      "eligible": true,
+      "unit": "reads/min",
+      "shared_headroom": null
+    },
+    "expected": {
+      "status": "unknown",
+      "recovered": null,
+      "unmet": null
+    }
+  },
+  {
+    "id": "C08",
+    "operation": "capacity",
+    "criteria": [
+      "SAM-CAPACITY-AC01"
+    ],
+    "input": {
+      "demand": 15,
+      "capacity": 50,
+      "used": 35,
+      "eligible": true,
+      "unit": "reads/min"
+    },
+    "expected": {
+      "status": "complete",
+      "recovered": 15,
+      "unmet": 0
+    }
+  },
+  {
+    "id": "C09",
+    "operation": "capacity",
+    "criteria": [
+      "SAM-CAPACITY-AC01"
+    ],
+    "input": {
+      "demand": 3,
+      "capacity": 4,
+      "used": 9,
+      "eligible": true,
+      "unit": "reads/min"
+    },
+    "expected": {
+      "status": "partial",
+      "recovered": 0,
+      "unmet": 3
+    }
+  },
+  {
+    "id": "F01",
+    "operation": "fracture",
+    "criteria": [
+      "SAM-FRACTURE-AC01"
+    ],
+    "input": {
+      "control": "force_N",
+      "value": "9",
+      "members": [
+        {
+          "id": "A",
+          "k": 10,
+          "limit": 3
+        },
+        {
+          "id": "B",
+          "k": 10,
+          "limit": 5
+        },
+        {
+          "id": "C",
+          "k": 10,
+          "limit": 8
+        }
+      ]
+    },
+    "expected": {
+      "state": "equilibrium",
+      "removed_batches": [],
+      "reaction_N": "9"
+    }
+  },
+  {
+    "id": "F02",
+    "operation": "fracture",
+    "criteria": [
+      "SAM-FRACTURE-AC02"
+    ],
+    "input": {
+      "control": "force_N",
+      "value": "9.6",
+      "members": [
+        {
+          "id": "A",
+          "k": 10,
+          "limit": 3
+        },
+        {
+          "id": "B",
+          "k": 10,
+          "limit": 5
+        },
+        {
+          "id": "C",
+          "k": 10,
+          "limit": 8
+        }
+      ]
+    },
+    "expected": {
+      "state": "equilibrium",
+      "removed_batches": [
+        [
+          "A"
+        ]
+      ],
+      "reaction_N": "48/5"
+    }
+  },
+  {
+    "id": "F03",
+    "operation": "fracture",
+    "criteria": [
+      "SAM-FRACTURE-AC03"
+    ],
+    "input": {
+      "control": "force_N",
+      "value": "10.5",
+      "members": [
+        {
+          "id": "A",
+          "k": 10,
+          "limit": 3
+        },
+        {
+          "id": "B",
+          "k": 10,
+          "limit": 5
+        },
+        {
+          "id": "C",
+          "k": 10,
+          "limit": 8
+        }
+      ]
+    },
+    "expected": {
+      "state": "no_load_path",
+      "removed_batches": [
+        [
+          "A"
+        ],
+        [
+          "B"
+        ],
+        [
+          "C"
+        ]
+      ],
+      "reaction_N": "0"
+    }
+  },
+  {
+    "id": "F04",
+    "operation": "fracture",
+    "criteria": [
+      "SAM-FRACTURE-AC04"
+    ],
+    "input": {
+      "control": "extension_m",
+      "value": "0.35",
+      "members": [
+        {
+          "id": "A",
+          "k": 10,
+          "limit": 3
+        },
+        {
+          "id": "B",
+          "k": 10,
+          "limit": 5
+        },
+        {
+          "id": "C",
+          "k": 10,
+          "limit": 8
+        }
+      ]
+    },
+    "expected": {
+      "state": "equilibrium",
+      "removed_batches": [
+        [
+          "A"
+        ]
+      ],
+      "reaction_N": "7"
+    }
+  },
+  {
+    "id": "F05",
+    "operation": "fracture",
+    "criteria": [
+      "SAM-CASCADE-AC01"
+    ],
+    "input": {
+      "control": "force_N",
+      "value": "9.6",
+      "members": [
+        {
+          "id": "A",
+          "k": 10,
+          "limit": 3
+        },
+        {
+          "id": "B",
+          "k": 10,
+          "limit": 3
+        },
+        {
+          "id": "C",
+          "k": 10,
+          "limit": 8
+        }
+      ]
+    },
+    "expected": {
+      "state": "no_load_path",
+      "removed_batches": [
+        [
+          "A",
+          "B"
+        ],
+        [
+          "C"
+        ]
+      ],
+      "reaction_N": "0"
+    }
+  },
+  {
+    "id": "F06",
+    "operation": "fracture",
+    "criteria": [
+      "SAM-CASCADE-AC03"
+    ],
+    "input": {
+      "control": "force_N",
+      "value": "10.5",
+      "members": [
+        {
+          "id": "C",
+          "k": 10,
+          "limit": 8
+        },
+        {
+          "id": "B",
+          "k": 10,
+          "limit": 5
+        },
+        {
+          "id": "A",
+          "k": 10,
+          "limit": 3
+        }
+      ]
+    },
+    "expected": {
+      "state": "no_load_path",
+      "removed_batches": [
+        [
+          "A"
+        ],
+        [
+          "B"
+        ],
+        [
+          "C"
+        ]
+      ],
+      "reaction_N": "0"
+    }
+  },
+  {
+    "id": "R01",
+    "operation": "coverage",
+    "criteria": [
+      "DHR-WIRE-AC01"
+    ],
+    "input": {
+      "bundle": {
+        "schema": "dhrithi.contract/1",
+        "subject": "guide-agent",
+        "release_id": "guide-r7",
+        "rules": [
+          {
+            "rule_id": "retrieval-attempt-ceiling",
+            "source_id": "GUIDE-17@r7",
+            "operation": "retrieve",
+            "scope": "root_run",
+            "unit": "reserved_attempts",
+            "enforcement_point": "before_dispatch",
+            "required_mode": "enforce",
+            "limit_inclusive": 3
+          }
+        ]
+      },
+      "receipt": {
+        "schema": "dhrithi.receipt/1",
+        "producer": "fixture-runtime",
+        "deployment_id": "guide-canary-01",
+        "subject": "guide-agent",
+        "release_id": "guide-r7",
+        "bundle_sha256": "259b66771e8aa8cc1b08abb77c9967033f96b405f8a653c76dff8cb69d0e1ae7",
+        "coverage": [
+          {
+            "rule_id": "retrieval-attempt-ceiling",
+            "operation": "retrieve",
+            "scope": "root_run",
+            "unit": "reserved_attempts",
+            "enforcement_point": "before_dispatch",
+            "mode": "enforce"
+          }
+        ]
+      },
+      "expected_deployment": "guide-canary-01"
+    },
+    "expected": {
+      "status": "supported"
+    }
+  },
+  {
+    "id": "R02",
+    "operation": "coverage",
+    "criteria": [
+      "DHR-WIRE-AC02"
+    ],
+    "input": {
+      "bundle": {
+        "schema": "dhrithi.contract/1",
+        "subject": "guide-agent",
+        "release_id": "guide-r7",
+        "rules": [
+          {
+            "rule_id": "retrieval-attempt-ceiling",
+            "source_id": "GUIDE-17@r7",
+            "operation": "retrieve",
+            "scope": "root_run",
+            "unit": "reserved_attempts",
+            "enforcement_point": "before_dispatch",
+            "required_mode": "enforce",
+            "limit_inclusive": 3
+          }
+        ]
+      },
+      "receipt": {
+        "schema": "dhrithi.receipt/1",
+        "producer": "fixture-runtime",
+        "deployment_id": "guide-canary-01",
+        "subject": "guide-agent",
+        "release_id": "guide-r7",
+        "bundle_sha256": "259b66771e8aa8cc1b08abb77c9967033f96b405f8a653c76dff8cb69d0e1ae7",
+        "coverage": [
+          {
+            "rule_id": "retrieval-attempt-ceiling",
+            "operation": "retrieve",
+            "scope": "root_run",
+            "unit": "reserved_attempts",
+            "enforcement_point": "before_dispatch",
+            "mode": "observe"
+          }
+        ]
+      },
+      "expected_deployment": "guide-canary-01"
+    },
+    "expected": {
+      "status": "insufficient_coverage"
+    }
+  },
+  {
+    "id": "R03",
+    "operation": "coverage",
+    "criteria": [
+      "DHR-COMPILE-AC04",
+      "DHR-PROVENANCE-AC02"
+    ],
+    "input": {
+      "bundle": {
+        "schema": "dhrithi.contract/1",
+        "subject": "guide-agent",
+        "release_id": "guide-r7",
+        "rules": [
+          {
+            "rule_id": "retrieval-attempt-ceiling",
+            "source_id": "GUIDE-17@r7",
+            "operation": "retrieve",
+            "scope": "root_run",
+            "unit": "reserved_attempts",
+            "enforcement_point": "before_dispatch",
+            "required_mode": "enforce",
+            "limit_inclusive": 3
+          }
+        ]
+      },
+      "receipt": {
+        "schema": "dhrithi.receipt/1",
+        "producer": "fixture-runtime",
+        "deployment_id": "guide-canary-01",
+        "subject": "guide-agent",
+        "release_id": "guide-r7",
+        "bundle_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "coverage": [
+          {
+            "rule_id": "retrieval-attempt-ceiling",
+            "operation": "retrieve",
+            "scope": "root_run",
+            "unit": "reserved_attempts",
+            "enforcement_point": "before_dispatch",
+            "mode": "enforce"
+          }
+        ]
+      },
+      "expected_deployment": "guide-canary-01"
+    },
+    "expected": {
+      "status": "identity_mismatch"
+    }
+  },
+  {
+    "id": "R04",
+    "operation": "coverage",
+    "criteria": [
+      "DHR-COMPILE-AC02"
+    ],
+    "input": {
+      "bundle": {
+        "schema": "dhrithi.contract/1",
+        "subject": "guide-agent",
+        "release_id": "guide-r7",
+        "rules": [
+          {
+            "rule_id": "retrieval-attempt-ceiling",
+            "source_id": "GUIDE-17@r7",
+            "operation": "retrieve",
+            "scope": "root_run",
+            "unit": "reserved_attempts",
+            "enforcement_point": "before_dispatch",
+            "required_mode": "enforce",
+            "limit_inclusive": 3
+          }
+        ]
+      },
+      "receipt": {
+        "schema": "dhrithi.receipt/1",
+        "producer": "fixture-runtime",
+        "deployment_id": "guide-canary-01",
+        "subject": "guide-agent",
+        "release_id": "guide-r7",
+        "bundle_sha256": "259b66771e8aa8cc1b08abb77c9967033f96b405f8a653c76dff8cb69d0e1ae7",
+        "coverage": [
+          {
+            "rule_id": "retrieval-attempt-ceiling",
+            "operation": "retrieve",
+            "scope": "root_run",
+            "unit": "completed_calls",
+            "enforcement_point": "before_dispatch",
+            "mode": "enforce"
+          }
+        ]
+      },
+      "expected_deployment": "guide-canary-01"
+    },
+    "expected": {
+      "status": "insufficient_coverage"
+    }
+  },
+  {
+    "id": "R05",
+    "operation": "coverage",
+    "criteria": [
+      "DHR-COMPILE-AC02"
+    ],
+    "input": {
+      "bundle": {
+        "schema": "dhrithi.contract/1",
+        "subject": "guide-agent",
+        "release_id": "guide-r7",
+        "rules": [
+          {
+            "rule_id": "retrieval-attempt-ceiling",
+            "source_id": "GUIDE-17@r7",
+            "operation": "retrieve",
+            "scope": "root_run",
+            "unit": "reserved_attempts",
+            "enforcement_point": "before_dispatch",
+            "required_mode": "enforce",
+            "limit_inclusive": 3
+          }
+        ]
+      },
+      "receipt": {
+        "schema": "dhrithi.receipt/1",
+        "producer": "fixture-runtime",
+        "deployment_id": "guide-canary-01",
+        "subject": "guide-agent",
+        "release_id": "guide-r7",
+        "bundle_sha256": "259b66771e8aa8cc1b08abb77c9967033f96b405f8a653c76dff8cb69d0e1ae7",
+        "coverage": [
+          {
+            "rule_id": "retrieval-attempt-ceiling",
+            "operation": "retrieve",
+            "scope": "worker",
+            "unit": "reserved_attempts",
+            "enforcement_point": "before_dispatch",
+            "mode": "enforce"
+          }
+        ]
+      },
+      "expected_deployment": "guide-canary-01"
+    },
+    "expected": {
+      "status": "insufficient_coverage"
+    }
+  },
+  {
+    "id": "R06",
+    "operation": "coverage",
+    "criteria": [
+      "DHR-COMPILE-AC04"
+    ],
+    "input": {
+      "bundle": {
+        "schema": "dhrithi.contract/1",
+        "subject": "guide-agent",
+        "release_id": "guide-r7",
+        "rules": [
+          {
+            "rule_id": "retrieval-attempt-ceiling",
+            "source_id": "GUIDE-17@r7",
+            "operation": "retrieve",
+            "scope": "root_run",
+            "unit": "reserved_attempts",
+            "enforcement_point": "before_dispatch",
+            "required_mode": "enforce",
+            "limit_inclusive": 3
+          }
+        ]
+      },
+      "receipt": {
+        "schema": "dhrithi.receipt/1",
+        "producer": "fixture-runtime",
+        "deployment_id": "guide-canary-02",
+        "subject": "guide-agent",
+        "release_id": "guide-r7",
+        "bundle_sha256": "259b66771e8aa8cc1b08abb77c9967033f96b405f8a653c76dff8cb69d0e1ae7",
+        "coverage": [
+          {
+            "rule_id": "retrieval-attempt-ceiling",
+            "operation": "retrieve",
+            "scope": "root_run",
+            "unit": "reserved_attempts",
+            "enforcement_point": "before_dispatch",
+            "mode": "enforce"
+          }
+        ]
+      },
+      "expected_deployment": "guide-canary-01"
+    },
+    "expected": {
+      "status": "identity_mismatch"
+    }
+  },
+  {
+    "id": "R07",
+    "operation": "coverage",
+    "criteria": [
+      "DHR-WIRE-AC05"
+    ],
+    "input": {
+      "bundle": {
+        "schema": "dhrithi.contract/1",
+        "subject": "guide-agent",
+        "release_id": "guide-r7",
+        "rules": [
+          {
+            "rule_id": "retrieval-attempt-ceiling",
+            "source_id": "GUIDE-17@r7",
+            "operation": "retrieve",
+            "scope": "root_run",
+            "unit": "reserved_attempts",
+            "enforcement_point": "before_dispatch",
+            "required_mode": "enforce",
+            "limit_inclusive": 3
+          }
+        ]
+      },
+      "receipt": {
+        "schema": "dhrithi.receipt/2",
+        "producer": "fixture-runtime",
+        "deployment_id": "guide-canary-01",
+        "subject": "guide-agent",
+        "release_id": "guide-r7",
+        "bundle_sha256": "259b66771e8aa8cc1b08abb77c9967033f96b405f8a653c76dff8cb69d0e1ae7",
+        "coverage": [
+          {
+            "rule_id": "retrieval-attempt-ceiling",
+            "operation": "retrieve",
+            "scope": "root_run",
+            "unit": "reserved_attempts",
+            "enforcement_point": "before_dispatch",
+            "mode": "enforce"
+          }
+        ]
+      },
+      "expected_deployment": "guide-canary-01"
+    },
+    "expected": {
+      "status": "unsupported_major"
+    }
+  },
+  {
+    "id": "R08",
+    "operation": "coverage",
+    "criteria": [
+      "DHR-WIRE-AC02"
+    ],
+    "input": {
+      "bundle": {
+        "schema": "dhrithi.contract/1",
+        "subject": "guide-agent",
+        "release_id": "guide-r7",
+        "rules": [
+          {
+            "rule_id": "retrieval-attempt-ceiling",
+            "source_id": "GUIDE-17@r7",
+            "operation": "retrieve",
+            "scope": "root_run",
+            "unit": "reserved_attempts",
+            "enforcement_point": "before_dispatch",
+            "required_mode": "enforce",
+            "limit_inclusive": 3
+          }
+        ]
+      },
+      "receipt": {
+        "schema": "dhrithi.receipt/1",
+        "producer": "fixture-runtime",
+        "deployment_id": "guide-canary-01",
+        "subject": "guide-agent",
+        "release_id": "guide-r7",
+        "bundle_sha256": "259b66771e8aa8cc1b08abb77c9967033f96b405f8a653c76dff8cb69d0e1ae7",
+        "coverage": [
+          {
+            "rule_id": "retrieval-attempt-ceiling",
+            "operation": "retrieve",
+            "scope": "root_run",
+            "unit": "reserved_attempts",
+            "enforcement_point": "after_export",
+            "mode": "enforce"
+          }
+        ]
+      },
+      "expected_deployment": "guide-canary-01"
+    },
+    "expected": {
+      "status": "insufficient_coverage"
+    }
+  },
+  {
+    "id": "D01",
+    "operation": "decision",
+    "criteria": [
+      "DHR-COMPILE-AC01"
+    ],
+    "input": {
+      "current": 2,
+      "increment": 1,
+      "limit": 3
+    },
+    "expected": {
+      "action": "admit_before_dispatch"
+    }
+  },
+  {
+    "id": "D02",
+    "operation": "decision",
+    "criteria": [
+      "DHR-BUDGET-AC01"
+    ],
+    "input": {
+      "current": 3,
+      "increment": 1,
+      "limit": 3
+    },
+    "expected": {
+      "action": "reject_before_dispatch"
+    }
+  },
+  {
+    "id": "E01",
+    "operation": "redelivery",
+    "criteria": [
+      "DHR-WIRE-AC03"
+    ],
+    "input": {
+      "events": [
+        {
+          "schema": "dhrithi.decision/1",
+          "producer": "fixture-runtime",
+          "deployment_id": "guide-canary-01",
+          "subject": "guide-agent",
+          "release_id": "guide-r7",
+          "bundle_sha256": "259b66771e8aa8cc1b08abb77c9967033f96b405f8a653c76dff8cb69d0e1ae7",
+          "event_id": "evt-004",
+          "run_id": "guide-17",
+          "trace_id": "trace-17",
+          "rule_id": "retrieval-attempt-ceiling",
+          "time": "2026-01-01T00:00:09Z",
+          "action_id": "action-004",
+          "operation": "retrieve",
+          "scope": "root_run",
+          "unit": "reserved_attempts",
+          "enforcement_point": "before_dispatch",
+          "current": 3,
+          "requested_increment": 1,
+          "limit_inclusive": 3,
+          "action": "reject_before_dispatch"
+        },
+        {
+          "schema": "dhrithi.decision/1",
+          "producer": "fixture-runtime",
+          "deployment_id": "guide-canary-01",
+          "subject": "guide-agent",
+          "release_id": "guide-r7",
+          "bundle_sha256": "259b66771e8aa8cc1b08abb77c9967033f96b405f8a653c76dff8cb69d0e1ae7",
+          "event_id": "evt-004",
+          "run_id": "guide-17",
+          "trace_id": "trace-17",
+          "rule_id": "retrieval-attempt-ceiling",
+          "time": "2026-01-01T00:00:09Z",
+          "action_id": "action-004",
+          "operation": "retrieve",
+          "scope": "root_run",
+          "unit": "reserved_attempts",
+          "enforcement_point": "before_dispatch",
+          "current": 3,
+          "requested_increment": 1,
+          "limit_inclusive": 3,
+          "action": "reject_before_dispatch"
+        }
+      ]
+    },
+    "expected": {
+      "outcomes": [
+        "accepted",
+        "duplicate"
+      ]
+    }
+  },
+  {
+    "id": "E02",
+    "operation": "redelivery",
+    "criteria": [
+      "DHR-WIRE-AC04"
+    ],
+    "input": {
+      "events": [
+        {
+          "schema": "dhrithi.decision/1",
+          "producer": "fixture-runtime",
+          "deployment_id": "guide-canary-01",
+          "subject": "guide-agent",
+          "release_id": "guide-r7",
+          "bundle_sha256": "259b66771e8aa8cc1b08abb77c9967033f96b405f8a653c76dff8cb69d0e1ae7",
+          "event_id": "evt-004",
+          "run_id": "guide-17",
+          "trace_id": "trace-17",
+          "rule_id": "retrieval-attempt-ceiling",
+          "time": "2026-01-01T00:00:09Z",
+          "action_id": "action-004",
+          "operation": "retrieve",
+          "scope": "root_run",
+          "unit": "reserved_attempts",
+          "enforcement_point": "before_dispatch",
+          "current": 3,
+          "requested_increment": 1,
+          "limit_inclusive": 3,
+          "action": "reject_before_dispatch"
+        },
+        {
+          "schema": "dhrithi.decision/1",
+          "producer": "fixture-runtime",
+          "deployment_id": "guide-canary-01",
+          "subject": "guide-agent",
+          "release_id": "guide-r7",
+          "bundle_sha256": "259b66771e8aa8cc1b08abb77c9967033f96b405f8a653c76dff8cb69d0e1ae7",
+          "event_id": "evt-004",
+          "run_id": "guide-17",
+          "trace_id": "trace-conflict",
+          "rule_id": "retrieval-attempt-ceiling",
+          "time": "2026-01-01T00:00:09Z",
+          "action_id": "action-004",
+          "operation": "retrieve",
+          "scope": "root_run",
+          "unit": "reserved_attempts",
+          "enforcement_point": "before_dispatch",
+          "current": 3,
+          "requested_increment": 1,
+          "limit_inclusive": 3,
+          "action": "reject_before_dispatch"
+        }
+      ]
+    },
+    "expected": {
+      "outcomes": [
+        "accepted",
+        "conflict"
+      ]
+    }
+  },
+  {
+    "id": "E03",
+    "operation": "redelivery",
+    "criteria": [
+      "DHR-WIRE-AC03"
+    ],
+    "input": {
+      "events": [
+        {
+          "schema": "dhrithi.decision/1",
+          "producer": "fixture-runtime",
+          "deployment_id": "guide-canary-01",
+          "subject": "guide-agent",
+          "release_id": "guide-r7",
+          "bundle_sha256": "259b66771e8aa8cc1b08abb77c9967033f96b405f8a653c76dff8cb69d0e1ae7",
+          "event_id": "evt-004",
+          "run_id": "guide-17",
+          "trace_id": "trace-17",
+          "rule_id": "retrieval-attempt-ceiling",
+          "time": "2026-01-01T00:00:09Z",
+          "action_id": "action-004",
+          "operation": "retrieve",
+          "scope": "root_run",
+          "unit": "reserved_attempts",
+          "enforcement_point": "before_dispatch",
+          "current": 3,
+          "requested_increment": 1,
+          "limit_inclusive": 3,
+          "action": "reject_before_dispatch"
+        },
+        {
+          "schema": "dhrithi.decision/1",
+          "producer": "fixture-runtime",
+          "deployment_id": "guide-canary-01",
+          "subject": "guide-agent",
+          "release_id": "guide-r7",
+          "bundle_sha256": "259b66771e8aa8cc1b08abb77c9967033f96b405f8a653c76dff8cb69d0e1ae7",
+          "event_id": "evt-005",
+          "run_id": "guide-17",
+          "trace_id": "trace-17",
+          "rule_id": "retrieval-attempt-ceiling",
+          "time": "2026-01-01T00:00:09Z",
+          "action_id": "action-005",
+          "operation": "retrieve",
+          "scope": "root_run",
+          "unit": "reserved_attempts",
+          "enforcement_point": "before_dispatch",
+          "current": 3,
+          "requested_increment": 1,
+          "limit_inclusive": 3,
+          "action": "reject_before_dispatch"
+        }
+      ]
+    },
+    "expected": {
+      "outcomes": [
+        "accepted",
+        "accepted"
+      ]
+    }
+  },
+  {
+    "id": "G01",
+    "operation": "verdict",
+    "criteria": [
+      "INT-QUALITY-AC02"
+    ],
+    "input": {
+      "mandatory": [
+        "pass",
+        "unknown"
+      ]
+    },
+    "expected": {
+      "status": "inconclusive"
+    }
+  },
+  {
+    "id": "G02",
+    "operation": "verdict",
+    "criteria": [
+      "INT-QUALITY-AC01"
+    ],
+    "input": {
+      "mandatory": [
+        "pass",
+        "fail",
+        "unknown"
+      ]
+    },
+    "expected": {
+      "status": "fail"
+    }
+  },
+  {
+    "id": "G03",
+    "operation": "verdict",
+    "criteria": [
+      "INT-QUALITY-AC01"
+    ],
+    "input": {
+      "mandatory": [
+        "pass",
+        "pass"
+      ]
+    },
+    "expected": {
+      "status": "pass"
+    }
+  }
+]

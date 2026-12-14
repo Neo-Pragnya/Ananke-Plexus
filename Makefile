@@ -108,7 +108,7 @@ publish-pypi: build trivy-scan
 # Gherkin scenarios in acceptance/features drive the real CLI in sandbox projects; the gate writes
 # acceptance/report/{acceptance.json,summary.md} and fails on BLOCK. See acceptance/README.md.
 ACCEPTANCE_VENV := .acceptance-venv
-ACCEPTANCE_EXTRAS := dex,docs,mcp,test-python
+ACCEPTANCE_EXTRAS := dex,docs,mcp,test-python,tensegrity
 ACCEPTANCE_ARGS ?=
 
 acceptance:
@@ -118,7 +118,7 @@ acceptance:
 # and run the suite from that venv. Release workflows run exactly this.
 # Scan the built wheel and sdist the way package firewalls do (secrets, vulnerable dependencies, malicious-code
 # heuristics, inventory) with free tools: gitleaks, pip-audit, GuardDog, Bandit. Report in scan-report/.
-SCAN_EXTRAS ?= all,mcp,dex
+SCAN_EXTRAS ?= all,mcp,dex,tensegrity
 scan: build scan-dist
 
 scan-dist:
@@ -140,3 +140,21 @@ clean:
 	rm -rf build dist .pytest_cache .mypy_cache .ruff_cache htmlcov \
 	       trivy-report.txt trivy-report.json trivy-results.sarif site/ \
 	       $(ACCEPTANCE_VENV) acceptance/report
+
+# ── Docs figures, walkthroughs and checked examples (SAMYA and Dhrithi; scripts/docs_figures/README.md) ───
+# Generated from real runs of Plexus with the tensegrity extra installed (`uv sync --all-extras`).
+# tests/unit/test_docs_figures.py and tests/unit/test_tensegrity_examples.py run the two checks under pytest.
+.PHONY: docs-figures docs-figures-check examples-check examples-update
+DOCS_PYTHON ?= $(UV) run python
+# Regenerate docs/assets/figures, docs/assets/flows/tensegrity-*.svg and examples/tensegrity/data from fresh runs
+docs-figures:
+	$(DOCS_PYTHON) scripts/docs_figures/build.py write
+# Regenerate into a temp folder and re-run every walkthrough command; fail on any difference
+docs-figures-check:
+	$(DOCS_PYTHON) scripts/docs_figures/build.py check
+# Run every example in examples/tensegrity/ and every checked code block in docs/; fail on any difference
+examples-check:
+	$(DOCS_PYTHON) scripts/docs_figures/build.py examples
+# Rewrite examples/tensegrity/expected/*.txt and the checked doc blocks from fresh runs (review the diff)
+examples-update:
+	$(DOCS_PYTHON) scripts/docs_figures/build.py examples --update

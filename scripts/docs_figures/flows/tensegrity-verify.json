@@ -1,0 +1,111 @@
+{
+  "id": "tensegrity-verify",
+  "title": "Verify a record later, offline",
+  "subtitle": "verify --decision finds the record a decision event belongs to and checks it (real output)",
+  "width": 1200,
+  "term_ratio": 0.76,
+  "rows": 22,
+  "files": {
+    ".": "examples/tensegrity/data"
+  },
+  "hide": [
+    {
+      "match": "record_sha256",
+      "why": "differs by platform and package build"
+    }
+  ],
+  "steps": [
+    {
+      "title": "Record the release",
+      "text": "the recovered case, as in the record walkthrough"
+    },
+    {
+      "title": "Verify",
+      "text": "record seal, Dhrithi manifest and SAMYA seal: verified, exit 0"
+    },
+    {
+      "title": "Change one number",
+      "text": "raise the stored bundle's limit from 3 to 4"
+    },
+    {
+      "title": "Verify again",
+      "text": "integrity_conflict, exit 1, with Dhrithi's findings"
+    }
+  ],
+  "session": [
+    {
+      "cmd": "ananke tensegrity record --release-id guide-r7 --deployment-id guide-canary-01 --requirement-id GUIDE-17 --requirements requirements.json --receipt receipt.json --decision decision.json --model model.json --scenario scenario-r7.json --trace traces/recovered.json --case candidates/recovered.json --run-id run-recovered",
+      "step": 0,
+      "keep": [
+        [
+          0,
+          1
+        ]
+      ],
+      "output": [
+        "✓ release guide-r7 at guide-canary-01: PASS",
+        "┏━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓",
+        "┃ Field         ┃ Value                                                             ┃",
+        "┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩",
+        "│ authority     │ supported                                                         │",
+        "│ feasibility   │ partial                                                           │",
+        "│ outcome       │ pass                                                              │",
+        "│ gate          │ PASS                                                              │",
+        "│ failed        │ -                                                                 │",
+        "│ missing       │ -                                                                 │",
+        "⋯ record_sha256: not shown (differs by platform and package build)",
+        "│ record        │ .ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered │",
+        "└───────────────┴───────────────────────────────────────────────────────────────────┘"
+      ],
+      "exit": 0
+    },
+    {
+      "cmd": "ananke tensegrity verify --decision decision.json",
+      "step": 1,
+      "show_exit": true,
+      "output": [
+        "✓ dhrithi:fixture-runtime:evt-004: verified",
+        "┏━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┓",
+        "┃ Field             ┃ Value           ┃",
+        "┡━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━┩",
+        "│ release_id        │ guide-r7        │",
+        "│ deployment_id     │ guide-canary-01 │",
+        "│ record seal       │ verified        │",
+        "│ dhrithi           │ verified        │",
+        "│ samya             │ verified        │",
+        "│ run run-recovered │ verified        │",
+        "│ findings          │ -               │",
+        "└───────────────────┴─────────────────┘"
+      ],
+      "exit": 0
+    },
+    {
+      "cmd": "perl -pi -e 's/\"limit_inclusive\": 3/\"limit_inclusive\": 4/' .ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered/bundle.json",
+      "step": 2,
+      "exit": 0,
+      "output": []
+    },
+    {
+      "cmd": "ananke tensegrity verify --decision decision.json",
+      "step": 3,
+      "show_exit": true,
+      "output": [
+        "✗ dhrithi:fixture-runtime:evt-004: integrity_conflict",
+        "┏━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓",
+        "┃ Field             ┃ Value                                                                        ┃",
+        "┡━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩",
+        "│ release_id        │ guide-r7                                                                     │",
+        "│ deployment_id     │ guide-canary-01                                                              │",
+        "│ record seal       │ verified                                                                     │",
+        "│ dhrithi           │ integrity_conflict                                                           │",
+        "│ samya             │ verified                                                                     │",
+        "│ run run-recovered │ integrity_conflict                                                           │",
+        "│ findings          │ digest_mismatch, dependency_mismatch, receipt_bundle_mismatch,               │",
+        "│                   │ bundle_missing, identity_mismatch (assess_coverage)                          │",
+        "└───────────────────┴──────────────────────────────────────────────────────────────────────────────┘"
+      ],
+      "exit": 1
+    }
+  ],
+  "font_size": 13.5
+}

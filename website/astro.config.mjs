@@ -2,6 +2,7 @@ import { defineConfig } from "astro/config";
 import { unified } from "@astrojs/markdown-remark";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import process from "node:process";
+import { docAssets } from "./src/lib/doc-assets";
 import { remarkDocLinks } from "./src/lib/remark-doc-links";
 import { remarkCallouts } from "./src/lib/remark-callouts";
 import { remarkMermaid } from "./src/lib/remark-mermaid";
@@ -41,6 +42,7 @@ export default defineConfig({
   site,
   base,
   trailingSlash: "always",
+  integrations: [docAssets()],
   markdown: {
     // Light and dark code themes; global.css switches between them with the site theme.
     shikiConfig: { themes: { light: "github-light", dark: "github-dark" }, defaultColor: false },

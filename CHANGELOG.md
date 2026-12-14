@@ -10,6 +10,142 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — [SemVer](ht
 
 ---
 
+## [0.3.47] — 2026-12-14
+
+### Added
+- **SAMYA and Dhrithi as optional extras.** `pip install "ananke-plexus[tensegrity]"`, or `[samya]` / `[dhrithi]`,
+  pinned to `>=0.1.1,<0.2` and kept out of `[all]`. A new command group, `ananke tensegrity`, records a release as
+  three separate verdicts and never adds them into one score:
+  - **authority**: Dhrithi coverage of the compiled contract bundle against the runtime's capability receipt;
+  - **feasibility**: a SAMYA capacity forecast, simulated and never a gate check;
+  - **delivered outcome**: Plexus's evaluators on the trace;
+  - plus a gate over the named mandatory checks only.
+
+  The commands:
+  - `doctor`: install state, version, range, installed-files digest; `--strict` exits 2 unless both are usable.
+  - `import-decisions`: Dhrithi decision events become `policy` spans that keep their identity; accepted, duplicate
+    and conflict are reported verbatim. A later import into the same run merges into that run's trace: its spans
+    are kept, an event already there adds no second span but its status is still reported, a conflict is recorded
+    as a `conflict_not_imported` loss, and a trace the importer did not write is refused (exit 2).
+  - `forecast`: a SAMYA forecast.
+  - `record`: writes a sealed `ananke.tensegrity.release-record/1` with a Dhrithi provenance manifest under
+    `.ananke/tensegrity/records/`.
+  - `verify`: checks a record offline, or the release of a decision event with `--decision`. `--decision` checks
+    every record of the event's bundle digest and deployment, lists each run with its own status (`records` in
+    `--json`), and the worst status wins; `--run-id` narrows it to one record. Each finding appears once and names
+    its run and the check that produced it. A record that pins a
+    forecast is `missing_evidence` (exit 1) when SAMYA is not available, with an `extra_missing` finding that names
+    the extra and the install command; it is never reported `verified` unchecked.
+  - `replay`: grades two builds on one case input.
+  - `crosswalk`: who owns each decision and how far its evidence goes.
+
+  A command that needs a missing package exits 2 with `EXTRA_NOT_INSTALLED` and the install command.
+  `ANANKE_TENSEGRITY_DISABLE=samya|dhrithi|all` makes an installed package behave as absent. With SAMYA switched off,
+  a release is still recorded, with feasibility `extra_missing` and its numbers `null`, never 0.
+- Two evaluators, `ananke.tensegrity.domain_oracle` and `ananke.tensegrity.causal_recovery`, and
+  `AgentTrace.complete`. An explicitly incomplete trace makes the outcome `inconclusive`, and the gate `REVIEW`.
+- The app-facade run kind `tensegrity.record`. Evidence bundles gain `tensegrity-pins.json`, which pins both
+  packages and the newest record per release and deployment.
+- `ananke graph observed`: joins observed spans to declared routes by deployment, environment and **event time**.
+  Each row is resolved, ambiguous (with every candidate), unmatched, an observation gap (`observed: null`) or
+  unresolved; nothing is dropped.
+- A connector-operation journal (`.ananke/state/operations.json`).
+  - `ananke lifecycle operations` lists it.
+  - `ananke lifecycle reconcile` looks operations left attempted or ambiguous up before anything is created again.
+  - `reconcile --resolve KEY=PR_ID` and `--not-created KEY` record a person's answer for an ambiguous operation.
+  - `pr-create` and `issue-transition` gain `--requirement` and `--plan-digest`, which feed the derived operation
+    key.
+  - `ConnectorOperation.remote` records which remote sent each operation.
+- Docs:
+  - [Three verdicts for a release](docs/concepts/tensegrity-verdicts.md);
+  - the guide [Using SAMYA and Dhrithi](docs/guides/samya-dhrithi.md), from `pip install` to a verified record;
+  - references for the tensegrity commands, observed topology and connector operations;
+  - a generated traceability page;
+  - eight animated figures and three terminal walkthroughs, all drawn from real runs;
+  - eight runnable examples in `examples/tensegrity/`, each with its expected output. The pages quote them, and a
+    check fails when a page, an example and a fresh run disagree.
+
+  Acceptance gains the capabilities `tensegrity`, `tensegrity-optional`, `observed-graph` and `lifecycle-reconcile`.
+  Feature 27 covers the last two: a late span attaches to the deployment live at its event time, a rolling update
+  without a deployment id is ambiguous with both candidates, a lost acknowledgement reconciles to one pull request,
+  `--resolve` confirms an ambiguous operation, and `--not-created` on an unknown key exits 2.
+- The domain oracle's degraded-outcome and full-answer-control requirements (DHR-REGRESS-AC02 and AC03) are now
+  verified on three new synthetic lab cases: a partial answer at 10 s passes `degraded_outcome`, at 50 s it fails
+  with `response_after_deadline`, and an always-partial answer fails `full_answer_control` with
+  `partial_where_full_required`. The crosswalk has 48 rows (38 verified, 10 specified) and no findings.
+- Make targets for the docs figure kit: `make docs-figures` regenerates the figures, walkthroughs and example data
+  from fresh runs, and `make docs-figures-check` fails when they drift; `make examples-check` runs the examples and
+  every checked block in the docs, and `make examples-update` rewrites them from fresh runs.
+
+### Changed
+- `ananke lifecycle pr-create` and `issue-transition`: before, they always exited 0. Now they exit 1 when the outcome
+  is unknown (`outcome_unknown`) or the PR create is `ambiguous`, and 0 otherwise.
+- `ananke lifecycle reconcile`: before, it always looked operations up in the remote that `--mode` selected (default
+  `auto`). Now, without `--mode`, each operation is looked up in the remote that sent it.
+- CI really tests each Python with the extras. `.python-version` (3.14) made every `uv run` rebuild the venv on 3.14
+  with the default dependencies only. So each `quality` leg ran pytest on 3.14 and mypy on 3.12, both without extras.
+  `UV_PYTHON` now pins each leg to its own Python with all extras.
+- New CI jobs:
+  - `core-only`: every extra except samya and dhrithi, proving neither is needed;
+  - `tensegrity`: Linux, macOS and Windows on 3.11 and 3.14, running `doctor --strict` and `pytest -m tensegrity`.
+
+  The distribution scans resolve `all,mcp,dex,tensegrity`.
+- pytest runs with `-p no:plugins`. The locked deepeval registers a pytest plugin under that name that imports a
+  module removed from the locked langchain, and stopped collection in an all-extras environment. Child pytest runs
+  inherit the switch.
+
+### Fixed
+- `ananke lifecycle pr-create` / `issue-transition` go through the journal:
+  - **The key.** Before: the caller's `--idempotency-key` only. After: derived from `[project, requirement,
+    plan_digest, action, target]`, with `--idempotency-key` as the fallback key. The same work under another key no
+    longer opens a second PR.
+  - **A failed result** (`remote_live_error`, `policy_blocked`, `circuit_open`, `missing_credentials`). Before: stored
+    under the key, so a retry answered `idempotent_replay` without calling the remote. After: journalled as `failed`
+    and retried.
+  - **Before the remote call.** Before: nothing written. After: the journal says `intended`, then `attempted`.
+  - **A lost acknowledgement.** Before: nothing stored, so a retry created a second PR. After: with a lookup (local
+    remote), the retry looks first and replays the PR it finds; without one (Bitbucket), it becomes `ambiguous` and
+    is never created on a guess.
+  - **A replay.** Before: it carried no PR id. After: it includes `pr_id`, the stored receipt, `operation_key` and
+    `operation_state`.
+  - **Writes.** The journal is written atomically under a lock, with a per-operation lock over the whole submit, and
+    `lifecycle.json` writes are atomic too. `remote-dry-run` is not journalled. A success recorded in `lifecycle.json`
+    under the same key is replayed once and imported.
+- Bitbucket PR create kept the response's PR id as `pr_id`; before, it was dropped.
+- MCP lifecycle tools: `ananke.lifecycle.create_pr` and `transition_issue` raised `AttributeError`. They now create
+  or transition through the operation journal.
+- Lifecycle HTTP client: a POST was re-sent up to twice after a timeout or 5xx, so a PR create whose acknowledgement
+  was lost could open a duplicate PR. Now a POST is sent once unless the caller marks it safe to repeat (Jira
+  transitions are). The unknown outcome reaches the journal. Confluence page creates are no longer re-sent either.
+- Docs: the getting-started `issue-transition` example used options that do not exist (`--ticket`, `--state`). It
+  now uses `--issue`, `--to` and `--idempotency-key`, and a test runs every lifecycle example in that guide. The
+  README's CLI reference had the same mistake.
+- mypy with the `typed` extra: `editing.py` ignored only `import-not-found` for jedi, and now ignores
+  `import-untyped` too.
+- Tests on Python 3.11, which CI had never really run:
+  - The deep `package-lock.json` test expects the graceful "couldn't be read" outcome, because 3.11's json decoder
+    raises `RecursionError` on a 1000-deep lock.
+  - Tests that assert a wall-clock budget are marked `wallclock`, and coverage is paused while they run.
+    Measuring coverage slowed them (about threefold on 3.11), so they failed at random on a slow machine; the
+    budgets themselves are unchanged.
+- **Output on a redirected Windows console.** Before: a command that printed `✓` or `✗` to a stream in a code
+  page such as cp1252 (a pipe or a CI log on Windows) ended in `UnicodeEncodeError` after doing its work. After:
+  the `ananke` command prints `?` for a character the stream cannot encode; Unicode streams are unchanged.
+
+### Security
+- The development lock (`uv.lock`) moves filelock, which virtualenv brings into the dev tools (and datasets,
+  huggingface-hub and cachecontrol into some extras), from 4.2.6 to 4.3.3. pip-audit reported 30 advisories against
+  4.2.6, numbered between CVE-2026-144333 and CVE-2026-144405 and all fixed by 4.3.0; the weekly `security` workflow
+  failed on them on 2026-12-07. Only the filelock entry of the lock changed. Ananke Plexus does not depend on
+  filelock itself.
+- The same run's Trivy gate failed on three more locked versions, now moved: mlflow (with mlflow-skinny and
+  mlflow-tracing) 3.17.2 to 3.18.0 for the `eval-mlflow` extra (CVE-2026-53995); semver 3.1.0 to 3.1.3, which
+  inspect-ai brings into `eval-inspect` (CVE-2026-140095); and, in the website's `package-lock.json`, dompurify
+  3.4.17 to 3.5.0, which Mermaid brings into the docs site (CVE-2026-144292). Only those entries of the two locks
+  changed.
+
+---
+
 ## [0.3.46] — 2026-11-24
 
 ### Security

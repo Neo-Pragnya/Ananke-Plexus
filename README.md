@@ -33,6 +33,7 @@ architectural context, deterministic guardrails, security gates, and verifiable 
 - [What is ADLC?](#-what-is-adlc)
 - [The Plexus — From Intent to Implementation](#-the-plexus--from-intent-to-implementation)
 - [Feature Highlights](#-feature-highlights)
+- [SAMYA and Dhrithi](#-samya-and-dhrithi)
 - [Quick Start](#-quick-start)
 - [The Complete Lifecycle](#-the-complete-lifecycle)
 - [Code Graph Intelligence](#-code-graph-intelligence)
@@ -224,6 +225,31 @@ Every generated test records its full traceability chain: `Requirement → AC �
 | `ananke evidence show`       | Inspects latest evidence bundle                      |
 | `ananke evidence prune`      | Prunes old bundles with dry-run safety               |
 | `ananke lifecycle pr-create` | Creates PR with full 8-section evidence storytelling |
+
+---
+
+## ⚖️ SAMYA and Dhrithi
+
+Two optional packages let Plexus record a release with **three separate verdicts**, which are never added up into
+one score:
+
+- **Authority**: Dhrithi's coverage of the contract bundle against the runtime's capability receipt.
+- **Feasibility**: a SAMYA capacity forecast for the demand a failure displaces.
+- **Delivered outcome**: Plexus's own evaluation of what the agent did.
+
+The gate reads only named mandatory checks. A forecast is recorded but never gates, and an unknown value is `null`,
+never 0. Records are sealed and can be verified offline, and a late decision event resolves to its own release.
+
+```bash
+pip install "ananke-plexus[tensegrity]"   # samya and dhrithi; or [samya] / [dhrithi]
+ananke tensegrity doctor                  # what is installed, in range and usable
+```
+
+![Three verdicts and a gate for each recorded case](https://raw.githubusercontent.com/neo-pragnya/ananke-plexus/main/docs/assets/figures/tensegrity-three-verdicts.svg)
+
+Both extras are kept out of `[all]`, and everything else in Plexus works without them. Start with the guide
+[Using SAMYA and Dhrithi](https://neo-pragnya.github.io/Ananke-Plexus/docs/guides/samya-dhrithi/), which follows one
+agent from `pip install` to a verified record.
 
 ---
 
@@ -658,6 +684,19 @@ ananke graph query   --text SYMBOL
 ananke graph impact  --files FILE [FILE ...]
 ananke graph export  [--format json]
 ananke graph review  [--project PATH]
+ananke graph observed --input FILE [--snapshot SNAP.json] [--json]   # observed spans joined to declared routes by event time
+```
+
+### `ananke tensegrity` — SAMYA and Dhrithi (optional extras)
+
+```bash
+ananke tensegrity doctor           [--json] [--strict]
+ananke tensegrity import-decisions --events FILE --run-id RUN [--json]
+ananke tensegrity forecast         --model MODEL.json --scenario SCENARIO.json [--json]
+ananke tensegrity record           --release-id R --deployment-id D --requirement-id REQ --requirements FILE --receipt FILE [...]
+ananke tensegrity verify           RECORD_DIR | --decision EVENT.json [--run-id ID] [--json]
+ananke tensegrity replay           --case FILE --baseline-trace FILE --fixed-trace FILE [...]
+ananke tensegrity crosswalk        [--check] [--json]
 ```
 
 ### `ananke arch` — architecture
@@ -711,8 +750,10 @@ ananke backend test   BACKEND_NAME
 
 ```bash
 ananke lifecycle branch          --type TYPE --ticket KEY --slug SLUG
-ananke lifecycle issue-transition --ticket KEY --state STATE
-ananke lifecycle pr-create       --title TITLE --branch BRANCH
+ananke lifecycle issue-transition --issue KEY --to STATE --idempotency-key KEY
+ananke lifecycle pr-create       --title TITLE --branch BRANCH --idempotency-key KEY
+ananke lifecycle operations      [--state STATE] [--json]
+ananke lifecycle reconcile       [--key KEY] [--mode MODE] [--resolve KEY=PR_ID] [--not-created KEY] [--json]
 ananke lifecycle worktrees
 ananke lifecycle evidence        [--format compact|json|csv] [--since-hours N]
 ```
@@ -871,7 +912,7 @@ ananke sync --activate
 
 > Not yet implemented: the optional Rust core and the `redb`/`tantivy` accelerators (they need a Rust toolchain; SQLite FTS5 is used). Tracked in `ANANKE_PLEXUS_MASTER_SPEC.md` §61.
 
-Docs: [Concept](https://neo-pragnya.github.io/Ananke-Plexus/concepts/registry/) · [Guide](https://neo-pragnya.github.io/Ananke-Plexus/guides/registry-guide/) · [Reference](https://neo-pragnya.github.io/Ananke-Plexus/reference/registry/)
+Docs: [Concept](https://neo-pragnya.github.io/Ananke-Plexus/docs/concepts/registry/) · [Guide](https://neo-pragnya.github.io/Ananke-Plexus/docs/guides/registry-guide/) · [Reference](https://neo-pragnya.github.io/Ananke-Plexus/docs/reference/registry/)
 
 ---
 
@@ -964,6 +1005,13 @@ make build         # uses uv build
 
 # Preview docs
 make docs-serve
+
+# Docs figures and examples still match fresh runs (needs all extras)
+make docs-figures-check
+make examples-check
+# After an intended output change: regenerate, then review the diff
+make docs-figures
+make examples-update
 ```
 
 ### Project structure
@@ -1048,16 +1096,18 @@ Full documentation: **[neo-pragnya.github.io/Ananke-Plexus](https://neo-pragnya.
 
 | Section                                                                                    |                                              |
 | ------------------------------------------------------------------------------------------ | -------------------------------------------- |
-| [Why Ananke Plexus](https://neo-pragnya.github.io/Ananke-Plexus/concepts/why-ananke/)      | Problems solved, tensegrity philosophy, ADLC |
-| [System Architecture](https://neo-pragnya.github.io/Ananke-Plexus/concepts/architecture/)  | Ports & adapters, runtime, exit codes        |
-| [Ananke BMAD](https://neo-pragnya.github.io/Ananke-Plexus/concepts/bmad/)                  | Behavior + Model + Architecture contracts    |
-| [Code Graph Intelligence](https://neo-pragnya.github.io/Ananke-Plexus/concepts/graph/)     | Graph model, blast radius, providers         |
-| [Policy & Security](https://neo-pragnya.github.io/Ananke-Plexus/concepts/policy-security/) | Policy packs, Trivy, evidence bundles        |
-| [MCP & APM](https://neo-pragnya.github.io/Ananke-Plexus/concepts/mcp-apm/)                 | MCP tools + resources, skill management      |
-| [Getting Started](https://neo-pragnya.github.io/Ananke-Plexus/guides/getting-started/)     | Step-by-step first use guide                 |
-| [Configuration](https://neo-pragnya.github.io/Ananke-Plexus/reference/configuration/)      | Config files, secrets, precedence            |
-| [Policy Language](https://neo-pragnya.github.io/Ananke-Plexus/reference/policy/)           | Rule schema, expressions, builtin packs      |
-| [Release Guide](https://neo-pragnya.github.io/Ananke-Plexus/guides/release/)               | uv publish, OIDC, Trivy gate                 |
+| [Why Ananke Plexus](https://neo-pragnya.github.io/Ananke-Plexus/docs/concepts/why-ananke/)      | Problems solved, tensegrity philosophy, ADLC |
+| [System Architecture](https://neo-pragnya.github.io/Ananke-Plexus/docs/concepts/architecture/)  | Ports & adapters, runtime, exit codes        |
+| [Ananke BMAD](https://neo-pragnya.github.io/Ananke-Plexus/docs/concepts/bmad/)                  | Behavior + Model + Architecture contracts    |
+| [Code Graph Intelligence](https://neo-pragnya.github.io/Ananke-Plexus/docs/concepts/graph/)     | Graph model, blast radius, providers         |
+| [Policy & Security](https://neo-pragnya.github.io/Ananke-Plexus/docs/concepts/policy-security/) | Policy packs, Trivy, evidence bundles        |
+| [MCP & APM](https://neo-pragnya.github.io/Ananke-Plexus/docs/concepts/mcp-apm/)                 | MCP tools + resources, skill management      |
+| [Three verdicts for a release](https://neo-pragnya.github.io/Ananke-Plexus/docs/concepts/tensegrity-verdicts/) | SAMYA and Dhrithi: authority, feasibility, outcome |
+| [Using SAMYA and Dhrithi](https://neo-pragnya.github.io/Ananke-Plexus/docs/guides/samya-dhrithi/) | Install the extras; import, forecast, record, verify, replay |
+| [Getting Started](https://neo-pragnya.github.io/Ananke-Plexus/docs/guides/getting-started/)     | Step-by-step first use guide                 |
+| [Configuration](https://neo-pragnya.github.io/Ananke-Plexus/docs/reference/configuration/)      | Config files, secrets, precedence            |
+| [Policy Language](https://neo-pragnya.github.io/Ananke-Plexus/docs/reference/policy/)           | Rule schema, expressions, builtin packs      |
+| [Release Guide](https://neo-pragnya.github.io/Ananke-Plexus/docs/guides/release/)               | uv publish, OIDC, Trivy gate                 |
 
 ```bash
 make docs-serve   # preview locally at http://127.0.0.1:8000

@@ -1,0 +1,7 @@
+observation_gap        guide -> audit    span -       event -        ingested -        deployment -        candidates []
+unmatched_declaration  guide -> cache    span span-4  event 12:50:00 ingested 12:50:01 deployment guide-B  candidates [guide-B]
+ambiguous              guide -> mirror   span span-3  event 12:30:00 ingested 12:30:01 deployment -        candidates [guide-B, guide-canary]
+resolved               guide -> mirror   span span-2  event 12:10:00 ingested 12:10:01 deployment guide-B  candidates [guide-B]
+resolved               guide -> primary  span late-1  event 12:04:58 ingested 12:06:00 deployment guide-A  candidates [guide-A]
+counts: resolved 2, ambiguous 1, unmatched_declaration 1, observation_gap 1, unresolved_identity 0
+report_sha256 16959c8c62d9…

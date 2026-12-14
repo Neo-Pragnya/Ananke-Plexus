@@ -551,7 +551,9 @@ ADVERSARIAL = {
     "nested_types": "type A = {" * 12_000,
     "export_braces": "export {" * 12_000,
     "nested_destructuring": "function f() {" + "const {" * 15_000,
-    "nested_require": "const {" * 8_000 + "} = require('x');" * 8_000,
+    # 4,000 pairs, not 8,000: the parse is linear (about 28 µs a pair on a fast machine), and at 8,000 it took the
+    # whole 1.0 s budget on a slow CI runner under Python 3.11 and 3.12. A superlinear parse is still far over.
+    "nested_require": "const {" * 4_000 + "} = require('x');" * 4_000,
     "nested_functions": "function f() {" * 12_000,
     "nested_classes": "class A {" * 12_000,
     "many_params": "function f(" + "a," * 50_000 + ") {}",
@@ -559,14 +561,19 @@ ADVERSARIAL = {
 }
 
 
+@pytest.mark.wallclock
 @pytest.mark.parametrize("name", sorted(ADVERSARIAL))
 @pytest.mark.parametrize("rel", ["a.ts"])
 def test_adversarial_source_stays_fast(name: str, rel: str) -> None:
-    started = time.perf_counter()
-    parse_file(rel, ADVERSARIAL[name])
-    assert time.perf_counter() - started < 1.0, name
+    times = []
+    for _ in range(3):  # backtracking is slow every time, a busy machine only sometimes
+        started = time.perf_counter()
+        parse_file(rel, ADVERSARIAL[name])
+        times.append(time.perf_counter() - started)
+    assert min(times) < 1.0, name
 
 
+@pytest.mark.wallclock
 @pytest.mark.parametrize(
     "text",
     [

@@ -77,6 +77,7 @@ export const DOC_NAV: { section: string; items: string[]; shapes: string; tint: 
       "concepts/policy-security",
       "concepts/mcp-apm",
       "concepts/evaluation",
+      "concepts/tensegrity-verdicts",
       "concepts/registry",
       "concepts/testing"
     ],
@@ -91,6 +92,7 @@ export const DOC_NAV: { section: string; items: string[]; shapes: string; tint: 
       "guides/setup-and-capabilities",
       "guides/registry-guide",
       "guides/dex-trove",
+      "guides/samya-dhrithi",
       "guides/capability-sources",
       "guides/learning-candidates",
       "guides/workflow-assembly",
@@ -117,6 +119,10 @@ export const DOC_NAV: { section: string; items: string[]; shapes: string; tint: 
       "reference/configuration",
       "reference/policy",
       "reference/eval-harness",
+      "reference/tensegrity",
+      "reference/tensegrity-traceability",
+      "reference/observed-topology",
+      "reference/lifecycle-operations",
       "reference/registry",
       "reference/three-repository-audit",
       "reference/test-harness"
@@ -138,11 +144,13 @@ export const DOC_TITLES: Record<string, string> = {
   "concepts/evaluation": "Enterprise Evaluation Harness",
   "concepts/registry": "Skill & Agent Registry",
   "concepts/testing": "Testing & Quality Harness",
+  "concepts/tensegrity-verdicts": "Three Verdicts for a Release",
   "guides/getting-started": "Getting Started",
   "guides/walkthroughs": "See It in Action",
   "guides/setup-and-capabilities": "Setup & Capabilities",
   "guides/registry-guide": "Registry Guide",
   "guides/dex-trove": "Dex Trove Skill Library",
+  "guides/samya-dhrithi": "SAMYA and Dhrithi",
   "guides/capability-sources": "Capability Sources",
   "guides/learning-candidates": "Learning Candidates",
   "guides/workflow-assembly": "Workflow Assembly",
@@ -164,7 +172,11 @@ export const DOC_TITLES: Record<string, string> = {
   "reference/three-repository-audit": "Three-Repository Audit",
   "reference/eval-harness": "Eval Harness API",
   "reference/registry": "Registry Reference",
-  "reference/test-harness": "Test Harness Reference"
+  "reference/test-harness": "Test Harness Reference",
+  "reference/tensegrity": "Tensegrity Commands and Records",
+  "reference/tensegrity-traceability": "Tensegrity Traceability",
+  "reference/observed-topology": "Observed Topology",
+  "reference/lifecycle-operations": "Connector Operations"
 };
 
 export const FEATURES: { title: string; text: string; href: string; shapes: string; tint: string }[] = [
@@ -195,13 +207,20 @@ export const FEATURES: { title: string; text: string; href: string; shapes: stri
     "href": "docs/reference/commands/",
     "shapes": "octagon>gear",
     "tint": "violet"
+  },
+  {
+    "title": "SAMYA and Dhrithi",
+    "text": "Optional extras · three verdicts per release · verified offline",
+    "href": "docs/guides/samya-dhrithi/",
+    "shapes": "triangle>star",
+    "tint": "jade"
   }
 ];
 
 export const STATS: { label: string; value: string; tint: string }[] = [
   {
     "label": "Docs pages",
-    "value": "23",
+    "value": "43",
     "tint": "gold"
   },
   {

@@ -1,6 +1,7 @@
 """Main Typer CLI entrypoint."""
 
 import json
+import sys
 from datetime import UTC
 from pathlib import Path
 from typing import Any
@@ -30,10 +31,31 @@ from ananke.plexus.specs.models import Requirement
 app = typer.Typer(help="Ananke Plexus ADLC control plane")
 
 
+_UNICODE_ENCODINGS = frozenset(
+    {"utf8", "utf16", "utf32", "utf16le", "utf16be", "utf32le", "utf32be"}
+)
+
+
+def tolerant_streams() -> None:
+    """Make stdout and stderr print ``?`` for a character their encoding lacks instead of failing.
+
+    A redirected Windows console writes in its code page (cp1252), which has no ``✓`` or ``✗``; without this a
+    command that prints one ends in ``UnicodeEncodeError`` after doing its work. Unicode streams are left strict.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        encoding = getattr(stream, "encoding", None)
+        reconfigure = getattr(stream, "reconfigure", None)
+        if not encoding or reconfigure is None:
+            continue
+        if encoding.lower().replace("-", "").replace("_", "") not in _UNICODE_ENCODINGS:
+            reconfigure(errors="replace")
+
+
 def main() -> None:
     """The ``ananke`` command: an identifier that can't name a project path is a clean refusal."""
     from ananke.plexus.core.paths import UnsafeIdentifierError
 
+    tolerant_streams()
     try:
         app()
     except UnsafeIdentifierError as exc:
@@ -64,6 +86,10 @@ eval_judge_app = typer.Typer(help="Judge management")
 from ananke.plexus.cli.insight_cli import register as _register_insights  # noqa: E402
 
 _register_insights(graph_app, triage_app, context_app, arch_app)
+from ananke.plexus.cli.tensegrity_cli import register as _register_tensegrity  # noqa: E402
+from ananke.plexus.cli.tensegrity_cli import tensegrity_app  # noqa: E402
+
+_register_tensegrity(graph_app, lifecycle_app)
 from ananke.plexus.cli.insight_cli import cve_app  # noqa: E402
 
 app.add_typer(cve_app, name="cve")
@@ -90,6 +116,7 @@ app.add_typer(process_app, name="process")
 app.add_typer(learning_app, name="learning")
 app.add_typer(skill_app, name="skill")
 app.add_typer(agent_app, name="agent")
+app.add_typer(tensegrity_app, name="tensegrity")
 app.command("sync")(sync_command)
 eval_app.add_typer(eval_suite_app, name="suite")
 eval_app.add_typer(eval_dataset_app, name="dataset")
@@ -842,15 +869,26 @@ def lifecycle_issue_transition(
     target_state: str = typer.Option(..., "--to", help="Target issue state"),
     idempotency_key: str = typer.Option(..., "--idempotency-key", help="Idempotency key"),
     mode: str = typer.Option("auto", "--mode", help="local|auto|remote-dry-run|remote-live"),
+    requirement: str = typer.Option(
+        "", "--requirement", help="Requirement id (part of the operation key)"
+    ),
+    plan_digest: str = typer.Option(
+        "", "--plan-digest", help="Approved plan digest (part of the operation key)"
+    ),
     project: Path = typer.Option(Path("."), "--project", help="Repository root"),
 ) -> None:
+    """Transition an issue once per operation. Exit 1 when the outcome is unknown."""
     result = Ananke.open(project).lifecycle_transition_issue(
         issue_key,
         target_state,
         idempotency_key,
         mode,
+        requirement=requirement,
+        plan_digest=plan_digest,
     )
     render_result(result.summary, result.details, ok=result.ok)
+    if not result.ok:
+        raise typer.Exit(1)
 
 
 @lifecycle_app.command("pr-create")
@@ -859,15 +897,26 @@ def lifecycle_pr_create(
     branch: str = typer.Option(..., "--branch", help="Source branch"),
     idempotency_key: str = typer.Option(..., "--idempotency-key", help="Idempotency key"),
     mode: str = typer.Option("auto", "--mode", help="local|auto|remote-dry-run|remote-live"),
+    requirement: str = typer.Option(
+        "", "--requirement", help="Requirement id (part of the operation key)"
+    ),
+    plan_digest: str = typer.Option(
+        "", "--plan-digest", help="Approved plan digest (part of the operation key)"
+    ),
     project: Path = typer.Option(Path("."), "--project", help="Repository root"),
 ) -> None:
+    """Create a PR once per operation. Exit 1 when the outcome is unknown or ambiguous (see lifecycle reconcile)."""
     result = Ananke.open(project).lifecycle_create_pr(
         title,
         branch,
         idempotency_key,
         mode,
+        requirement=requirement,
+        plan_digest=plan_digest,
     )
     render_result(result.summary, result.details, ok=result.ok)
+    if not result.ok:
+        raise typer.Exit(1)
 
 
 @lifecycle_app.command("worktrees")

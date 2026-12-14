@@ -378,6 +378,7 @@ HOSTILE: dict[str, dict[str, str]] = {
 }
 
 
+@pytest.mark.wallclock
 @pytest.mark.parametrize("name", sorted(HOSTILE))
 def test_hostile_repositories_stay_fast(tmp_path: Path, name: str) -> None:
     ctx = build(tmp_path, HOSTILE[name])

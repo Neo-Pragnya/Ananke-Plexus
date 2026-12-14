@@ -67,6 +67,9 @@ class AgentTrace(BaseModel):
     architecture_hash: str | None = None
     policy_hash: str | None = None
     dataset_case_id: str | None = None
+    complete: bool | None = None
+    """Whether the trace is known to be complete: True, False (explicitly incomplete, e.g. an end marker is
+    missing), or None when the source did not say."""
 
     def spans_by_kind(self, kind: SpanKind) -> list[AgentSpan]:
         return [s for s in self.spans if s.kind == kind]

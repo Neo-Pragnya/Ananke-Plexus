@@ -1,0 +1,12 @@
+# Generated docs figures, terminal walkthroughs, example data and expected outputs are compared byte for byte
+# with a fresh run on every platform (make docs-figures-check, make examples-check), so they are checked out
+# with LF line endings everywhere, Windows included.
+docs/assets/figures/*.svg text eol=lf
+docs/assets/flows/*.svg text eol=lf
+examples/tensegrity/** text eol=lf
+scripts/docs_figures/** text eol=lf
+
+# The integration's fixtures are compared byte for byte with the example data copied from them, and their
+# digests are recorded, so they are LF everywhere too.
+tests/fixtures/tensegrity/** text eol=lf
+acceptance/fixtures/tensegrity/** text eol=lf

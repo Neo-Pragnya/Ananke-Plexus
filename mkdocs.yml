@@ -75,6 +75,7 @@ nav:
       - Policy Engine & Security: concepts/policy-security.md
       - MCP Server & APM: concepts/mcp-apm.md
       - Enterprise Evaluation Harness: concepts/evaluation.md
+      - Three Verdicts for a Release: concepts/tensegrity-verdicts.md
       - Skill & Agent Registry: concepts/registry.md
       - Testing & Quality Harness: concepts/testing.md
   - Guides:
@@ -83,6 +84,7 @@ nav:
       - Setup & Capabilities: guides/setup-and-capabilities.md
       - Registry Guide: guides/registry-guide.md
       - Dex Trove Skill Library: guides/dex-trove.md
+      - SAMYA and Dhrithi: guides/samya-dhrithi.md
       - Capability Sources: guides/capability-sources.md
       - Learning Candidates: guides/learning-candidates.md
       - Workflow Assembly: guides/workflow-assembly.md
@@ -103,5 +105,9 @@ nav:
       - Configuration: reference/configuration.md
       - Policy Language: reference/policy.md
       - Eval Harness API: reference/eval-harness.md
+      - Tensegrity Commands and Records: reference/tensegrity.md
+      - Tensegrity Traceability: reference/tensegrity-traceability.md
+      - Observed Topology: reference/observed-topology.md
+      - Connector Operations: reference/lifecycle-operations.md
       - Registry Reference: reference/registry.md
       - Test Harness Reference: reference/test-harness.md

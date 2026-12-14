@@ -79,6 +79,7 @@ def normalize_trace(
         architecture_hash=raw.get("architecture_hash"),
         policy_hash=raw.get("policy_hash"),
         dataset_case_id=raw.get("dataset_case_id"),
+        complete=raw.get("complete") if isinstance(raw.get("complete"), bool) else None,
     )
 
 

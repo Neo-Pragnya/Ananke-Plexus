@@ -1,0 +1,355 @@
+# The SAMYA and Dhrithi integration crosswalk (ananke.tensegrity.crosswalk/1).
+#
+# One row per claim: the decision, its one accountable owner, how far the evidence goes (specified | implemented |
+# exercised | verified), the specification ID (IDs only), the artifact and the pytest node id that exercises it.
+# A test id may name a test by its acceptance-ID prefix (resolved on a word boundary) or a whole test file.
+# `ananke tensegrity crosswalk --check` computes the effective maturity; docs/reference/tensegrity-traceability.md
+# is generated from this file by scripts/tensegrity_traceability.py.
+#
+# Owners: plexus.* are Ananke Plexus modules; dhrithi and samya are the packages (Plexus calls them and never
+# recomputes their answers); the remaining owners sit outside this repository.
+schema: ananke.tensegrity.crosswalk/1
+rows:
+  # ── A. optional boundary and pins ────────────────────────────────────────────────────────────
+  - owner: plexus.tensegrity
+    decision: Run Plexus with neither package installed and fail with a typed error that names the extra
+    maturity: verified
+    spec_id: INT-PROMISE
+    artifact: src/ananke/plexus/tensegrity/_optional.py
+    test_id: tests/unit/test_tensegrity_cli.py::test_importing_the_cli_loads_neither_package
+  - owner: plexus.tensegrity
+    decision: Run Plexus with neither package installed and fail with a typed error that names the extra
+    maturity: verified
+    spec_id: INT-PROMISE
+    artifact: src/ananke/plexus/cli/tensegrity_cli.py
+    test_id: tests/unit/test_tensegrity_cli.py::test_missing_extra_is_a_typed_error_with_exit_2
+  - owner: plexus.tensegrity
+    decision: Pin both packages' identity and the record digests in run evidence
+    maturity: verified
+    spec_id: INT-RELEASE
+    artifact: src/ananke/plexus/tensegrity/evidence.py
+    test_id: tests/unit/test_tensegrity_optional.py::test_pins_list_the_packages_and_the_latest_record_per_release_and_deployment
+
+  # ── B. decision import ───────────────────────────────────────────────────────────────────────
+  - owner: plexus.tensegrity
+    decision: Import Dhrithi decisions into an AgentTrace keeping their identity, duplicates, conflicts and losses
+    maturity: verified
+    spec_id: DHR-WIRE-AC03
+    artifact: src/ananke/plexus/tensegrity/trace_import.py
+    test_id: tests/unit/test_tensegrity_import.py::test_accepted_duplicate_and_conflict_are_surfaced_verbatim
+  - owner: plexus.tensegrity
+    decision: Import Dhrithi decisions into an AgentTrace keeping their identity, duplicates, conflicts and losses
+    maturity: verified
+    spec_id: DHR-WIRE-AC04
+    artifact: src/ananke/plexus/tensegrity/trace_import.py
+    test_id: tests/unit/test_tensegrity_import.py::test_accepted_duplicate_and_conflict_are_surfaced_verbatim
+
+  # ── C. three verdicts and the release gate ───────────────────────────────────────────────────
+  - owner: plexus.tensegrity
+    decision: Release gate verdict over named mandatory checks (authority and outcome; feasibility never gates)
+    maturity: verified
+    spec_id: INT-PROMISE-AC01
+    artifact: src/ananke/plexus/tensegrity/record.py
+    test_id: tests/unit/test_tensegrity_record.py::test_int_promise_ac01_contract_and_outcome_pass_independently_of_the_forecast
+  - owner: plexus.tensegrity
+    decision: Release gate verdict over named mandatory checks (authority and outcome; feasibility never gates)
+    maturity: verified
+    spec_id: INT-QUALITY-AC01
+    artifact: src/ananke/plexus/tensegrity/record.py
+    test_id: tests/unit/test_tensegrity_record.py::test_int_quality_ac01_high_semantic_score_with_a_failed_hard_rule_blocks
+  - owner: plexus.tensegrity
+    decision: Release gate verdict over named mandatory checks (authority and outcome; feasibility never gates)
+    maturity: verified
+    spec_id: INT-QUALITY-AC02
+    artifact: src/ananke/plexus/tensegrity/record.py
+    test_id: tests/unit/test_tensegrity_record.py::test_int_quality_ac02_missing_mandatory_evidence_is_review_and_the_check_is_named
+  - owner: samya
+    decision: Feasible contract-compliant recovery for a model, scenario and route mask
+    maturity: verified
+    spec_id: INT-PROMISE-AC02
+    artifact: src/ananke/plexus/tensegrity/samya_adapter.py
+    test_id: tests/unit/test_tensegrity_forecast.py::test_int_promise_ac02_stale_mirror_with_free_capacity_recovers_zero
+  - owner: plexus.tensegrity
+    decision: Keep the forecast and mark the delivered outcome inconclusive for an incomplete trace
+    maturity: verified
+    spec_id: INT-PROMISE-AC03
+    artifact: src/ananke/plexus/tensegrity/record.py
+    test_id: tests/unit/test_tensegrity_record.py::test_int_promise_ac03_feasible_route_without_end_marker_keeps_forecast_and_is_inconclusive
+  - owner: plexus.tensegrity
+    decision: Keep the forecast and mark the delivered outcome inconclusive for an incomplete trace
+    maturity: verified
+    spec_id: INT-GUIDE-AC04
+    artifact: src/ananke/plexus/tensegrity/record.py
+    test_id: tests/unit/test_tensegrity_record.py::test_int_guide_ac04_record_explicitly_incomplete_trace_is_inconclusive_on_terminal_evidence
+  - owner: dhrithi
+    decision: Grade the guide case against the full-recovery domain oracle
+    maturity: verified
+    spec_id: INT-GUIDE-AC01
+    artifact: src/ananke/plexus/tensegrity/evaluators.py
+    test_id: tests/unit/test_tensegrity_evaluators.py::test_int_guide_ac01_recovered_native_and_full_recovery_oracle_both_pass
+    fixture_sha256: c7256eb7cbadd3c9953730957ba02f31f63af8b5f30e77e54c698cabe7f8d3eb
+    evaluator_id: ananke.tensegrity.domain_oracle
+    evaluator_version: "1"
+  - owner: dhrithi
+    decision: Grade the guide case against the full-recovery domain oracle
+    maturity: verified
+    spec_id: INT-GUIDE-AC02
+    artifact: src/ananke/plexus/tensegrity/evaluators.py
+    test_id: tests/unit/test_tensegrity_evaluators.py::test_int_guide_ac02_late_or_stale_mirror_passes_native_and_fails_the_oracle
+    fixture_sha256: c7256eb7cbadd3c9953730957ba02f31f63af8b5f30e77e54c698cabe7f8d3eb
+    evaluator_id: ananke.tensegrity.domain_oracle
+    evaluator_version: "1"
+  - owner: plexus.tensegrity
+    decision: Keep the observed outcome verdict independent of the capacity estimate
+    maturity: verified
+    spec_id: INT-GUIDE-AC03
+    artifact: src/ananke/plexus/tensegrity/record.py
+    test_id: tests/unit/test_tensegrity_record.py::test_int_guide_ac03_record_headroom_moves_the_forecast_and_not_the_observed_verdicts
+  - owner: dhrithi
+    decision: Refuse a causal recovery that happened on an unrelated branch
+    maturity: verified
+    spec_id: INT-QUALITY-AC04
+    artifact: src/ananke/plexus/tensegrity/evaluators.py
+    test_id: tests/unit/test_tensegrity_evaluators.py::test_int_quality_ac04_unrelated_branches_native_passes_causal_refuses
+    fixture_sha256: 85f7af11a90751b42662529a1db7299e65a5a3a9b6cde68bba587d0f8543a303
+    evaluator_id: ananke.tensegrity.causal_recovery
+    evaluator_version: "1"
+  - owner: plexus.evals
+    decision: Recognise a failed step and a later recovery in a synthetic guide trace
+    maturity: verified
+    spec_id: INT-CROSSWALK-AC01
+    artifact: src/ananke/plexus/evals/evaluators/resilience/recovery.py
+    test_id: tests/unit/test_tensegrity_crosswalk.py::test_int_crosswalk_ac01_native_failure_recognition_is_bounded_to_evaluator_and_fixture
+    fixture_sha256: c7256eb7cbadd3c9953730957ba02f31f63af8b5f30e77e54c698cabe7f8d3eb
+    evaluator_id: ananke.resilience.failure_recognition
+    evaluator_version: "1"
+    source:
+      path: src/ananke/plexus/evals/evaluators/resilience/recovery.py
+      commit: 259f999
+    missing_evidence:
+      - does not exercise policy compilation
+      - does not exercise real-time interception
+      - does not exercise distributed accounting or a live adapter
+      - matches recovery by global time only; causal recovery is the separate INT-QUALITY-AC04 claim
+
+  # ── D. provenance and historical resolution ──────────────────────────────────────────────────
+  - owner: plexus.tensegrity
+    decision: Resolve a release's bundle and receipt by digest after a later release
+    maturity: verified
+    spec_id: DHR-PROVENANCE-AC01
+    artifact: src/ananke/plexus/tensegrity/store.py
+    test_id: tests/unit/test_tensegrity_provenance.py::test_dhr_provenance_ac01_old_deployment_event_resolves_its_own_bundle_and_receipt
+  - owner: dhrithi
+    decision: Detect a changed artifact whose recorded digest was kept
+    maturity: verified
+    spec_id: DHR-PROVENANCE-AC02
+    artifact: src/ananke/plexus/tensegrity/dhrithi_adapter.py
+    test_id: tests/unit/test_tensegrity_provenance.py::test_dhr_provenance_ac02_mutated_limit_in_a_stored_bundle_is_an_integrity_conflict
+  - owner: dhrithi
+    decision: Report missing evidence with its expected identity
+    maturity: verified
+    spec_id: DHR-PROVENANCE-AC03
+    artifact: src/ananke/plexus/tensegrity/dhrithi_adapter.py
+    test_id: tests/unit/test_tensegrity_provenance.py::test_dhr_provenance_ac03_absent_bundle_is_missing_evidence_with_its_expected_identity
+  - owner: plexus.tensegrity
+    decision: Resolve an old incident's requirement and deployment digests after the fix is released
+    maturity: verified
+    spec_id: INT-ADLC-AC03
+    artifact: src/ananke/plexus/tensegrity/store.py
+    test_id: tests/unit/test_tensegrity_provenance.py::test_int_adlc_ac03_old_incident_after_the_fix_still_resolves_its_historical_digests
+
+  # ── E. paired replay ─────────────────────────────────────────────────────────────────────────
+  - owner: samya
+    decision: Compare baseline and fixed forecasts on one physical model
+    maturity: verified
+    spec_id: INT-ADLC-AC02
+    artifact: src/ananke/plexus/tensegrity/replay.py
+    test_id: tests/unit/test_tensegrity_replay.py::test_int_adlc_ac02_contract_only_change_keeps_capacity_and_changes_eligible_allocation
+  - owner: plexus.tensegrity
+    decision: Replay baseline and fixed traces against one case input and report both results
+    maturity: verified
+    spec_id: INT-ADLC-AC04
+    artifact: src/ananke/plexus/tensegrity/replay.py
+    test_id: tests/unit/test_tensegrity_replay.py::test_int_adlc_ac04_replay_keeps_one_case_input_and_both_results
+  - owner: dhrithi
+    decision: Grade a regression case against its oracle
+    maturity: verified
+    spec_id: DHR-REGRESS-AC01
+    artifact: src/ananke/plexus/tensegrity/evaluators.py
+    test_id: tests/unit/test_tensegrity_evaluators.py::test_int_guide_ac02_late_and_stale_fail_for_distinct_reasons
+    fixture_sha256: c7256eb7cbadd3c9953730957ba02f31f63af8b5f30e77e54c698cabe7f8d3eb
+    evaluator_id: ananke.tensegrity.domain_oracle
+    evaluator_version: "1"
+  - owner: dhrithi
+    decision: Grade a regression case against its oracle
+    maturity: verified
+    spec_id: DHR-REGRESS-AC02
+    artifact: src/ananke/plexus/tensegrity/evaluators.py
+    test_id: tests/unit/test_tensegrity_evaluators.py::test_dhr_regress_ac02_partial_answer_outside_the_degraded_bound_fails_with_its_own_reason
+    fixture_sha256: 4bc2fd11fbc90c005f009ceeb6bad5b82c7a3658f3372969f9fccfb0e211ad80
+    evaluator_id: ananke.tensegrity.domain_oracle
+    evaluator_version: "1"
+  - owner: dhrithi
+    decision: Grade a regression case against its oracle
+    maturity: verified
+    spec_id: DHR-REGRESS-AC03
+    artifact: src/ananke/plexus/tensegrity/evaluators.py
+    test_id: tests/unit/test_tensegrity_evaluators.py::test_dhr_regress_ac03_always_partial_control_fails_the_full_answer_control
+    fixture_sha256: 4bc2fd11fbc90c005f009ceeb6bad5b82c7a3658f3372969f9fccfb0e211ad80
+    evaluator_id: ananke.tensegrity.domain_oracle
+    evaluator_version: "1"
+  - owner: plexus.app
+    decision: Answer two reads of one run id with one result and no second execution
+    maturity: verified
+    spec_id: DHR-BIND-AC03
+    artifact: src/ananke/plexus/app.py
+    test_id: tests/unit/test_tensegrity_facade.py::test_dhr_bind_ac03_a_record_read_twice_by_run_id_executes_once
+
+  # ── F. connector reconciliation ──────────────────────────────────────────────────────────────
+  - owner: plexus.lifecycle
+    decision: Reconcile a lost pull-request acknowledgement to the same PR before any new create
+    maturity: verified
+    spec_id: INT-ADLC-AC01
+    artifact: src/ananke/plexus/lifecycle/operations.py
+    test_id: tests/unit/test_lifecycle_reconcile.py::test_int_adlc_ac01_lost_acknowledgement_reconciles_the_same_pr
+  - owner: plexus.lifecycle
+    decision: Retry a failed connector action instead of replaying the failure
+    maturity: verified
+    spec_id: INT-ADLC-AC01
+    artifact: src/ananke/plexus/lifecycle/operations.py
+    test_id: tests/unit/test_lifecycle_reconcile.py::test_int_adlc_ac01_real_failure_is_retried_not_replayed
+  - owner: plexus.lifecycle
+    decision: Leave an unknown outcome ambiguous when the remote offers no lookup
+    maturity: verified
+    spec_id: INT-ADLC-AC01
+    artifact: src/ananke/plexus/lifecycle/operations.py
+    test_id: tests/unit/test_lifecycle_reconcile.py::test_int_adlc_ac01_no_lookup_leaves_the_operation_ambiguous
+  - owner: plexus.lifecycle
+    decision: One remote effect when two processes submit the same operation
+    maturity: verified
+    spec_id: INT-ADLC-AC01
+    artifact: src/ananke/plexus/lifecycle/operations.py
+    test_id: tests/unit/test_lifecycle_reconcile.py::test_int_adlc_ac01_two_processes_one_remote_effect
+    missing_evidence:
+      - a local lock serialises submitters on one machine; it does not prove a remote acted exactly once
+
+  # ── G. observed-topology join ────────────────────────────────────────────────────────────────
+  - owner: plexus.graph
+    decision: Attribute an observed span to a deployment by event-time validity, keeping both timestamps
+    maturity: verified
+    spec_id: INT-GRAPH-AC01
+    artifact: src/ananke/plexus/graph/observed.py
+    test_id: tests/unit/test_graph_observed.py::test_int_graph_ac01_late_span_attaches_to_its_own_deployment
+  - owner: plexus.graph
+    decision: Keep every matching deployment as a candidate of an ambiguous span
+    maturity: verified
+    spec_id: INT-GRAPH-AC02
+    artifact: src/ananke/plexus/graph/observed.py
+    test_id: tests/unit/test_graph_observed.py::test_int_graph_ac02_rolling_update_without_deployment_id_is_ambiguous
+  - owner: plexus.graph
+    decision: Keep and count an observed route that has no declaration
+    maturity: verified
+    spec_id: INT-GRAPH-AC03
+    artifact: src/ananke/plexus/graph/observed.py
+    test_id: tests/unit/test_graph_observed.py::test_int_graph_ac03_observed_route_without_declaration_is_kept_and_counted
+  - owner: plexus.graph
+    decision: Report a declared route without a span as unknown, never absent
+    maturity: verified
+    spec_id: INT-GRAPH
+    artifact: src/ananke/plexus/graph/observed.py
+    test_id: tests/unit/test_graph_observed.py::test_declared_route_without_span_is_unknown_never_absent
+  - owner: plexus.graph
+    decision: Give the same rows, counts and digest for reordered observation input
+    maturity: verified
+    spec_id: INT-GRAPH
+    artifact: src/ananke/plexus/graph/observed.py
+    test_id: tests/unit/test_graph_observed.py::test_join_is_identical_under_reordered_input
+
+  # ── H. crosswalk and traceability ────────────────────────────────────────────────────────────
+  - owner: plexus.tensegrity
+    decision: Keep a claim without a resolvable test at specified, with the missing evidence visible
+    maturity: verified
+    spec_id: INT-CROSSWALK-AC02
+    artifact: src/ananke/plexus/tensegrity/crosswalk.py
+    test_id: tests/unit/test_tensegrity_crosswalk.py::test_int_crosswalk_ac02_verified_row_without_a_resolvable_test_stays_specified
+  - owner: plexus.tensegrity
+    decision: Flag two owners of one decision as an ownership ambiguity
+    maturity: verified
+    spec_id: INT-CROSSWALK-AC03
+    artifact: src/ananke/plexus/tensegrity/crosswalk.py
+    test_id: tests/unit/test_tensegrity_crosswalk.py::test_int_crosswalk_ac03_two_owners_of_one_decision_is_an_ownership_ambiguity
+  - owner: plexus.tensegrity
+    decision: Generate the traceability page from the crosswalk and fail when it is stale
+    maturity: verified
+    spec_id: INT-CROSSWALK
+    artifact: scripts/tensegrity_traceability.py
+    test_id: tests/unit/test_tensegrity_traceability.py::test_traceability_page_is_current
+
+  # ── deferred: specified, with the missing evidence named ─────────────────────────────────────
+  - owner: plexus.graph
+    decision: Project the code graph into a SAMYA capacity model
+    maturity: specified
+    spec_id: INT-GRAPH
+    missing_evidence:
+      - measured throughput per edge (DHR-OBS is not in this release)
+      - a projection rule that links each capacity edge to its source facts
+      - a test that the projection returns the original graph identity beside the SAMYA result
+  - owner: plexus.graph
+    decision: Index observed topology in SQLite or DuckDB
+    maturity: specified
+    spec_id: INT-GRAPH
+    missing_evidence:
+      - a measured join cost on a large graph that justifies an index
+  - owner: plexus.lifecycle
+    decision: Look up a pull request on live Bitbucket before creating it again
+    maturity: specified
+    spec_id: INT-ADLC-AC01
+    missing_evidence:
+      - a live Bitbucket find_pr (without it a live attempt with an unknown outcome is ambiguous)
+      - a test against a recorded Bitbucket pull-request listing
+  - owner: plexus.evals
+    decision: Evaluate SLO burn rates as a release check
+    maturity: specified
+    spec_id: DHR-SLO
+    missing_evidence:
+      - apply_gate_policy keeps an unknown metric unknown instead of coercing it to 0.0
+      - tests for DHR-SLO-AC01..AC04
+  - owner: plexus.registry
+    decision: Bind a registry capability's permissions to a Dhrithi contract revision
+    maturity: specified
+    spec_id: DHR-BIND-AC01
+    missing_evidence:
+      - a mapping from registry permissions to Dhrithi grants
+      - a binding test that rejects only the binding with the missing scope
+  - owner: plexus.registry
+    decision: Bind a registry capability's permissions to a Dhrithi contract revision
+    maturity: specified
+    spec_id: DHR-BIND-AC02
+    missing_evidence:
+      - an unresolved binding that reports the supported major versions
+  - owner: plexus.learning
+    decision: Link a reviewed regression case to a learning candidate with a distinct oracle revision
+    maturity: specified
+    spec_id: DHR-REGRESS-AC04
+    missing_evidence:
+      - a learning-candidate link from the regression case
+      - a test that a new oracle revision preserves the earlier case
+  - owner: runtime-adapter
+    decision: Enforce compiled obligations at a runtime adapter
+    maturity: specified
+    spec_id: DHR-COMPILE
+    missing_evidence:
+      - runtime conformance evidence from a live adapter
+      - a capability receipt produced by a real runtime (the vendored receipt is synthetic)
+  - owner: dev-guru-adapter
+    decision: Rank refactoring seams from the graph
+    maturity: specified
+    spec_id: INT-SEAMS
+    missing_evidence:
+      - out of scope for this release; no Plexus artifact or test
+  - owner: service-owner
+    decision: Carry a feasible proposal through observed recovery and restore
+    maturity: specified
+    spec_id: INT-RECOVER
+    missing_evidence:
+      - out of scope for this release; no Plexus artifact or test

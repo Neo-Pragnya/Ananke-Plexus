@@ -214,7 +214,8 @@ def insert(
 
 def _jedi() -> Any:
     try:
-        import jedi  # type: ignore[import-not-found,unused-ignore]
+        # not-found without the [typed] extra; untyped with it (jedi ships no type information)
+        import jedi  # type: ignore[import-not-found,import-untyped,unused-ignore]
     except ImportError:
         return None
     return jedi

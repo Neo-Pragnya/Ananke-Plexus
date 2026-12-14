@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import shutil
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -267,6 +268,7 @@ def test_malformed_compose_is_a_limit(tmp_path: Path) -> None:
     assert any("docker-compose.yml couldn't be read" in limit for limit in section["limits"])
 
 
+@pytest.mark.wallclock
 def test_yaml_alias_bomb_in_compose_is_harmless(tmp_path: Path) -> None:
     bomb = ["a0: &a0 [x, x, x, x, x, x, x, x, x]"]
     bomb += [f"a{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 9)}]" for i in range(1, 12)]
@@ -1171,6 +1173,11 @@ def test_package_lock_v1_deep_tree_doesnt_overflow(tmp_path: Path) -> None:
         text = '{"version": "1.0.0", "dependencies": {"x": ' + text + "}}"
     write(tmp_path, {"package-lock.json": '{"dependencies": {"x": ' + text + "}}"})
     section = dependencies.analyze(open_repo(tmp_path))
+    if sys.version_info < (3, 12):
+        # Python 3.11's json decoder stops at the interpreter's recursion limit: the lock is reported unreadable
+        assert section["status"] == "none"
+        assert section["limits"] == ["package-lock.json couldn't be read: RecursionError"]
+        return
     assert section["status"] == "not_scanned"
     assert len(section["packages"]) == 1
 
@@ -1577,6 +1584,7 @@ HOSTILE = [
 ]
 
 
+@pytest.mark.wallclock
 @pytest.mark.parametrize("text", HOSTILE, ids=range(len(HOSTILE)))
 def test_parsers_dont_backtrack_on_long_input(text: str) -> None:
     started = time.monotonic()
@@ -1591,6 +1599,7 @@ def test_parsers_dont_backtrack_on_long_input(text: str) -> None:
     assert time.monotonic() - started < FAST_SECONDS
 
 
+@pytest.mark.wallclock
 @pytest.mark.parametrize(
     "line",
     [
@@ -1613,6 +1622,7 @@ def test_script_patterns_dont_backtrack(tmp_path: Path, line: str) -> None:
     assert time.monotonic() - started < FAST_SECONDS
 
 
+@pytest.mark.wallclock
 def test_unterminated_strings_and_comments_are_linear() -> None:
     for text in (
         "'" * 300_000,

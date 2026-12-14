@@ -1110,12 +1110,14 @@ TEXT_INPUTS: dict[str, str] = {
 }
 
 
+@pytest.mark.wallclock
 @pytest.mark.parametrize("name", sorted(TEXT_INPUTS))
 def test_scanning_stays_linear(name: str) -> None:
     text = TEXT_INPUTS[name]
     assert best_of_three(lambda: scan(text)) < 1.0
 
 
+@pytest.mark.wallclock
 @pytest.mark.parametrize(
     ("label", "work"),
     [
@@ -1230,6 +1232,7 @@ HOSTILE_REPOS: dict[str, dict[str, str]] = {
 }
 
 
+@pytest.mark.wallclock
 @pytest.mark.parametrize("name", sorted(HOSTILE_REPOS))
 def test_hostile_repositories_stay_fast(tmp_path: Path, name: str) -> None:
     write(tmp_path, HOSTILE_REPOS[name])

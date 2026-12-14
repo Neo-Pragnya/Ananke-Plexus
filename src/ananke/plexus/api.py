@@ -718,16 +718,24 @@ on_failure = "block"
         target_state: str,
         idempotency_key: str,
         mode: str = "auto",
+        *,
+        requirement: str = "",
+        plan_digest: str = "",
     ) -> CommandResult:
+        """Transition an issue through the connector-operation journal (the key is derived from the project,
+        ``requirement``, ``plan_digest``, the action and the target; ``idempotency_key`` is the fallback key)."""
         result = transition_issue(
             self.repository_root,
             issue_key,
             target_state,
             idempotency_key,
             mode=mode,
+            requirement=requirement,
+            plan_digest=plan_digest,
         )
         details: dict[str, str | int | float | bool] = {key: value for key, value in result.items()}
-        return CommandResult(ok=True, summary="Issue transition processed.", details=details)
+        ok = result.get("status") != "outcome_unknown"
+        return CommandResult(ok=ok, summary="Issue transition processed.", details=details)
 
     def lifecycle_create_pr(
         self,
@@ -735,16 +743,28 @@ on_failure = "block"
         branch: str,
         idempotency_key: str,
         mode: str = "auto",
+        *,
+        requirement: str = "",
+        plan_digest: str = "",
     ) -> CommandResult:
+        """Create a PR through the connector-operation journal: a retry looks the PR up before creating it again
+        and replays the PR id; a failure is retried; an unknown outcome without a lookup is ``ambiguous``
+        (``ok`` is False) until ``ananke lifecycle reconcile`` resolves it."""
         result = create_pr(
             self.repository_root,
             title,
             branch,
             idempotency_key,
             mode=mode,
+            requirement=requirement,
+            plan_digest=plan_digest,
         )
         details: dict[str, str | int | float | bool] = {key: value for key, value in result.items()}
-        return CommandResult(ok=True, summary="PR lifecycle processed.", details=details)
+        ok = (
+            result.get("operation_state") != "ambiguous"
+            and result.get("status") != "outcome_unknown"
+        )
+        return CommandResult(ok=ok, summary="PR lifecycle processed.", details=details)
 
     def lifecycle_worktrees(self) -> CommandResult:
         worktrees = list_worktrees(self.repository_root)
