@@ -14,17 +14,50 @@ Each event goes through ``dhrithi.record_event`` on the project's Dhrithi store
 ``None`` and a ``mixed_bundles`` loss is recorded. ``trace.complete`` is the caller's ``complete`` (``None`` =
 not stated).
 
-Owner: **WP-A**. Every body raises ``NotImplementedError("WP-A")`` until WP-A lands; signatures are frozen.
+Besides :data:`DECISION_ATTRIBUTES`, every field of the stored ``dhrithi.decision/1`` payload is kept verbatim as
+``dhrithi.<field>`` (``subject``, ``run_id``, ``trace_id``, ``time``, ``action_id``, ``operation``, ``scope``,
+``unit``, ``enforcement_point``, ``current``, ``requested_increment``, ``limit_inclusive``), so the event can be
+read back from its span. What the translation cannot carry is listed in ``losses``: a conflicting delivery
+(``conflict_not_imported``: Dhrithi keeps it as a conflict record, the span holds the original), a refused delivery
+(``rejected_event``) and events naming more than one bundle (``mixed_bundles``).
+
+One span per logical event (Dhrithi's redelivery key ``(producer, event_id)``) per trace: the first delivery of an
+event in an import that Dhrithi answers ``accepted`` or ``duplicate`` adds its span, with that status in
+``dhrithi.import_status``; later deliveries of the same event point at it. A ``duplicate`` of an event first
+imported in an earlier run therefore still appears in this run's trace, marked ``duplicate``.
+
+Owner: **WP-A**.
 """
 
 from __future__ import annotations
 
+import json
+import os
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
-from ananke.plexus.tensegrity.models import DEFAULT_TENANT, DecisionImport
-from ananke.plexus.tensegrity.store import TensegrityStore
+from ananke.plexus.core.paths import UnsafeIdentifierError, safe_child
+from ananke.plexus.evals.models.trace import AgentSpan, AgentTrace, SpanKind
+from ananke.plexus.evals.traces.exporters import export_trace_to_json
+from ananke.plexus.tensegrity import _optional
+from ananke.plexus.tensegrity.errors import InvalidInputError, PackageError
+from ananke.plexus.tensegrity.models import (
+    DEFAULT_TENANT,
+    ConflictEntry,
+    DecisionImport,
+    ImportedDecision,
+    ImportStatus,
+    RejectedDecision,
+    TranslationLoss,
+    decision_span_id,
+)
+from ananke.plexus.tensegrity.store import DHRITHI_STORE_FILE, TensegrityStore
+
+TRACE_RUNTIME = "dhrithi"
+"""``AgentTrace.runtime`` of an imported trace."""
+TRACES_DIR = Path(".ananke") / "traces"
 
 DECISION_ATTRIBUTES = (
     "dhrithi.schema",
@@ -42,11 +75,124 @@ DECISION_ATTRIBUTES = (
 """The span attributes every imported decision carries (values verbatim from the event and ImportOutcome)."""
 
 
+class _ProfileError(ValueError):
+    """JSON Plexus will not pass on: a duplicate key or a non-finite number (Python's reader would hide both)."""
+
+
+def _pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise _ProfileError(f"duplicate key {key!r}")
+        out[key] = value
+    return out
+
+
+def _constant(name: str) -> Any:
+    raise _ProfileError(f"{name} is not allowed")
+
+
+def _loads(text: str) -> Any:
+    return json.loads(text, object_pairs_hook=_pairs, parse_constant=_constant)
+
+
 def load_events(path: Path) -> list[dict[str, Any]]:
     """Read decision events from a file: a JSON array, one JSON object, or JSON Lines. Raises
     ``InvalidInputError`` for anything else. Parsing is Plexus's; Dhrithi's strict reader runs in ``record_event``.
+
+    Refused here, because Python's reader would otherwise change the delivery before Dhrithi sees it: bytes that
+    are not UTF-8, a duplicate key (Python keeps the last value), ``NaN`` or ``Infinity``.
     """
-    raise NotImplementedError("WP-A: trace_import.load_events")
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError as exc:
+        raise InvalidInputError(f"no such file: {path}", str(path)) from exc
+    except OSError as exc:
+        raise InvalidInputError(f"cannot read {path}: {exc}", str(path)) from exc
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise InvalidInputError(f"{path} is not UTF-8 text: {exc}", str(path)) from exc
+    try:
+        document = _loads(text)
+    except _ProfileError as exc:
+        raise InvalidInputError(f"{path}: {exc}", str(path)) from exc
+    except json.JSONDecodeError:
+        return _json_lines(path, text)
+    if isinstance(document, dict):
+        return [document]
+    if isinstance(document, list):
+        for i, item in enumerate(document):
+            if not isinstance(item, dict):
+                raise InvalidInputError(f"{path}: item {i} must be a JSON object", str(path))
+        return list(document)
+    raise InvalidInputError(
+        f"{path} must hold a JSON object, an array of objects, or JSON Lines", str(path)
+    )
+
+
+def _json_lines(path: Path, text: str) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            item = _loads(line)
+        except _ProfileError as exc:
+            raise InvalidInputError(f"{path}: line {number}: {exc}", str(path)) from exc
+        except json.JSONDecodeError as exc:
+            raise InvalidInputError(
+                f"{path}: line {number} is not JSON ({exc.msg})", str(path)
+            ) from exc
+        if not isinstance(item, dict):
+            raise InvalidInputError(f"{path}: line {number} must hold one JSON object", str(path))
+        events.append(item)
+    return events
+
+
+def _identity(delivery: Any) -> tuple[str | None, str | None]:
+    if not isinstance(delivery, Mapping):
+        return None, None
+    producer, event_id = delivery.get("producer"), delivery.get("event_id")
+    return (
+        producer if isinstance(producer, str) else None,
+        event_id if isinstance(event_id, str) else None,
+    )
+
+
+def _span(payload: Mapping[str, Any], status: str, receipt: Any) -> AgentSpan:
+    """The span of one logical event, from the payload Dhrithi stored (canonical, validated)."""
+    attributes: dict[str, Any] = {
+        "dhrithi.schema": payload["schema"],
+        "dhrithi.producer": receipt.producer,
+        "dhrithi.event_id": receipt.event_id,
+        "dhrithi.deployment_id": payload["deployment_id"],
+        "dhrithi.release_id": payload["release_id"],
+        "dhrithi.bundle_sha256": payload["bundle_sha256"],
+        "dhrithi.rule_id": payload["rule_id"],
+        "dhrithi.action": payload["action"],
+        "dhrithi.payload_sha256": receipt.payload_sha256,
+        "dhrithi.import_status": status,
+        "dhrithi.sequence": receipt.sequence,
+    }
+    for field, value in payload.items():
+        attributes.setdefault(f"dhrithi.{field}", value)
+    return AgentSpan(
+        span_id=decision_span_id(receipt.producer, receipt.event_id),
+        kind=SpanKind.POLICY,
+        name=str(payload["rule_id"]),
+        started_at=datetime.fromisoformat(str(payload["time"])),
+        attributes=attributes,
+    )
+
+
+def _trace_file(store: TensegrityStore, run_id: str) -> Path:
+    if not isinstance(run_id, str) or not run_id:
+        raise InvalidInputError("run_id must be a non-empty string")
+    try:
+        return safe_child(store.project_root / TRACES_DIR, f"{run_id}.json")
+    except UnsafeIdentifierError as exc:
+        raise InvalidInputError(f"run id {run_id!r} cannot name a trace file: {exc}") from exc
 
 
 def import_decisions(
@@ -68,8 +214,157 @@ def import_decisions(
     import. ``trace_id`` defaults to ``run_id``. With ``write_trace`` the trace is written to
     ``<project>/.ananke/traces/<run_id>.json`` (as ``ananke eval trace import`` does) and ``trace_path`` is set.
     Raises ``ExtraNotInstalledError`` without dhrithi.
+
+    An item that is not a mapping (JSON text, or bytes such as a non-UTF-8 delivery) is handed to
+    ``record_event`` as it is, so Dhrithi's own code (``invalid_json``) is what the rejection carries. A
+    ``bundle`` that is not a valid ``dhrithi.contract/1``, an unusable store (for example a tenant opened pinned
+    after being used unpinned: ``store_scope_mode_mismatch``) raise ``PackageError``; a ``run_id`` that cannot
+    name a trace file raises ``InvalidInputError`` before anything is recorded. Accepted payloads are also kept in
+    the object store under their ``payload_sha256``.
     """
-    raise NotImplementedError("WP-A: trace_import.import_decisions")
+    dhrithi = _optional.require("dhrithi")
+    trace_file = _trace_file(store, run_id) if write_trace else None
+    bundle_doc = None if bundle is None else dict(bundle)
+    bundle_sha256: str | None = None
+    if bundle_doc is not None:
+        try:
+            checked = dhrithi.validate(bundle_doc, "contract")
+            if not checked.valid:
+                first = checked.issues[0]
+                raise PackageError(
+                    "dhrithi",
+                    first.code,
+                    "the bundle is not a valid dhrithi.contract/1",
+                    first.path,
+                    family="ValidationError",
+                    issues=tuple(
+                        {"code": i.code, "path": i.path, "message": i.message}
+                        for i in checked.issues
+                    ),
+                )
+            bundle_sha256 = dhrithi.artifact_digest("contract_bundle", bundle_doc)
+        except dhrithi.DhrithiError as exc:
+            raise PackageError.wrap("dhrithi", exc) from exc
+
+    store.dhrithi_store_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        evidence = dhrithi.EvidenceStore.open(store.dhrithi_store_path, tenant, deployment_id)
+    except dhrithi.DhrithiError as exc:
+        raise PackageError.wrap("dhrithi", exc) from exc
+
+    decisions: list[ImportedDecision] = []
+    rejected: list[RejectedDecision] = []
+    losses: list[TranslationLoss] = []
+    spans: list[AgentSpan] = []
+    seen: set[str] = set()
+    try:
+        for index, event in enumerate(events):
+            delivery = dict(event) if isinstance(event, Mapping) else event
+            try:
+                outcome = dhrithi.record_event(evidence, delivery, bundle=bundle_doc)
+            except dhrithi.DhrithiError as exc:
+                err = PackageError.wrap("dhrithi", exc)
+                producer, event_id = _identity(event)
+                rejected.append(
+                    RejectedDecision(
+                        index=index,
+                        code=err.code,
+                        message=err.message,
+                        producer=producer,
+                        event_id=event_id,
+                    )
+                )
+                losses.append(
+                    TranslationLoss(
+                        code="rejected_event",
+                        producer=producer,
+                        event_id=event_id,
+                        detail=f"delivery {index} refused by Dhrithi: {err.code}",
+                    )
+                )
+                continue
+            receipt = outcome.receipt
+            status = cast(ImportStatus, str(outcome.status))
+            span_id = decision_span_id(receipt.producer, receipt.event_id)
+            conflict: ConflictEntry | None = None
+            if outcome.conflict is not None:
+                c = outcome.conflict
+                conflict = ConflictEntry(
+                    conflict_id=c.conflict_id,
+                    original_sequence=c.original_sequence,
+                    original_sha256=c.original_sha256,
+                    conflicting_sha256=c.conflicting_sha256,
+                )
+                losses.append(
+                    TranslationLoss(
+                        code="conflict_not_imported",
+                        producer=receipt.producer,
+                        event_id=receipt.event_id,
+                        detail=(
+                            f"conflicting payload {c.conflicting_sha256} is kept by Dhrithi as conflict "
+                            f"{c.conflict_id}; the original is {c.original_sha256}"
+                        ),
+                    )
+                )
+            elif span_id not in seen:
+                stored = evidence.get(receipt.producer, receipt.event_id)
+                payload = dict(stored.payload)
+                spans.append(_span(payload, status, receipt))
+                seen.add(span_id)
+                store.put_object(
+                    payload, sha256=receipt.payload_sha256, kind="decision_event", name=span_id
+                )
+            decisions.append(
+                ImportedDecision(
+                    producer=receipt.producer,
+                    event_id=receipt.event_id,
+                    status=status,
+                    sequence=receipt.sequence,
+                    payload_sha256=receipt.payload_sha256,
+                    delivered_sha256=outcome.delivered_sha256,
+                    deployment_scope=receipt.deployment_scope,
+                    span_id=None if conflict is not None else span_id,
+                    conflict=conflict,
+                )
+            )
+    finally:
+        evidence.close()
+
+    bundles = list(dict.fromkeys(str(s.attributes["dhrithi.bundle_sha256"]) for s in spans))
+    policy_hash = bundles[0] if len(bundles) == 1 else None
+    if len(bundles) > 1:
+        losses.append(
+            TranslationLoss(
+                code="mixed_bundles",
+                field="bundle_sha256",
+                detail=f"the events name {len(bundles)} bundles: {', '.join(bundles)}",
+            )
+        )
+    trace = AgentTrace(
+        trace_id=trace_id or run_id,
+        run_id=run_id,
+        runtime=TRACE_RUNTIME,
+        spans=spans,
+        policy_hash=policy_hash,
+        complete=complete,
+    )
+    trace_path: str | None = None
+    if trace_file is not None:
+        export_trace_to_json(trace, trace_file)
+        trace_path = trace_file.relative_to(os.path.realpath(store.project_root)).as_posix()
+    return DecisionImport(
+        run_id=run_id,
+        tenant=tenant,
+        deployment_id=deployment_id,
+        store_path=DHRITHI_STORE_FILE.as_posix(),
+        bundle_sha256=bundle_sha256,
+        policy_hash=policy_hash,
+        decisions=decisions,
+        rejected=rejected,
+        losses=losses,
+        trace=trace,
+        trace_path=trace_path,
+    )
 
 
-__all__ = ["DECISION_ATTRIBUTES", "import_decisions", "load_events"]
+__all__ = ["DECISION_ATTRIBUTES", "TRACE_RUNTIME", "import_decisions", "load_events"]
