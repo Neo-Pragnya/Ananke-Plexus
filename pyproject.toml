@@ -354,8 +354,8 @@ module = [
 ignore_errors = true
 
 [tool.pytest.ini_options]
-# -p no:plugins: the locked deepeval registers a pytest plugin that cannot import (see tests/conftest.py)
-addopts = "-ra --strict-markers --strict-config -p no:plugins"
+# -p no:deepeval: the locked deepeval auto-loads a pytest plugin into every session (see tests/conftest.py)
+addopts = "-ra --strict-markers --strict-config -p no:deepeval"
 markers = [
   "tensegrity: needs the samya and dhrithi extras (pip install \"ananke-plexus[tensegrity]\")",
   "wallclock: asserts a wall-clock budget, so coverage is paused while it runs (see tests/conftest.py)",

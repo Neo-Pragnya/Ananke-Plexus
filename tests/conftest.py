@@ -7,12 +7,12 @@ from collections.abc import Iterator
 
 import pytest
 
-# deepeval 2.5.5 (the eval-deepeval extra, as locked) registers a pytest plugin under the entry-point name "plugins"
-# that cannot be imported next to the locked langchain 1.x (`langchain.schema` is gone), and a plugin that fails to
-# import stops pytest before it collects anything. `addopts` in pyproject.toml keeps it out of this session; tests
-# that start pytest in a child process (gates, the test runner, API tests) get the same switch through
-# PYTEST_ADDOPTS. Without deepeval installed the switch does nothing.
-_NO_DEEPEVAL_PLUGIN = "-p no:plugins"
+# deepeval (the eval-deepeval extra) registers a pytest plugin under the entry-point name "deepeval" that loads into
+# every pytest session: it imports deepeval and its telemetry, creates a `.deepeval/` folder in the working directory
+# and prints its own teardown and skip lines. No test here uses it. `addopts` in pyproject.toml keeps it out of this
+# session; tests that start pytest in a child process (gates, the test runner, API tests) get the same switch through
+# PYTEST_ADDOPTS. Without deepeval installed the switch does nothing. (deepeval 2.x named the plugin "plugins".)
+_NO_DEEPEVAL_PLUGIN = "-p no:deepeval"
 if _NO_DEEPEVAL_PLUGIN not in os.environ.get("PYTEST_ADDOPTS", ""):
     os.environ["PYTEST_ADDOPTS"] = (
         f"{os.environ.get('PYTEST_ADDOPTS', '')} {_NO_DEEPEVAL_PLUGIN}".strip()
