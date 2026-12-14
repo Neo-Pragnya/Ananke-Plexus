@@ -1,0 +1,5 @@
+create_pr: outcome_unknown (TimeoutError: acknowledgement lost after the remote committed)
+journal:   092ad25b41bb create_pr feature/g-17: attempted, attempts 1
+reconcile: attempted -> confirmed (PR-1)
+retry:     idempotent_replay, pr_id PR-1, operation_state confirmed
+pull requests on the remote: 1; create calls: 1

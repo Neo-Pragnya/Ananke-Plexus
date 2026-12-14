@@ -1,0 +1,9 @@
+record written to .ananke/tensegrity/records/guide-r7/guide-canary-01/run-recovered
+authority:   supported (preventive rules covered 1 of 1)
+feasibility: partial, recovered 15 of 30 reads/min, decided_by capacity_bound
+outcome:     pass
+  outcome.failure_recognition: pass
+  outcome.causal_recovery: pass
+  outcome.domain_oracle: pass
+gate:        PASS (passed 4 of 4 mandatory checks)
+seal checks: True
