@@ -162,8 +162,16 @@ def _side_facts(data: bytes, rel: str) -> FileFacts:
             for row in getattr(facts, kind):
                 disk = where[row.line - 1] if 0 < row.line <= len(where) else row.line
                 merged[kind].setdefault(replace(row, line=disk), None)
+    rows = {kind: tuple(sorted(merged[kind], key=lambda r: r.line)) for kind in kinds}
     return FileFacts(
-        path=rel, **{kind: tuple(sorted(merged[kind], key=lambda r: r.line)) for kind in kinds}
+        path=rel,
+        literals=rows["literals"],
+        constants=rows["constants"],
+        constant_uses=rows["constant_uses"],
+        configs=rows["configs"],
+        tables=rows["tables"],
+        registrations=rows["registrations"],
+        imports=rows["imports"],
     )
 
 
@@ -1012,7 +1020,7 @@ _EVIDENCE_CHARS = 120  # facts.TableUse.evidence is cut there
 
 
 def _sql_filter(
-    rows: dict[tuple[str, str], dict[str, Any]], verb: str | None, column: str | None
+    rows: dict[tuple[str, ...], dict[str, Any]], verb: str | None, column: str | None
 ) -> int:
     """Keep the rows whose SQL evidence has the verb and names the column; a row whose evidence cannot say (cut
     before the column, no verb first) stays, marked ``cannot tell``. Returns how many were left out."""
@@ -1562,11 +1570,11 @@ def tests(root: Path, target: str, *, depth: int = 2, path: str | None = None) -
     ids, stand_ins, label = _test_targets(index, walker, query)
     notes: list[str] = []
     if not ids and not stand_ins and not _is_words(query) and _IDENT.fullmatch(query):
-        held = _conflict_definers(index, query)
-        if held:  # the graph has no node for a name defined only in a file that does not parse
+        definers = _conflict_definers(index, query)
+        if definers:  # the graph has no node for a name defined only in a file that does not parse
             short = query.rsplit(".", 1)[-1]
-            stand_ins = {short: f"conflict:{held[0]}:{short}"}
-            notes.append(f"{query} is defined in {', '.join(held)}, which holds merge conflict markers, so the "
+            stand_ins = {short: f"conflict:{definers[0]}:{short}"}
+            notes.append(f"{query} is defined in {', '.join(definers)}, which holds merge conflict markers, so the "
                          f"graph has no node for it; the tests below reach it by its name")  # fmt: skip
     if path and ids:
         rel = _inside(root, path)

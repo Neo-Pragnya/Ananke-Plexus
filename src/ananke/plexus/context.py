@@ -602,8 +602,8 @@ def symbol(
         try:
             return _symbol_elsewhere(root, graph, name, rel)
         except ContextError:
-            if answer := _through_alias(root, name, rel, "symbol"):
-                return answer
+            if bound := _through_alias(root, name, rel, "symbol"):
+                return bound
             raise
     parts = list(split)
     if len(found) > MAX_BODIES:
