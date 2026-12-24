@@ -176,13 +176,16 @@ def disable(
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Say what would be removed, and remove nothing"
     ),
+    user: bool = typer.Option(
+        False, "--user", help="Also take ananke's entries out of the assistants' user-level files"
+    ),
 ) -> None:
     """Remove exactly what enable added, for every assistant."""
     from ananke.plexus.context import ContextError
     from ananke.plexus.context import disable as run
 
     try:
-        typer.echo(json.dumps(run(project, dry_run=dry_run), indent=1))
+        typer.echo(json.dumps(run(project, dry_run=dry_run, user=user), indent=1))
     except ContextError as exc:
         raise _fail(exc) from exc
 
