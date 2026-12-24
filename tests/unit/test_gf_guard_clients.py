@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,37 @@ from ananke.plexus.board.store import Board
 from ananke.plexus.guard import clients, core, main
 from ananke.plexus.guard.clients import Answer, answer, parse
 from ananke.plexus.guard.core import Decision
+
+_HERE = Path(__file__).resolve().parent
+_CHECKOUT_BOARD = (
+    Path(
+        subprocess.run(
+            ["git", "-C", str(_HERE), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+        or _HERE
+    )
+    / "ananke"
+)
+
+
+def _listing() -> list[tuple[str, int, int]]:
+    if not _CHECKOUT_BOARD.is_dir():
+        return []
+    return sorted(
+        (p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in _CHECKOUT_BOARD.iterdir()
+    )
+
+
+@pytest.fixture(autouse=True, scope="module")
+def checkout_board_untouched() -> Iterator[None]:
+    """Fails the module if anything here opened or wrote the checkout's own board."""
+    before = _listing()
+    yield
+    assert _listing() == before, f"{_CHECKOUT_BOARD} changed during {__name__}"
+
 
 BIG = "".join(f"def f{i}():\n    return {i}\n\n" for i in range(120))
 

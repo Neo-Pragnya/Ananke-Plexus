@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import subprocess
+from collections.abc import Iterator
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -15,6 +16,37 @@ from ananke.plexus.board.store import LEDGER_COLUMNS, Board, board_path
 from ananke.plexus.context import ContextError
 from ananke.plexus.guard.core import GuardEvent, decide
 from ananke.plexus.guard.shell import MAX_QUESTION_CHARS
+
+_HERE = Path(__file__).resolve().parent
+_CHECKOUT_BOARD = (
+    Path(
+        subprocess.run(
+            ["git", "-C", str(_HERE), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+        or _HERE
+    )
+    / "ananke"
+)
+
+
+def _listing() -> list[tuple[str, int, int]]:
+    if not _CHECKOUT_BOARD.is_dir():
+        return []
+    return sorted(
+        (p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in _CHECKOUT_BOARD.iterdir()
+    )
+
+
+@pytest.fixture(autouse=True, scope="module")
+def checkout_board_untouched() -> Iterator[None]:
+    """Fails the module if anything here opened or wrote the checkout's own board."""
+    before = _listing()
+    yield
+    assert _listing() == before, f"{_CHECKOUT_BOARD} changed during {__name__}"
+
 
 BIG = "".join(f"def f{i}():\n    return 'SECRET_CONTENT_{i}'\n\n" for i in range(120))
 
