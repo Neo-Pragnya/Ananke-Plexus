@@ -29,7 +29,7 @@ def _table(path: Path, keys: tuple[str, ...]) -> dict[str, Any]:
         raw = path.read_bytes()
     except OSError:
         return {}
-    if keys[0] == "tool" and b"ananke" not in raw:
+    if keys[0] == "tool" and b"tool.ananke" not in raw:
         return {}  # most pyproject files: skip the parse
     try:
         import tomllib
