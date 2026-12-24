@@ -24,7 +24,7 @@ LiteralMatch = Literal["exact", "prefix", "contains"]
 
 
 def literal(
-    root: Path, text: str, *, path: str | None = None, match: LiteralMatch = "exact"
+    root: Path, text: str, *, path: str | None = None, match: LiteralMatch = "contains"
 ) -> dict[str, Any]:
     """``context literal TEXT [--path P] [--exact|--prefix]``: every symbol that raises, compares, passes or registers
     the string, with its role and ``path:line``; then text-only mentions."""
