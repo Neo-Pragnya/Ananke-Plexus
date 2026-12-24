@@ -6,6 +6,11 @@ The first command of a ``&&``/``;``/newline chain or pipeline that matters decid
 ``git -C DIR``) is honoured: the path in the result is joined onto ``DIR``, so the guard finds the repository from the
 target and not only from the session's folder. A ``cd`` to something that is not a plain path (``$VAR``, ``-``)
 makes the command ``other``: the guard does not guess.
+
+Names assigned earlier in the line (``A=v; $A ...``) are resolved, one level, nothing evaluated, and the same
+resolution serves graph commands and the reads and searches the guard refuses. A program that is a variable the line
+does not set counts as ``ananke`` only for the exact shape of a graph command (``_graph_shape``): that can add a
+count or a mark, never make a read, search or edit harmless.
 """
 
 from __future__ import annotations
@@ -36,7 +41,24 @@ GRAPH_COMMANDS = frozenset(
 _READERS = frozenset({"cat", "less", "more", "bat", "batcat"})
 _RANGED_AFTER = frozenset({"head", "tail"})
 _SEARCHERS = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "ack"})
-_WRAPPERS = frozenset({"env", "command", "time", "nohup", "nice", "builtin", "exec"})
+# Prefixes that run the next word as the program, with the options each may take before it: (flags, options that
+# take a value). A CLOSED list: a prefix that is not here, or an option it does not list, ends the prefix and the
+# command is classified by that word (usually ``other``). tests/unit/test_gf_guard_shell_forms.py pins the list.
+_TRANSPARENT: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "env": (frozenset({"-i", "-", "--ignore-environment", "-0", "--null"}), frozenset({"-u", "--unset"})),
+    "command": (frozenset({"-p"}), frozenset()),
+    "nice": (frozenset(), frozenset({"-n", "--adjustment"})),
+    "time": (frozenset({"-p"}), frozenset()),
+    "nohup": (frozenset(), frozenset()),
+    "exec": (frozenset({"-c", "-l"}), frozenset({"-a"})),
+    "builtin": (frozenset(), frozenset()),
+}  # fmt: skip
+# Commands that set or unset a name in a way this module does not follow: the names they touch become unknown.
+_SETTERS = frozenset({"unset", "read", "declare", "typeset", "local", "for", "select", "mapfile", "readarray", "getopts"})  # fmt: skip
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_VAR = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+# Stands for a ``$`` the shell does not expand (single-quoted or escaped) while a line is parsed.
+_LITERAL_DOLLAR = "\x00"
 _PUNCTUATION = ";&|<>()\n"
 _PIPES = frozenset({"|", "|&"})
 _REDIRECTS = frozenset({">", ">>", "<", "<<", "<<<", ">&", "&>", "&>>", "<&", ">|", "<>", "<<-"})
@@ -121,13 +143,17 @@ def classify(command: str) -> ShellAction:
         paths = patch_paths(command)
         return ShellAction("edit", path=paths[0]) if paths else _OTHER
     try:
-        tokens = _tokens(_drop_heredoc_bodies(command))
+        text = _drop_heredoc_bodies(command)
+        tokens = _tokens(_protect_literal_dollars(text) if "$" in text else text)
     except ValueError:
         return _OTHER  # unbalanced quotes: not a command this can read
     base: str | None = None
+    names: dict[str, str | None] = {}  # assignments made earlier in the line; None = unknown value
     segments = _segments(tokens)
-    for index, (raw_words, piped_into) in enumerate(segments):
-        words = _strip_prefix(raw_words)
+    for index, (raw_words, piped_into, settles) in enumerate(segments):
+        if _record(raw_words, names, settles):
+            continue
+        words = _restore(_graph_shape(_strip_prefix(_substitute(raw_words, names))))
         if not words:
             continue
         if words[0] in ("cd", "pushd"):
@@ -136,7 +162,7 @@ def classify(command: str) -> ShellAction:
             base = _join(base, _expand(words[1]))
             continue
         nxt = (
-            _strip_prefix(segments[index + 1][0])
+            _restore(_strip_prefix(_substitute(segments[index + 1][0], names)))
             if piped_into and index + 1 < len(segments)
             else None
         )
@@ -173,25 +199,147 @@ def _tokens(command: str) -> list[str]:
     return list(lexer)
 
 
-def _segments(tokens: list[str]) -> list[tuple[list[str], bool]]:
-    """Split into simple commands, each with whether it pipes into the next. Redirections stay in the words."""
-    segments: list[tuple[list[str], bool]] = []
+def _segments(tokens: list[str]) -> list[tuple[list[str], bool, bool]]:
+    """Split into simple commands: (words, pipes into the next, settles). Redirections stay in the words.
+
+    ``settles``: a name assigned by this command stays set for the rest of the line, because it sits between
+    ``;``, ``&&``, newlines or the line's ends, outside parentheses (a pipeline, ``||``, ``&`` or a subshell may not
+    run it in this shell, or not at all)."""
+
+    def calm(sep: str) -> bool:
+        return sep.replace("\n", "") in ("", ";", "&&")
+
+    segments: list[tuple[list[str], bool, bool]] = []
     current: list[str] = []
+    before, depth = "", 0
     for token in tokens:
         if token and all(ch in _PUNCTUATION for ch in token) and token not in _REDIRECTS:
-            segments.append((current, token in _PIPES))
-            current = []
+            if current:
+                segments.append(
+                    (current, token in _PIPES, depth == 0 and calm(before) and calm(token))
+                )
+            current, before = [], token
+            depth += token.count("(") - token.count(")")
             continue
         current.append(token)
-    segments.append((current, False))
-    return [(words, piped) for words, piped in segments if words]
+    if current:
+        segments.append((current, False, depth == 0 and calm(before)))
+    return segments
+
+
+# ── names assigned in the line (one level; nothing is evaluated) ────────────────────────────────────
+
+
+def _protect_literal_dollars(command: str) -> str:
+    """Mark each ``$`` inside single quotes or after a backslash, which the shell leaves as it is."""
+    out: list[str] = []
+    quote: str | None = None
+    i = 0
+    while i < len(command):
+        ch = command[i]
+        if quote == "'":
+            quote = None if ch == "'" else quote
+            out.append(_LITERAL_DOLLAR if ch == "$" else ch)
+        elif ch == "\\" and i + 1 < len(command):
+            out.append(_LITERAL_DOLLAR if command[i + 1] == "$" else command[i : i + 2])
+            i += 1
+        else:
+            if ch == quote:
+                quote = None
+            elif quote is None and ch in "'\"":
+                quote = ch
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _record(words: list[str], names: dict[str, str | None], settles: bool) -> bool:
+    """Note the names a command that only assigns sets (``A=v``, ``export A=v``, ``readonly A=v``); True if it is
+    one. A value is known only when it holds no expansion, no space and is not empty; one set where it may not stay
+    set (``settles`` false) is unknown. ``A=v cmd`` sets A for ``cmd`` alone and is not recorded."""
+    head = words[0]
+    if head in _SETTERS:
+        for word in words[1:]:
+            name = word.partition("=")[0]
+            if _NAME.fullmatch(name):
+                names[name] = None
+        return False
+    if head in ("export", "readonly"):
+        body = [w for w in words[1:] if w != "--"]
+        if not all(_ASSIGNMENT.fullmatch(w) or _NAME.fullmatch(w) for w in body):
+            return False
+    elif all(_ASSIGNMENT.fullmatch(w) for w in words):
+        body = words
+    else:
+        return False
+    for word in body:
+        name, eq, value = word.partition("=")
+        if eq:
+            known = settles and value and not any(ch in value for ch in "$`\\ \t\n")
+            names[name] = value if known else None
+    return True
+
+
+def _substitute(words: list[str], names: dict[str, str | None]) -> list[str]:
+    """Each ``$NAME``/``${NAME}`` whose value the line set (and is known) replaced by the value; others kept."""
+    if not names:
+        return words
+    return [
+        _VAR.sub(lambda m: names.get(m.group(1) or m.group(2)) or m.group(0), w) if "$" in w else w
+        for w in words
+    ]
+
+
+def _graph_shape(words: list[str]) -> list[str]:
+    """A program that is a variable the line does not set (``$A context outline F``), followed by exactly the shape
+    of a graph command or a miss, is taken as ``ananke``. This can only add a graph count, an outline mark or a miss
+    unlock: an unresolved program was ``other`` (allowed) before, and a command that writes a file through ``>`` is
+    left alone, so no read, search or edit is made harmless by it."""
+    if (
+        len(words) > 2
+        and _VAR.fullmatch(words[0])
+        and words[1] == "context"
+        and (words[2] in GRAPH_COMMANDS or words[2] == "miss")
+        and not _WRITE_REDIRECTS.intersection(words)
+    ):
+        return ["ananke", *words[1:]]
+    return words
+
+
+def _restore(words: list[str]) -> list[str]:
+    return [w.replace(_LITERAL_DOLLAR, "$") for w in words]
 
 
 def _strip_prefix(words: list[str]) -> list[str]:
-    """Drop ``VAR=value`` assignments and wrappers such as ``env`` or ``time``."""
+    """Drop leading ``VAR=value`` assignments and the prefixes of ``_TRANSPARENT`` with the options they list."""
     i = 0
-    while i < len(words) and (_ASSIGNMENT.fullmatch(words[i]) or words[i] in _WRAPPERS):
-        i += 1
+    while i < len(words):
+        word = words[i]
+        if _ASSIGNMENT.fullmatch(word):
+            i += 1
+            continue
+        if word not in _TRANSPARENT:
+            break
+        flags, valued = _TRANSPARENT[word]
+        j = i + 1
+        while j < len(words) and words[j].startswith("-"):
+            opt = words[j]
+            if opt == "--":
+                j += 1
+                break
+            if opt in flags:
+                j += 1
+            elif opt in valued:
+                j += 2
+            elif (
+                opt.partition("=")[0] in valued
+                or (not opt.startswith("--") and opt[:2] in valued)
+                or (word == "nice" and opt[1:].isdigit())
+            ):
+                j += 1  # --unset=NAME, -uNAME, -n5, nice -5
+            else:
+                return words[i:]  # an option the list does not know: the prefix is not transparent
+        i = j
     return words[i:]
 
 

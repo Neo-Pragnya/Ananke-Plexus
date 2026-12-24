@@ -473,12 +473,34 @@ Stated limits, allowed as ranged reads or not recognised at all: `tail -n +K` an
 own Read tool with `offset`/`limit` (always a ranged read); and anything else: `python -c`, `perl`, `ruby`,
 `node -e`, `xargs cat`, `cp FILE /dev/stdout`, `dd`, editor scripts, `while read` loops, `git show HEAD:FILE`,
 `git cat-file`, `nl`, `od`, `strings`, `cut`, `paste`, redirection into a reader (`< FILE`), process substitution
-and commands built from variables. The classifier is not a sandbox (§5). Checked in a scratch run at
+and commands built from variables set outside the line or from command output (those set in the line are resolved:
+"Shell forms" below). The classifier is not a sandbox (§5). Checked in a scratch run at
 `read_limit = 20` on a 50-line file: refused `head -n 500`, `head -n30`, `head --lines=30`, `tail -30`,
 `tail -n +1`, `sed -n 1,500p`, `sed -n '1,15p;20,40p'`, `sed -n '1,$p'`, `cat FILE | head -n 500`; allowed
 `head -n 10`, `head --lines=10`, `sed -n '1,10p;12,15p'`, `tail -n +5`, `sed -n '5,$p'`, `head -c 9999`,
 `tail -c 99999`, both `awk` forms, `bat -r 1:40`, `nl`, `git show HEAD:FILE`, `python3 -c`, `cat < FILE`.
 `tail +1` and `head -n -K` rest on the package's tests.
+
+**Shell forms.** Before it classifies a command, the classifier resolves the forms below, in the same way for graph
+commands (counted, an `outline` marks its file, a `miss` unlocks) and for the reads and searches it refuses:
+
+| form | resolved as |
+|---|---|
+| `NAME=value`, `export NAME=value`, `readonly NAME=value` (quoted or not) earlier in the line, separated by `;`, `&&` or a newline, then `$NAME`, `${NAME}` or `"$NAME"` in a later command, as the program or an argument (`A=/x/ananke; $A context outline F`, `C=cat; $C F`, `F=src/big.py; cat "${F}"`, `D=src; cat $D/big.py`, `K=5000; head -n $K F`) | the value; the last assignment wins |
+| a value with `$(`, a backtick, another `$`, a space, or empty; an assignment inside parentheses, in a pipeline, after `\|\|` or before `&`; a name touched by `unset`, `read`, `declare`, `local`, `for`, … | unknown: left as written |
+| `NAME=value cmd` (the assignment is for `cmd` alone, after its words are expanded) | not used for `cmd`'s words, as in the shell |
+| `'$NAME'`, `\$NAME` | a literal `$`, not resolved |
+| leading `NAME=value` pairs; `env` with `-i`, `-`, `-0`, `-u NAME`, `--unset=NAME`, `NAME=value`, `--`; `command [-p]`; `nice [-n N \| -N]`; `time [-p]`; `nohup`; `exec [-c] [-l] [-a NAME]`; `builtin` | skipped: the next word is the program (a closed list; another prefix such as `sudo`, `timeout`, `xargs`, `stdbuf`, or an option not listed such as `env -C`, `command -v`, ends the skipping) |
+| the program's base name is `ananke` (any folder, after resolution) | `ananke` |
+| the program is a variable the line does not set (`$A context outline F`), followed by exactly `context` and a graph command or `miss`, with no `>` into a file | that graph command or miss |
+
+The last row works one way only: it can add a graph count, an outline mark or a miss unlock, never make a read,
+search or edit harmless. A command whose program is an unresolved variable was `other` (allowed) before, and still
+is when the words after it do not have the shape. Stated limits: a value that is not resolved stays as written, so
+`cat $F` with `F` set outside the line is a read of a file literally named `$F` (none: allowed, as before);
+`$C FILE` with `C` set outside the line is not recognised (allowed, as before); `ananke work …` is not a guard action
+in any form; `uv run` with options that take a value (`uv run --project D ananke …`) and `python -m` with other
+options are not recognised as graph commands.
 
 Subagents: unlocks, last refusals and outline marks are kept per session **and agent**, so a subagent's outline or
 miss does not count for the main agent and the main agent's does not count for subagents. An event without an agent
@@ -705,6 +727,11 @@ this page on commit `af1a7c1` at load 16; the others on commits `4e0dd5f` (cache
   check` before merge is the backstop.
 - The guard recognises common shell read and search forms; a determined script (`python -c "open(...)"`) is not
   parsed. The goal is the default path, not a sandbox.
+- Shell variables are resolved only when the same command line assigns them (one level, nothing evaluated; §3.1,
+  "Shell forms"). `$A context <graph command> …` with `A` set elsewhere counts by its shape, which can only add a
+  count or a mark; `cat $F` and `$C FILE` with the variable set elsewhere stay unrecognised and allowed, as before.
+  Prefixes other than `env`, `command`, `nice`, `time`, `nohup`, `exec` and `builtin` (`sudo`, `timeout`, `xargs`,
+  …) hide the command behind them.
 - Shell ranges whose width is unknown or not measured (`tail -n +K`, `sed -n 'K,$p'`, `awk` and `bat -r` ranges,
   byte counts) are allowed as ranged reads; the client's Read tool with `offset`/`limit` is always a ranged read
   (§3.1, "Shell ranges").

@@ -100,6 +100,12 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
 - `graph.json` is written without default fields (smaller, read back identically).
 - The guard counts `head`/`tail -n N` and `sed -n` ranges wider than `read_limit`, `tail -n +1`, `head -n -K` and
   `sed -n '1,$p'` as whole reads.
+- The guard's shell classifier resolves names assigned earlier in the same command line (`A=…; $A context outline
+  F`, `export`, quoted, `${A}`, one level, nothing evaluated) and skips `env` with its options, `command`, `nice`,
+  `time` and `nohup` (a closed list), so a graph command run through a variable or `env -u NAME` is counted and its
+  outline marks the file. `$A context <graph command> …` with `A` unset in the line counts by its shape. The same
+  resolution applies to refused commands: `C=cat; $C F`, `env -i cat F`, `nice -n 5 cat F`, `F=…; cat "$F"` are the
+  whole read they are (before, several of these were not recognised and were allowed).
 - `work check --json`: each `outside` entry of a held file gains `until` (lease end, Unix seconds).
 - `work check` with a board that cannot be read exits 2 with `BOARD_UNREADABLE` instead of a traceback; the git hooks
   still fail open and say so.

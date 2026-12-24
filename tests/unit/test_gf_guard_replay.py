@@ -69,7 +69,7 @@ def synthetic_events(root: Path, n: int, seed: int = 7) -> list[tuple[str, dict[
     out: list[tuple[str, dict[str, object], str]] = []
     for i in range(n):
         session, agent = f"s{rng.randrange(5)}", rng.choice(["", "", "a1", "a2"])
-        roll = rng.randrange(12)
+        roll = rng.randrange(15)
         name = rng.choice(NAMES)
         word = rng.choice(WORDS)
         line = rng.randrange(1, 400)
@@ -86,6 +86,9 @@ def synthetic_events(root: Path, n: int, seed: int = 7) -> list[tuple[str, dict[
             ("claude-code", {"tool_name": "Grep", "tool_input": {"pattern": name}}, ""),
             ("claude-code", {"tool_name": "Bash", "tool_input": {"command": f"ananke context outline {big}"}}, ""),
             ("claude-code", {"tool_name": "Bash", "tool_input": {"command": f'ananke context miss "q{i}" --target {name}'}}, ""),
+            ("claude-code", {"tool_name": "Bash", "tool_input": {"command": f"F=pkg/big.py; env -u X sed -n {line},{line + 30}p $F"}}, "ranged"),
+            ("claude-code", {"tool_name": "Bash", "tool_input": {"command": f"P='{word}'; G=rg; $G -n \"$P\" pkg"}}, "text"),
+            ("claude-code", {"tool_name": "Bash", "tool_input": {"command": f"A=/opt/tools/bin/ananke; $A context outline {big}"}}, ""),
         ]  # fmt: skip
         client, payload, kind = cases[roll]
         payload = {**payload, "cwd": str(root), "session_id": session, "agent_id": agent}
