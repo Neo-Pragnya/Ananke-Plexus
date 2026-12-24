@@ -151,6 +151,17 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
   - `context callers NAME [--path FILE]` for a name from outside the project (`json.loads`, `loads`, `int`) or a
     module: import lines, calls and uses resolved by import binding, marked "defined outside this project".
   - `context callers … --outside PATH` leaves out the uses in a file or folder and says so.
+  - P18 (misses replayed from real builds): in a file holding merge conflict markers, `constant`, `literal`,
+    `table`, `config`, `fileops` and `callers open` read every side (`ours`, `base`, `theirs`) and each row says
+    its side (`FILE:LINE [ours] …`, JSON `"side"`); `symbol` adds the base side; `tests NAME` for a name defined
+    only there lists the tests that reach it by name instead of "no symbol, file or constant named".
+  - P18: `callers json.loads --path tests` (a library name under a folder); a file or folder with no use of a
+    standard-library function says `0 uses of NAME in PATH` instead of "no symbol named"; `symbol`/`callers` of a
+    name bound by `import … as NAME` print the binding, then the answer for what it stands for; `literal` with
+    several words answers with the code lines holding the whole phrase before falling back to its words.
+  - P18 guard: a search refused because a folder of documents also holds a source file adds the line
+    `To search only the documents there: add --include '*.md' (a search kept to documents is not refused).`
+    before the miss line; every other refusal text is unchanged.
   - `literal` labels strings used as code that the facts index does not hold (conditional expression, subscript
     key, default value, return value, set/list member, dict key/value, …; anything else `string`); for words, or
     when nothing is found, it names the document search the guard allows (comments and documents are not indexed).

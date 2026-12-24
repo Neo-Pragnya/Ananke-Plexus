@@ -237,6 +237,33 @@ defined in such a file lists its uses from the source. Every use row from a conf
 (a line outside every region, read on both sides, comes once). The fragment of the conflicted bytes has a key of its own,
 so a resolved file never gets it. JavaScript, TypeScript and Rust files with markers are outlined as before.
 
+Since P18 the fact questions read such a file per side too. Its facts (literals, constants and their uses, config
+keys, SQL tables, registrations) are the union of each side's (`ours`, `base` when the markers carry one, `theirs`),
+each side parsed alone, with lines as on disk; a fact on a line outside every region comes once. So `constant`,
+`literal`, `table`, `config`, `fileops` and the builtin form of `callers` (`callers open`) answer in a conflicted file,
+and each row says its side right after its place: `src/app/kiln.py:13 [ours] heat  writes …` (JSON rows gain
+`"side"`). `table` gives each side of one symbol its own row. `symbol NAME` adds the base side after the two others
+when the markers carry one (`--- base: FILE:A-B (lines on disk) …`, or `--- base: no NAME on this side`). `tests NAME`
+for a name defined only in such a file says so and lists the tests that reach it by name, never "no symbol, file or
+constant named". A side that does not parse alone is left out; the other sides still answer. The facts file
+(`facts.json`) has its own version (`2.sides`), so a cache written before this change, which held no facts for a
+conflicted file, is read again once.
+
+**Library names under a path, and names bound by `import … as`** (P18). `callers NAME --path P` for a name from
+outside the project by its dotted name (`json.loads`, `os.chmod`) takes a file or a folder: with a folder, only the
+Python files under it are read (`callers json.loads --path tests`). A file or folder with no use of a
+standard-library function says `0 uses of os.chmod in src/app/more.py (… looked at the imports and calls of 1 Python
+file there); the rest of the repository: ananke context callers os.chmod`, never "no symbol named". A name the graph
+does not know because an import binds it with `as` (`from app.help import tidy_up as _tidy`) is answered through
+its binding: `symbol _tidy` and `callers _tidy` first print `_tidy is bound by an import in FILE:LINE: <the import
+line>` for each binding, then the answer for what it stands for (`symbol of app.help.tidy_up: …`; calls through the
+alias resolve to the original). Relative imports are made absolute from the file's package.
+
+**A phrase before its words** (P18). `literal "TEXT"` for several words with no stored fact (a sentence passed as a
+plain call argument, such as an error message, is not a fact) first looks for the whole phrase in code lines and
+answers with those rows (`argument`, `string`, …); only when the phrase is in no code line does it fall back to
+the facts that hold one of its words (`(one of its words)`).
+
 **`--rev REV`.** `outline` and `symbol` read the file from a commit with `git cat-file blob <commit>:<path>`
 (argument lists, nothing checked out, nothing written into the work tree; the parse is cached by the blob id). REV is
 a plain commit-ish: letters, digits and `_ . / ~ ^ @ { } -`, not starting with `-`, no `..` (so no option, range or
@@ -566,6 +593,9 @@ Decisions, in order:
    ananke: NAME is a symbol here. Run `ananke context callers NAME` (who uses it) or `ananke context symbol NAME` (its source).
    If that does not answer: ananke context miss "<your question>" --target NAME   — then search.
    ```
+   When the search names a folder holding more documents than source files (a stray script among the notes), the
+   line `To search only the documents there: add --include '*.md' (a search kept to documents is not refused).`
+   (the most common document suffix there) is added before the `If that does not answer` line (P18).
    When NAME is also a Python builtin, or the last name of a callable in the file-operation table, one line each
    is added before the `If that does not answer` line (0.4.0, P17):
    ```
