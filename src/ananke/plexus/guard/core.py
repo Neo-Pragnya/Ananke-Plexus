@@ -274,13 +274,10 @@ class _Run:
         if not self._opened:
             self._opened = True
             try:
-                from ananke.plexus.board.store import Board
+                from ananke.plexus.guard.board import open_board
 
-                self._board = Board.open(self.root, create=True)
-                if self._board is not None:
-                    # a hook must not wait 2 s behind another writer; past this the write is skipped
-                    self._board._conn.execute("PRAGMA busy_timeout = 100")
-            except Exception:
+                self._board = open_board(self.root, create=True)
+            except Exception:  # fails open: no board, no state, and every check allows
                 self._board = None
             check_budget()
         return self._board
