@@ -32,8 +32,11 @@ _CHECKOUT_BOARD = (
 def _listing() -> list[tuple[str, int, int]]:
     if not _CHECKOUT_BOARD.is_dir():
         return []
+    # every entry below it (as the Cache tests do), and also size and mtime: writing into an existing board
+    # adds no entry
     return sorted(
-        (p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in _CHECKOUT_BOARD.iterdir()
+        (p.relative_to(_CHECKOUT_BOARD).as_posix(), p.stat().st_size, p.stat().st_mtime_ns)
+        for p in _CHECKOUT_BOARD.rglob("*")
     )
 
 
