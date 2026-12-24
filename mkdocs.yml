@@ -93,6 +93,7 @@ nav:
       - Advanced insights: guides/advanced-insights.md
       - Code Graph: guides/code-graph.md
       - Saving Tokens: guides/saving-tokens.md
+      - Parallel Agents: guides/parallel-agents.md
       - Business Processes: guides/business-processes.md
       - Workflows: guides/workflows.md
       - Release Guide: guides/release.md

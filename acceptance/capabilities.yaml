@@ -3,7 +3,7 @@
 # blocker: true means a failing or unproven capability BLOCKs the release; the rest hold it at CONDITIONAL.
 product: Ananke Plexus
 default_fixture: shop
-binaries: [ananke, apm]
+binaries: [ananke, apm, ananke-guard]
 surface_target: 0.85
 
 capabilities:
@@ -49,6 +49,10 @@ capabilities:
   - { id: tensegrity-optional, title: "Without the samya and dhrithi extras every command that needs them fails with EXTRA_NOT_INSTALLED and the install command; the rest of Plexus works", dimension: release, blocker: true }
   - { id: observed-graph, title: "Observed topology: spans join declared routes by deployment, environment and event time; ambiguous and unknown stay visible", dimension: core, blocker: false }
   - { id: lifecycle-reconcile, title: "Connector operations: intent journalled before the remote call; a lost acknowledgement reconciles to one pull request", dimension: automation, blocker: false }
+  - { id: graph-questions, title: "Graph-first questions: literal, constant, table, config and tests answered from the graph; seeded ask, ranked map, ranked what-if, eval gate", dimension: integration, blocker: false }
+  - { id: graph-cache, title: "Shared graph cache: one parse per file per repository across worktrees, an edit parses one file, a fallback when the shared folder can't be used", dimension: integration, blocker: true }
+  - { id: work-claims, title: "Parallel work: a plan in waves, claims all or nothing across worktrees, the staged change checked against the claim, git hooks refuse a commit outside it", dimension: governance, blocker: true }
+  - { id: graph-guard, title: "The guard: whole reads wait for an outline, known names are looked up not searched, edits stay in the claim, a miss unlocks, fails open; enable --enforce and disable leave nothing behind", dimension: governance, blocker: true }
 
 # Every user-facing command (from `ananke --help` and `apm --help`), for coverage reporting.
 surface:
@@ -230,6 +234,25 @@ surface:
   - ananke context callers
   - ananke context enable
   - ananke context disable
+  - ananke context literal
+  - ananke context constant
+  - ananke context table
+  - ananke context config
+  - ananke context tests
+  - ananke context miss
+  - ananke context misses
+  - ananke context misses export
+  - ananke context usage
+  - ananke context cache status
+  - ananke context cache prune
+  - ananke context cache clear
+  - ananke work plan
+  - ananke work claim
+  - ananke work release
+  - ananke work list
+  - ananke work check
+  - ananke work handover
+  - ananke-guard
   - ananke tensegrity doctor
   - ananke tensegrity import-decisions
   - ananke tensegrity forecast

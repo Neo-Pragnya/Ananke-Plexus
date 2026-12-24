@@ -92,7 +92,7 @@ Named, ordered sequences of `ananke`/`apm` commands — see the [Workflows guide
 - `ananke graph impact --changed-file PATH ... [--project PATH]`: compute impacted symbols.
 - `ananke graph export --format json|markdown [--project PATH]`: export graph snapshot.
 - `ananke graph diff --base REF [--head REF] [--project PATH] [--json] [-o FILE]`: the graph at two revisions and the relationships that changed, between components too. [Advanced insights](../guides/advanced-insights.md).
-- `ananke graph whatif --change PATH|SYMBOL … [--depth N] [--both] [--json]`: what a change would reach, simulated; `--backtest N` measures it on the repository's history.
+- `ananke graph whatif --change PATH|SYMBOL … [--depth N] [--both] [--rank] [--top 8] [--json] [-o FILE]`: what a change would reach, simulated; `--rank` adds the files it will most likely touch, from the graph and co-change history (key `ranked` in `--json`; the text report does not show it in 0.4.0). `--backtest N` measures it on the repository's history, with the co-change baseline and the ranked prediction beside the graph walk; `-o` writes the report.
 - `ananke graph twin [--snapshot FILE]… [--openapi FILE|URL] [--json]`: one model per component with each fact observed, inferred or unknown, and stale reports flagged.
 - `ananke graph observed --input FILE [--snapshot SNAP.json] [--json] [-o PATH]`: join observed spans to declared routes by deployment, environment and event time; each row resolved, ambiguous (with every candidate), unmatched, an observation gap or unresolved. Exit 2 on invalid input. [Observed topology](observed-topology.md).
 
@@ -120,7 +120,7 @@ Named, ordered sequences of `ananke`/`apm` commands — see the [Workflows guide
 
 ## ananke hooks
 
-- `ananke hooks install [--project PATH]`: install git hooks (pre-commit and pre-push) into `.git/hooks/`.
+- `ananke hooks install [--project PATH]`: install git hooks (pre-commit and pre-push) where git reads them: the common git folder's `hooks/` (also from a linked worktree), or a `core.hooksPath` the repository's own config sets; a global or system `core.hooksPath` is refused. A hook that was there is chained and put back on uninstall.
 - `ananke hooks uninstall [--project PATH]`: remove installed git hooks.
 - `ananke hooks status [--project PATH]`: show which hooks are installed and their hash.
 - `ananke hooks run --stage pre-commit|pre-push [--project PATH]`: run a hook stage manually.
@@ -369,16 +369,44 @@ See [Business processes](../guides/business-processes.md).
 - `ananke context outline PATH [--signatures] [--json]`: what's in a file, without reading it.
 - `ananke context symbol NAME [--path FILE] [--json]`: one function, method or class with its source.
 - `ananke context callers NAME [--path FILE] [--json]`: what calls or inherits from a symbol, and text matches the graph couldn't resolve.
-- `ananke context ask QUESTION [--budget N] [--json]`: the code a question is about, within a token budget; cached per snapshot.
-- `ananke context eval CASES.json [--budget N]`: recall and tokens on a list of questions, against reading every matching file.
+- `ananke context ask QUESTION [--seed FILE|SYMBOL]... [--budget N] [--json]`: the code a question is about, within a token budget; ranked by BM25 over names, docstrings, paths, bodies and facts, then from the best candidates and the seeds through the graph; cached per snapshot. Exit 1 when nothing matches.
+- `ananke context map [--rank] [--seed FILE|SYMBOL]...`: with `--rank`, files and symbols ordered by importance (from the seeds, else global), Rust crates listed.
+- `ananke context eval CASES.json [--budget N] [--by-class] [--gate RECALL] [--gate-class CLASS=RECALL]...`: recall and tokens on a list of questions, against reading every matching file; `--by-class` adds `by_class`; exit 1 when recall (or a named class) is below its gate (`GATE_FAILED` on stderr).
+- `ananke context literal TEXT [--path P] [--exact|--prefix] [--json]`: code that raises, compares, passes or registers a string, with its role; then text mentions. Exit 1 when nothing is found.
+- `ananke context constant NAME [--path P] [--candidates] [--json]`: where an upper-case module name is defined, what it holds, its members and who uses it; `--candidates` adds strings of the members' shape in the same package that it lacks. Exit 1 when there is no such constant.
+- `ananke context table NAME [--json]`: code that writes and reads a SQL table, with the SQL as evidence (writers and readers alternate). Exit 1 when there is no such table.
+- `ananke context config KEY [--json]`: code that reads a setting or environment variable, then what calls it. Exit 1 when nothing reads it.
+- `ananke context tests NAME|FILE [--depth 2] [--json]`: tests that reach a symbol, file or constant, nearest first, with the chain. Exit 1 when no test reaches it.
+- `ananke context miss QUESTION [--ran CMD] [--wanted TEXT] [--fallback CMD] [--target FILE|NAME] [--expect NAME]...`: record that the graph could not answer; in a hooked session the guard then unlocks the target (or the last refused action). Exit 2 when the question is empty or over 400 characters.
+- `ananke context misses [--since YYYY-MM-DD] [--json]`: the recorded misses. `ananke context misses export OUT.json [--labelled-only]`: write them as eval cases (`{"question", "expect", "class": "miss"}`).
+- `ananke context usage [--by session|agent|worktree|day] [--since YYYY-MM-DD] [--json]`: graph calls, whole and ranged reads, code-name and text searches, edits, misses, hook failures and the graph share, per group.
+- `ananke context cache status`: where the shared graph cache is (`<git-common-dir>/ananke/cache/v1/`), its mode (`shared` or `fallback`, with the reason), fragments and size, as JSON. `ananke context cache prune [--older-than 30d]`: drop fragments not used for that long. `ananke context cache clear`: remove the repository's shared cache.
 - `ananke context refs NAME [--path FILE] [--json]`: where a symbol is used, resolved by type with Jedi (`pip install 'ananke-plexus[typed]'`), else from the graph's call edges.
 - `ananke context replace NAME --with FILE [--path FILE] [--write]`: replace a whole definition, re-indented; a dry run that prints the diff until `--write`.
 - `ananke context insert --with FILE --after|--before NAME [--write]`: insert source next to a symbol at its indentation.
 - `ananke context rename OLD NEW [--path FILE] [--write]`: rename at the definition and every reference, in name tokens only; refused when the graph can't resolve every use.
 - `ananke context observe CASES.json [--budgets 500,1000,2000,4000] [--record] [--history FILE]`: recall and cost at several budgets, the knee, and regressions since the last recorded run.
-- `ananke context enable [--client NAME] [--local] [--session-map] [--dry-run]`: make a project use these by default. `--local` keeps it out of commits. Clients are `claude-code`, `codex`, `copilot`, `kiro`, `cursor`, `amazon-q` or `all`. Without `--client`, it detects them.
-- `ananke context disable`: remove exactly what `enable` added.
+- `ananke context enable [--client NAME] [--local] [--session-map] [--dry-run] [--hooks] [--tool-server] [--git-hooks] [--enforce] [--user]`: make a project use these by default. `--local` keeps it out of commits. Clients are `claude-code`, `codex`, `copilot`, `kiro`, `cursor`, `amazon-q` or `all`. Without `--client`, it detects them. `--hooks`: the `ananke-guard` hook in each assistant that offers hooks; `--tool-server`: an `ananke` tool-server entry; `--git-hooks`: pre-commit and pre-push claim checks; `--enforce`: all three and instructions that name the read rule; `--user`: the assistants' user-level files instead of the project's (with `--hooks`, `--tool-server` or `--enforce` only).
+- `ananke context disable [--dry-run] [--user]`: remove exactly what `enable` added, for every assistant, including hooks, tool-server entries and claim-check git hooks; `--user` also takes Ananke's entries out of the user-level files.
 - `ananke context pack --include GLOB [--no-compress] [--output FILE]`: pack chosen files with repomix.
 - `ananke context benchmark`: what a first look costs here.
 
-See [Saving tokens](../guides/saving-tokens.md).
+See [Saving tokens](../guides/saving-tokens.md) and [Graph-first reading and parallel work](graph-first.md).
+
+## Work
+
+Plan parallel tasks, claim the files each one changes, and check a branch against its claim. See
+[Parallel agents](../guides/parallel-agents.md).
+
+- `ananke work plan TASKS.json|yaml [--top 8] [--depth 1] [--w-hist W] [--write] [--json]`: each task's likely edits (graph reach and co-change history), conflicts, waves that can run side by side, and chains. `--w-hist` weighs history (default: a stored backtest's best weight, else 1.0). `--write` stores the plan on the board. Exit 1 when two tasks' declared edits conflict.
+- `ananke work claim TASK (--files P... | --from-plan) [--add P...] [--worktree PATH] [--lease 4h]`: claim files for a task, all or nothing, and bind it to a worktree (one live task per worktree). Exit 1 when a file is held by another task.
+- `ananke work release TASK [--files P...]`: free a task's claims, or some of them.
+- `ananke work list [--json]`: tasks, worktrees, claimed files, lease ends and watches.
+- `ananke work check [TASK] [--staged | --base REF] [--json]`: compare the real change (staged files, `REF...HEAD` plus uncommitted, or by default every uncommitted change) with the task's claim. Exit 1 when a changed file is outside it; `no claim for this worktree` and exit 0 when there is no task.
+- `ananke work handover TASK --to WORKTREE`: move a task and its claims to another worktree in one step.
+
+`ananke work release --all` is not built in 0.4.0.
+
+## ananke-guard
+
+- `ananke-guard CLIENT < hook.json`: the hook `context enable --hooks` installs. `CLIENT` is `claude-code`, `codex`, `copilot`, `kiro` or `cursor`. Reads the client's pre-tool hook JSON on stdin, decides (the read rule, code-name searches, edits outside a claim; a miss unlocks), and answers in the client's own form. Standard library only; fails open. See [the guard](graph-first.md#31-the-guard).

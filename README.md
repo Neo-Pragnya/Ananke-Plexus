@@ -37,6 +37,7 @@ architectural context, deterministic guardrails, security gates, and verifiable 
 - [Quick Start](#-quick-start)
 - [The Complete Lifecycle](#-the-complete-lifecycle)
 - [Code Graph Intelligence](#-code-graph-intelligence)
+- [Graph-first Reading and Parallel Agents](#-graph-first-reading-and-parallel-agents)
 - [Governed Agentic Execution](#-governed-agentic-execution)
 - [Security, Verification & Evidence](#-security-verification--evidence)
 - [Open Ecosystem](#-open-ecosystem)
@@ -450,6 +451,41 @@ All providers normalize to the same canonical model (14 node kinds, 14 edge kind
 
 ---
 
+## 🧭 Graph-first Reading and Parallel Agents
+
+Coding agents read whole files and search text for names the graph already knows, and parallel agents change the
+same files on different branches. Since 0.4.0 Ananke answers more of what agents ask, shares its graph across
+worktrees, and can make graph-first reading the rule rather than advice:
+
+```bash
+ananke context literal out_of_stock            # code that raises, compares or passes a string
+ananke context constant PERISHABLE_KINDS --candidates   # a list's members, users, and strings it lacks
+ananke context table pantry_items              # code that writes and reads a SQL table
+ananke context config LARDER_DB_URL            # code that reads a setting
+ananke context tests reserve_item              # tests that reach a symbol
+ananke context ask "what happens when stock runs low" --seed larder/events.py
+
+ananke work plan tasks.json                    # likely files per task, conflicts, waves
+ananke work claim T1 --files larder/store.py   # all or nothing, visible from every worktree
+ananke work check --staged                     # the change against the claim (also as git hooks)
+
+ananke context enable --enforce                # guard hook, tool server, claim-check git hooks, instructions
+ananke context miss "..." --target NAME        # the graph could not answer: recorded, and unlocked
+ananke context usage                           # graph share per session and agent
+ananke context disable                         # remove exactly what enable added
+```
+
+The parsed files are shared by every worktree in the repository's git folder, keyed by content, so a new branch
+costs only its changed files. The hook, `ananke-guard`, refuses a whole read of a big source file before its
+outline and a text search for a known name, always names the next command, never locks a fallback, and fails open.
+No model, no download, no network. See [Parallel agents](docs/guides/parallel-agents.md),
+[Saving tokens](docs/guides/saving-tokens.md) and the
+[reference](docs/reference/graph-first.md), which also lists the measured figures, the targets not met and the
+known gaps (facts are Python only; the hook adapters for Codex, Copilot, Kiro and Cursor are not verified against
+a running client).
+
+---
+
 ## 🤖 Governed Agentic Execution
 
 Ananke orchestrates agent execution as a deterministic DAG — not a free-form chat loop.
@@ -685,6 +721,18 @@ ananke graph impact  --files FILE [FILE ...]
 ananke graph export  [--format json]
 ananke graph review  [--project PATH]
 ananke graph observed --input FILE [--snapshot SNAP.json] [--json]   # observed spans joined to declared routes by event time
+ananke graph whatif --change FILE --rank [--json]   # likely files, from the graph and co-change history
+```
+
+### `ananke work` — parallel tasks and claims
+
+```bash
+ananke work plan TASKS.json [--top 8] [--depth 1] [--w-hist W] [--write]
+ananke work claim TASK --files P ... [--add P ...] [--worktree PATH] [--lease 4h]
+ananke work release TASK [--files P ...]
+ananke work list
+ananke work check [TASK] [--staged | --base REF]
+ananke work handover TASK --to WORKTREE
 ```
 
 ### `ananke tensegrity` — SAMYA and Dhrithi (optional extras)

@@ -1,0 +1,4 @@
+{"tasks": [
+  {"id": "T1", "title": "Refuse negative quantities when moving stock", "seeds": ["larder/store.py"]},
+  {"id": "T2", "title": "Half-price markdown for bakery on the last two days", "seeds": ["apply_markdown"]}
+]}

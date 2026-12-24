@@ -94,10 +94,155 @@ docs/reference/three-repository-audit.md:96
 The two groups are kept apart on purpose. The first is what the graph worked out. The second is every other place the word
 appears, so a call made through a variable or from documentation isn't lost, and you can judge it for yourself.
 
+### Strings, lists, tables, settings and tests
+
+Many questions an agent answers with a text search aren't about a symbol at all: which code raises a given error
+reason, which names a list holds and which ones it lacks, which code writes a SQL table, where an environment
+variable is read, which tests reach a function. Since 0.4.0 the graph answers those too, from facts it keeps for
+every Python file:
+
+| Question | Command |
+| --- | --- |
+| Which code raises, compares, passes or registers this string? | `ananke context literal TEXT [--exact\|--prefix] [--path P]` |
+| Where is this upper-case constant, what does it hold, who uses it, and which strings of the same shape does it lack? | `ananke context constant NAME [--candidates]` |
+| Which code reads and writes this SQL table? | `ananke context table NAME` |
+| Which code reads this setting or environment variable? | `ananke context config KEY` |
+| Which tests reach this symbol or file? | `ananke context tests NAME\|FILE [--depth 2]` |
+
+Each command exits 1 when it finds nothing, ends with what the answer cost against reading the files, and also
+takes words instead of a name. On the synthetic project in
+[`examples/graph-first`](https://github.com/Neo-Pragnya/Ananke-Plexus/tree/main/examples/graph-first) (`run`
+prints each command and a non-zero exit status):
+
+<!-- example: graph-first/questions.sh -->
+```sh
+# The questions agents answer by text search, answered from the graph, and the eval gate on the fixture's questions.
+. ./lib.sh
+make_repo
+cd repo
+run ananke context literal out_of_stock
+run ananke context literal stock. --prefix
+run ananke context constant PERISHABLE_KINDS --candidates
+run ananke context table pantry_items
+run ananke context config LARDER_DB_URL
+run ananke context tests reserve_item
+run ananke context tests larder/pricing.py
+run ananke context literal no_such_reason
+run ananke context ask "what happens when stock runs low" --seed larder/events.py --budget 400
+# Recall on the fixture's 49 questions, per class, with a gate (the full JSON also lists every question).
+ananke context eval ../eval.json --by-class --gate 0.9 --gate-class list=0.9 > ../eval-result.json
+echo "eval exit status: $?"
+python -c 'import json; d = json.load(open("../eval-result.json")); print("recall", d["recall"], "tokens", d["tokens"], "reading instead", d["baseline_tokens"]); [print(" ", k, v["cases"], v["recall"]) for k, v in sorted(d["by_class"].items())]'
+```
+
+<!-- console: graph-first -->
+````console
+$ sh questions.sh
++ ananke context literal out_of_stock
+literal "out_of_stock" (contains): 2 symbols
+larder/store.py:38 Store.reserve_item  raises
+tests/test_store.py:19 test_reserving_more_than_stock_is_refused  compares  (test)
+(~56 tokens; reading the files would be ~693)
++ ananke context literal stock. --prefix
+literal "stock." (prefix): 1 symbol
+larder/events.py:27 emit_low_stock  dict:type "stock.low"
+(~36 tokens; reading the files would be ~223)
++ ananke context constant PERISHABLE_KINDS --candidates
+larder/kinds.py:3 PERISHABLE_KINDS = list of 4: dairy, produce, bakery, seafood
+used by 3:
+larder/commands.py:16 purge_expired
+larder/kinds.py:11 is_perishable
+tests/test_kinds_scan.py:12 test_every_compared_kind_is_listed  (test)
+3 other mentions of PERISHABLE_KINDS, text only:
+larder/commands.py:3
+larder/kinds.py:1
+tests/test_kinds_scan.py:6
+3 strings of the same shape in larder not in PERISHABLE_KINDS:
+larder/events.py:13 "scanner" on_event  match
+larder/events.py:15 "manual" on_event  match
+larder/events.py:27 "open" emit_low_stock  dict:status
+(~151 tokens; reading the files would be ~765)
++ ananke context table pantry_items
+table pantry_items: 2 writing, 1 reading
+larder/store.py:31 Store.record_move  writes  UPDATE pantry_items SET quantity = quantity + ? WHERE id = ?
+larder/store.py:17 Store.load_item  reads  SELECT id, name, kind, quantity FROM pantry_items WHERE id = ? (through FIND_ITEM)
+tests/test_store.py:12 make_store  writes  INSERT INTO pantry_items VALUES (1, 'milk', 'dairy', 3)  (test)
+(~108 tokens; reading the files would be ~693)
++ ananke context config LARDER_DB_URL
+config LARDER_DB_URL: read by 1
+larder/settings.py:10 database_url  reads
+(~31 tokens; reading the files would be ~228)
++ ananke context tests reserve_item
+tests reaching reserve_item (depth 2): 1
+tests/test_store.py:18 test_reserving_more_than_stock_is_refused  by name
+(~41 tokens; reading the files would be ~193)
++ ananke context tests larder/pricing.py
+tests reaching file larder/pricing.py (depth 2): 3
+tests/test_pricing.py:5 test_markdown_halves_price_on_last_day  calls
+tests/test_pricing.py:9 test_dry_goods_are_never_marked_down  calls
+tests/test_pricing.py:13 test_order_total_sums_lines  calls
+(~75 tokens; reading the files would be ~85)
++ ananke context literal no_such_reason
+literal "no_such_reason" (contains): 0 symbols
+no code raises, compares, passes or registers "no_such_reason"
+(~40 tokens; reading the files would be ~0)
+[exit 1]
++ ananke context ask 'what happens when stock runs low' --seed larder/events.py --budget 400
+# what happens when stock runs low
+
+- function emit_low_stock (larder/events.py:25) matched name: low stock, doc: run, facts: low stock
+- function test_low_stock_event_is_open (tests/test_events.py:8) matched name: low stock
+- function alert_webhook (larder/settings.py:13) matched doc: low stock
+- function run_command (larder/registry.py:18) matched name: run
+- function dispatch (larder/handlers.py:29) matched doc: run
+
+## larder/events.py:25-27
+```
+def emit_low_stock(item_id: int, quantity: int) -> dict:
+    """The event published when an item runs low."""
+    return {"type": "stock.low", "item_id": item_id, "quantity": quantity, "status": "open"}
+```
+
+## larder/settings.py:13-15
+```
+def alert_webhook() -> str | None:
+    """Where low-stock alerts are posted, if anywhere."""
+    return os.getenv("LARDER_ALERT_WEBHOOK")
+```
+
+## tests/test_events.py:8-9
+```
+def test_low_stock_event_is_open():
+    assert emit_low_stock(1, 2)["status"] == "open"
+```
+
+108 of 400 tokens; 8 candidates, 0 left out for the budget.
+
+eval exit status: 0
+recall 1.0 tokens 8009 reading instead 78944
+  config 6 1.0
+  doc 6 1.0
+  dynamic 6 1.0
+  list 6 1.0
+  sql 6 1.0
+  string 7 1.0
+  task 6 1.0
+  tests 6 1.0
+````
+
+On real questions mined from what agents searched for, measured during the 0.4.0 build on private repositories
+used for measurement: string facts through `literal` found the expected code in the first three rows for 1.00 of
+20 questions (0.15 before), lists through `constant` 0.91 of 15 (0.00 before), settings through `config` 1.00 of 7,
+tests through `tests` 0.60 of 20, SQL tables through `table` 0.885 of 32 (1.00 of 8 on Ananke's own repository).
+`table` lists writers and readers alternately and can't show only one kind, which is where its losses are. The
+facts are for Python only, not JavaScript, TypeScript, Rust or notebooks; a string built at run time (an f-string)
+isn't a fact, though text mentions still show it.
+
 ### From a script or an assistant's tools
 
 Add `--json` for structured output. If your assistant prefers MCP tools, `ananke.context.map`, `outline`, `symbol` and `callers` give
-the same answers and are read-only. Plain commands cost nothing until they're used, whereas each tool's description is sent with every chat, so use commands where you can.
+the same answers and are read-only, and so do `ananke.context.literal`, `constant`, `table`, `config`, `tests`, `ask`, `miss` and
+`usage`. Plain commands cost nothing until they're used, whereas each tool's description is sent with every chat, so use commands where you can.
 
 ## It stays current by itself
 
@@ -116,6 +261,13 @@ about two and a half seconds on Ananke, and then answered.
 | Changed a file Git ignores | No, ignored files aren't part of the graph |
 
 Because the check runs when you ask, an answer can't be out of date, and nothing runs while you aren't asking.
+
+Since 0.4.0 the parsed files are shared by every worktree of a repository, in the repository's own git folder and
+keyed by each file's content. A rebuild parses only the files that changed, and a new worktree or branch starts
+from what the others already parsed. On Ananke, a one-line edit followed by `outline` went from 2.8–2.9 s to
+0.77–0.79 s, and the first `outline` in a new worktree from 3.2–4.1 s to 0.8–1.2 s (measured during the build at a
+machine load of 22–26). The [Code graph](code-graph.md#shared-across-worktrees) guide shows it, and
+`ananke context cache status|prune|clear` manages it.
 
 ## Use it by default
 
@@ -170,6 +322,21 @@ That removes only what was added, and leaves your own text, hooks and exclude li
 So the cheapest setup is the default: the note, with the map run only when it helps. One avoided read of a large file pays for about 100 chats' worth of the note. `--session-map` is worth adding only if nearly every chat starts by exploring.
 
 The note is an instruction, so an assistant usually follows it but isn't forced to. Nothing stops it reading a file, which is sometimes the right thing to do.
+
+### Making it the rule, not advice
+
+```bash
+ananke context enable --enforce --dry-run   # hooks, tool server, git claim checks and stronger instructions
+ananke context enable --enforce
+```
+
+With `--hooks` (or `--enforce`), a small hook, `ananke-guard`, runs before each read, search and edit in the
+assistants that offer hooks. It refuses a whole read of a source file over 200 lines until the file's outline was
+fetched in that session, and a text search for a name the graph knows, and says which command to run instead. A
+read with a line range and a search for plain text are always allowed, and `ananke context miss "..." --target X`
+unlocks anything the graph couldn't answer, recording the question so the graph can learn it.
+`ananke context usage` shows what share of reading went through the graph. The whole way of working, for one agent
+or many, is in [Parallel agents](parallel-agents.md#3-make-graph-first-reading-mandatory).
 
 ### The skill for your assistant
 
@@ -293,7 +460,20 @@ until the code changes.
 
 `eval` measures it. On Ananke's own repository, the six questions in `tests/fixtures/retrieval-questions.json` found
 the expected symbol in the top three for five, using 5,353 tokens in all, against 3.45 million for reading every
-Python file that contains one of the question's words: 99.8% fewer.
+Python file that contains one of the question's words: 99.8% fewer. (Measured before 0.4.0.)
+
+Since 0.4.0, `ask` ranks every symbol with a weighted lexical score (BM25) over its name, docstring, path, its own
+lines (whole code names and quoted strings included) and its facts; module-level constants are candidates too. For
+a question in plain words, or with `--seed FILE|SYMBOL` (repeat it), the best candidates and the seeds then rank
+the code around them through the graph (a personalized PageRank over calls, imports and inheritance), so code the
+task starts from pulls in what it calls. `ananke context map --rank [--seed ...]` orders files and symbols the same
+way. On the private repositories used for measurement, `ask` found the expected symbol in the top three for 0.56–0.77
+of each repository's mined questions (0.12–0.31 before); on a held-out set of hand-written task questions about
+Ananke, 0.90 (0.45 before).
+
+`eval` gained a gate for CI: `--by-class` adds recall per `"class"` of question, and `--gate 0.9` or `--gate-class
+list=0.9` exit 1 when recall falls below it. The repository's synthetic question set,
+`tests/fixtures/graph_first/eval.json`, covers every class; the example above runs it.
 
 ## References and edits by symbol
 

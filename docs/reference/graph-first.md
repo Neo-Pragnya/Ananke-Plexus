@@ -1,12 +1,15 @@
 ---
-title: Graph-first reading and parallel work (specification)
-description: The specification for 0.4.0 — a code graph that answers what coding agents ask, shared across worktrees, a planner and claims board for parallel agents, enforcement carried into each assistant, a miss log, a usage ledger and an eval gate. Exact commands, data, hook behaviour and limits.
+title: Graph-first reading and parallel work (reference)
+description: The reference for 0.4.0 as built — a code graph that answers what coding agents ask, shared across worktrees, a planner and claims board for parallel agents, enforcement carried into each assistant, a miss log, a usage ledger and an eval gate. Exact commands, data, hook behaviour, measured figures and known gaps.
 ---
 
 # Graph-first reading and parallel work
 
-Status: **specification, not yet built** (target 0.4.0). When a part is built, its section here becomes the
-reference and the guide [Saving tokens](../guides/saving-tokens.md) links to it.
+Status: **built for 0.4.0**. This page started as the specification of the work; it now describes what was built.
+Where the build differs from the first specification, this page describes the build. The guides show the same
+features task by task: [Saving tokens](../guides/saving-tokens.md), [Code graph](../guides/code-graph.md) and
+[Parallel agents](../guides/parallel-agents.md). Every command is listed in the
+[command reference](commands.md#context).
 
 Five outcomes:
 
@@ -26,16 +29,16 @@ Five outcomes:
    the exact command to run next.
 2. **Read rule.** A whole-file read of a source file longer than `read_limit` lines (default 200) is refused unless
    an outline of that file was fetched in the same session. A read with a line range is always allowed. A text
-   search for a name the graph knows is refused with the `callers`/`symbol` command to run instead. A search for
-   plain text is never refused.
-3. **Hooks are fast and fail open.** A hook never builds the graph. It answers within 150 ms on a warm cache. If
-   anything inside the hook fails, the action is allowed (exit 0) and the failure is counted in the ledger.
+   search for a name the graph knows is refused with the `callers`/`symbol` (or `constant`) command to run instead.
+   A search for plain text is never refused.
+3. **Hooks are fast and fail open.** A hook never builds the graph. If anything inside the hook fails, the action is
+   allowed (exit 0) and the failure is counted in the ledger.
 4. **No model, no download, no network at run time.** Structure and lexical ranking only.
 5. **What is written where.** Inside a worktree only `.ananke/`. Shared state in the repository's common git folder
-   (`git rev-parse --git-common-dir`), under `ananke/`. User-level settings only with `--user`. `--local`,
+   (`git rev-parse --git-common-dir`), under `ananke/`. User-level files only with `--user`. `--local`,
    `--dry-run` and `disable` keep working exactly as before.
 6. **The ledger is not a transcript.** Counts, command names and repository-relative paths. No file contents, no
-   prompts. Question text only when an agent records a miss itself.
+   prompts, no search patterns. Question text only when an agent records a miss itself.
 
 ## 1. Data
 
@@ -45,177 +48,280 @@ Location: `<common-git-dir>/ananke/cache/v1/`.
 
 | path | content |
 |---|---|
-| `files/<aa>/<blob>-<stamp>.json` | One file's **fragment**: its nodes, its unresolved references (call chains, bases, imports as written), its literals, constants and registrations. `<blob>` is the git blob hash of the file's bytes (computed with `git hash-object` semantics, so an uncommitted edit gets its own key); `<stamp>` is the extractor stamp. |
-| `history/<head>.json` | Co-change counts mined from `git log --name-only`, extended incrementally from the last mined commit. |
-| `index.json` | Last-used time per fragment, for pruning. |
+| `files/<aa>/<blob>-<stamp>-<pathkey>.json` | One file's **fragment**: its nodes and `owns` edges, every reference as written (import statements, call chains, bases, data-file calls), and its facts. `<blob>` is the git blob hash of the bytes (taken from `git ls-files -s` for a tracked, unchanged file, else computed, so an uncommitted edit gets its own key); `<stamp>` is the extractor stamp; `<pathkey>` is 12 hex characters of the path's SHA-1, because node ids come from the path (two empty `__init__.py` files are different fragments). `references[0]` is the `{"k": "file"}` record. |
+| `packs/<id>.json` | A whole tree's fragments in one file, so a new worktree opens one file instead of hundreds. At most 8 are kept. |
+| `packs/heads/<commit>`, `packs/latest` | Which pack belongs to a commit, and the newest pack. |
+| `index.json` | `{"version": 1, "used": {key: unix seconds}, "damaged": n}` — last-used time per fragment (rewritten at most every 12 hours per key), for pruning. |
+| `history/<head>.json` | Co-change counts mined from `git log --no-merges --name-only --no-renames`, with a recency-weighted copy (decay 0.97 per commit). Extended incrementally from the newest history file whose head is an ancestor of `HEAD`; mined again in full after a reset or rebase. At most 5,000 commits; commits touching more than 30 files are skipped and counted. At most 8 files are kept, because other worktrees may sit at older heads. |
+
+The extractor stamp is a hash of the cache version, the format, Ananke's version, the facts version and the bytes of
+every module that extracts the graph, so any change to the extractors invalidates every fragment by construction.
+
+Files in each worktree, all under `<worktree>/.ananke/context/`:
+
+| file | content |
+|---|---|
+| `graph.json` | The resolved graph, keyed by `source_state` (written without default fields) |
+| `names.txt` | One name per line: every symbol's short name and every upper-case name assigned at module level. The guard reads it. |
+| `build.json` | The last build: `mode` (`shared` or `fallback`), `reason`, `cache`, `files`, `loaded`, `parsed`, `damaged`, `written`, `packed`, `pack`, `seconds` |
+| `facts.json` | The facts index the question commands read, keyed per file like the fragments |
+| `tables.json` | The data-model answer `table` falls back to, once per source state |
+| `lexicon-v4.json` | The word index `ask` ranks with, per snapshot |
+| `map-rank-v1-<budget>-<seed hash>.json` | A ranked map |
+| `backtest.json` | Only when you write it (`ananke graph whatif --backtest 30 --json -o .ananke/context/backtest.json`); the planner reads its `ranked_weight` |
 
 Build of a worktree's graph:
 
-1. List files: `git ls-files -s` (blob hashes of tracked, unchanged files come free) plus `git status --porcelain`
-   for changed and untracked files, which are hashed.
-2. Load each fragment by key; parse only missing ones and write them (atomic rename).
-3. Resolve: one pass over all fragments joins references to definitions (imports, re-exports, `self.`, bases),
-   exactly as the resolver does today.
-4. Keep the resolved graph in `<worktree>/.ananke/context/graph.json` keyed by `source_state` as today, and write
-   `<worktree>/.ananke/context/names.txt` (one symbol short name per line) for the hooks.
+1. List files exactly as the resolver always has. Each file's key comes from `git ls-files -s -v -z` for a tracked,
+   regular, unchanged file; a modified, assume-unchanged, skip-worktree, conflicted or link entry is hashed from its
+   bytes instead.
+2. Look each fragment up in the build's pack (the worktree's last pack, else its commit's, else the latest), then in
+   `files/`; parse only what is missing and write it (an exclusive temporary file, then an atomic rename). A new
+   pack is written when no pack served the build or more than max(16, 10 %) of the files missed it.
+3. Resolve: one pass joins references to definitions (imports, re-exports, calls, bases, data paths; JavaScript and
+   Rust are linked as before). Everything that depends on other files or the disk is computed here, never cached.
+   Tests compare the result field for field, in order, with the resolver that builds without a cache.
+4. Write `graph.json`, `names.txt` and `build.json` atomically.
 
-Fragments are immutable; two worktrees writing the same fragment write identical bytes. A read-only or missing
-common dir falls back to today's per-worktree build. `ananke context cache status|prune [--older-than 30d]|clear`
-manages it (exit 0; 2 on usage).
+Fragments are never trusted over their key: format, recorded path, blob and stamp, node and edge shapes, facts and
+every reference are checked, and anything else is counted as damaged and parsed again. A symbolic link anywhere in
+the cache path, a read-only common dir, a missing git folder, or any exception inside the shared path falls back to
+the per-worktree build (`mode: fallback`, with the reason in `build.json` and in `cache status`). Nothing is created
+outside `<common-git-dir>/ananke/` and `<worktree>/.ananke/`.
 
-Graph additions (new node and edge kinds, all `extracted` unless stated):
+Fragments of old stamps and of past edits stay until `ananke context cache prune` (default: not used for 30 days)
+or `cache clear`; only packs are pruned automatically.
 
-| node kind | id | from |
-|---|---|---|
-| `literal` | `literal:<sha1 of text>` with `name` = the text (≤ 200 chars) | a string constant used as an exception argument, a keyword argument named `reason`, `code`, `kind`, `type`, `event`, `event_type`, `status`, `error`, a dict value under such a key, an `==`/`!=`/`in` comparison, a `match` case, a decorator argument |
-| `constant` | `constant:<path>:<NAME>` | a module-level assignment (annotated or not) to an upper-case name; `members` metadata lists string/name members of a list, tuple, set, frozenset or dict keys (≤ 500) |
-| `table` | `table:<name>` | `intel.data_model` (SQL in strings, ORM models, migrations) |
-| `config` | `config:<key>` | `os.environ[...]`, `os.environ.get`, `os.getenv`, and `.get("key")` on a name ending in `settings`/`config` |
-| `test` | existing `function`/`method` ids, with `test: true` metadata | files under `tests/`, `test_*.py`, `*_test.py`, `conftest.py` |
+**Facts.** The graph model has node kinds `literal`, `constant` and `config` and edge kinds `uses_literal`,
+`member_of`, `uses_constant`, `reads_table`, `writes_table`, `reads_config`, `registers` and `co_changes`. In 0.4.0
+the facts are **not** added to `graph.json` as nodes and edges: they are kept per file (`facts.json` and the
+fragments), the question commands read them directly, and co-change stays in `history/`. As built (facts version 1):
 
-| edge kind | from → to |
-|---|---|
-| `uses_literal` | symbol → literal, with `role` = `raises`, `compares`, `keyword:<name>`, `dict:<key>`, `decorator` |
-| `member_of` | literal or symbol → constant |
-| `uses_constant` | symbol → constant (name or attribute access resolved through imports) |
-| `reads_table` / `writes_table` | symbol → table (`inferred`) |
-| `reads_config` | symbol → config |
-| `registers` | decorator call or dict table → function (`inferred`); its caller edge from the registry owner makes `callers` show the registration |
-| `co_changes` | file → file, `confidence` = share of the seed's commits that also changed the target (kept in `history/`, merged at query time, never in `graph.json`) |
+- **Literal roles**: `raises`, `compares` (`==`, `!=`, `in`, `is`, tuple members, either side), `keyword:<name>`,
+  `dict:<key>`, `decorator`, `match`, and `argument` (a string passed to any call when it has the shape of a reason
+  word: words joined by `_ . : - /`, no spaces). Under the keyword and dict-key names `reason`, `code`, `kind`,
+  `type`, `event`, `event_type`, `status`, `error`, `cause`, `verdict`, `outcome`, `state` and `action` any string
+  counts; under other names only a reason-word-shaped one. f-strings and concatenations are never literal facts;
+  strings over 200 characters are skipped.
+- **Symbols** are graph names: `func`, `Class.method`; nested functions and classes count as their outer symbol; a
+  class body is the class; inside a module-level upper-case constant the constant is the symbol.
+- **Constants**: module-level assignments to upper-case names, with their members (strings and names in a list,
+  tuple, set, frozenset or dict keys) and what they hold (`str 'x'`, `int 5`, `list of 3`, `f(...)`, `= NAME`).
+  `from M import NAME` of upper-case names is recorded as a use.
+- **Config reads**: `os.environ[...]`, `.get`/`.setdefault`/`.pop` on `*environ` or `env`, `os.getenv`, `.get` on a
+  name ending in `settings`, `config`, `cfg` or `conf`, `"K" in os.environ`, and a key passed by module constant.
+- **SQL tables** come from the data model's SQL reader on string constants, the fixed text of f-strings, strings
+  passed to database calls, and module or class strings passed by name. SQL held in a constant is answered with
+  the code that uses the constant. When no SQL string names the table, `table` asks the data model (ORM models,
+  migrations).
+- **Registrations**: by decorator call, by dict table, and by `REG["key"] = func`.
+- Facts are extracted for `.py` files only: not notebooks, not JavaScript, TypeScript or Rust.
 
 ### 1.2 The board (C, D)
 
 One SQLite database: `<common-git-dir>/ananke/board.sqlite`, WAL mode, every write in `BEGIN IMMEDIATE`, busy
-timeout 2 s. Tables (schema version in `PRAGMA user_version`):
+timeout 2 s (a hook opens it with 100 ms: a busy board loses one count, never the answer). Schema version in
+`PRAGMA user_version` (1).
 
 | table | columns |
 |---|---|
-| `plans` | `plan_id`, `created_at`, `source` (path of the plan file), `json` (the planner output) |
-| `tasks` | `task_id` (unique), `plan_id`, `title`, `worktree` (absolute path, nullable), `branch`, `state` (`planned`, `claimed`, `released`, `handed_over`) |
-| `claims` | `path` (repository-relative, **unique** among live claims), `task_id`, `mode` (`own`), `lease_until`, `claimed_at` |
+| `plans` | `plan_id`, `created_at`, `source`, `json` (the planner output) |
+| `tasks` | `task_id` (unique), `plan_id`, `title`, `worktree` (the worktree's real path, nullable), `branch`, `state` (`planned`, `claimed`, `released`, `handed_over`) |
+| `claims` | `path` (repository-relative, primary key), `task_id`, `mode` (`own`), `lease_until`, `claimed_at` |
 | `watches` | `path`, `task_id` (many tasks may watch a file; a watch never blocks) |
-| `ledger` | `day`, `session`, `agent`, `worktree`, `event`, `name`, `path` (nullable), `count` — upserted counters |
-| `misses` | `at`, `session`, `agent`, `worktree`, `question`, `ran`, `wanted`, `fallback`, `target`, `expect` (JSON list, nullable) |
-| `unlocks` | `session`, `agent`, `target`, `until` (end of session or 30 min) |
-| `outlined` | `session`, `path`, `at` — files whose outline was fetched in this session |
+| `ledger` | `day`, `session`, `agent`, `worktree`, `event`, `name`, `path`, `count` — upserted counters |
+| `misses` | `id`, `at`, `session`, `agent`, `worktree`, `question`, `ran`, `wanted`, `fallback`, `target`, `expect` (JSON list, nullable) |
+| `unlocks` | `session`, `agent`, `target`, `until` (30 minutes) — only targets unlocked by a miss |
+| `outlined` | `session`, `agent` (`''` for the main agent), `path`, `at` — files whose outline this agent fetched in this session; key (`session`, `agent`, `path`) |
+| `refusals` | `session`, `agent`, `target`, `at` — the last refusal of each agent in a session, so a miss without `--target` unlocks it; key (`session`, `agent`) |
 
-A claim lease defaults to 4 hours and is renewed by any hook event from the claiming worktree. An expired claim is
-free. Nothing is ever written in the worktree except `.ananke/`.
+A board whose session tables predate this shape (no `agent` in `outlined`, or no `refusals`) has those two tables
+recreated on open; nothing else in it changes.
+
+Times are Unix seconds. An expired claim is free and is replaced inside the next claim's transaction. A claim lease
+defaults to 4 hours (`work claim --lease`) and is renewed by any guard event from the claiming worktree, by
+`claim_lease` (below). In `ledger` an absent path is stored as `''` and read back as `null`; `worktree` is an id
+(`main` or git's name for a linked worktree), never a path. Opening refuses a symbolic link for `ananke/` or any of
+the database files and creates nothing outside `<common-git-dir>/ananke/`.
 
 ### 1.3 Settings
 
-In `pyproject.toml` `[tool.ananke.context]` or `.ananke/config.toml` `[context]`:
+In `pyproject.toml` `[tool.ananke.context]`, then `.ananke/config.toml` `[context]` (the second wins key by key). A
+missing or unreadable file, or a value of the wrong type, gives the default: the guard never fails because of its
+settings.
 
 | key | default | meaning |
 |---|---|---|
 | `read_limit` | 200 | lines above which a whole-file read needs an outline first |
-| `enforce` | `"deny"` | `deny`, `advise` (never refuse, only count and print the suggestion) or `off` |
-| `source_suffixes` | `.py .ts .tsx .js .jsx .rs .go .java .sql` | files the read rule applies to |
-| `claim_lease` | `"4h"` | default lease |
+| `enforce` | `"deny"` | `deny`, `advise` (never refuse: count, and print the suggestion where the client shows one) or `off` |
+| `source_suffixes` | `.py .ts .tsx .js .jsx .rs .go .java .sql` | files the read rule applies to (a string of words or a list) |
+| `claim_lease` | `"4h"` | how far a guard event renews this worktree's claims (`work claim` itself takes `--lease`, default `4h`) |
 | `exempt` | `[]` | globs never refused (for example generated files) |
 
-### 1.4 Interfaces frozen for the build
+`enable --enforce` names the `read_limit` in the instruction block it writes.
 
-The modules below exist from the first build step with these signatures; until a part is built its functions raise
-`NotImplementedError` naming the section here. Guard and board modules import only the standard library.
+### 1.4 Module interfaces
 
 | module | interface |
 |---|---|
-| `graph/facts.py` | `extract(tree: ast.Module, rel: str) -> FileFacts`; `is_test_path(rel: str) -> bool`; frozen dataclasses `FileFacts(path, literals, constants, constant_uses, configs, tables, registrations, version)` with `to_json()` / `from_json()`, `LiteralUse(text, role, symbol, line)`, `ConstantDef(name, line, members)`, `ConstantUse(name, symbol, line)`, `ConfigRead(key, symbol, line)`, `TableUse(name, mode, symbol, line, evidence)`, `Registration(kind, registry, key, target, line, symbol)`; `FACTS_VERSION` joins the extractor stamp |
-| `graph/fragments.py` | `load_or_parse(root: Path, rel: str, blob: str) -> Fragment`; `blob_hash(data: bytes) -> str`; `cache_status(root) -> dict`, `cache_prune(root, *, older_than_days=30) -> dict`, `cache_clear(root) -> dict`; `Fragment(path, blob, stamp, nodes: list[GraphNode], edges: list[GraphEdge], references: list[dict], facts: FileFacts \| None)` (the shape of `references` is the cache's own) |
-| `graph/history.py` | `mine(root) -> Path \| None`; `cochange(root: Path, path: str, top: int) -> list[tuple[str, float]]` (share, highest first) |
-| `questions.py` | `literal(root, text, *, path=None, match="contains")` (`match`: `exact`, `prefix`, `contains`; the command's default, with neither `--exact` nor `--prefix`, is `contains`), `constant(root, name, *, path=None, candidates=False)`, `table(root, name)`, `config(root, key)`, `tests(root, target, *, depth=2)`, each `-> dict` with `found: bool` (false → exit 1), `text` (ends with the cost line), `rows` (`symbol`, `path`, `line`, `role` or `evidence`) and, where available, `mentions`; usage errors raise `ContextError` (exit 2) |
-| `ranking.py` | `rank(graph: GraphSnapshot, seeds: Mapping[str, float], *, budget: int, edges=DEFAULT_EDGES) -> list[Ranked]` (seeds: node id → weight; cut where the running `Ranked.tokens` would pass `budget`); `Ranked(node_id, name, path, score, tokens)`; `bm25(docs: Mapping[str, str], query, *, top) -> list[tuple[str, float]]`; `ask_seeded(root, question, *, seeds, budget=2000) -> dict` (the shape of `retrieval.ask`); `ranked_map(root, *, seeds=(), budget=1500, refresh=False) -> dict` (the shape of `repo_map`) |
-| `usage.py` | `record_miss(root, question, *, ran, wanted, fallback, target, expect=(), session="", agent="") -> dict` (`id`, `target`, `text`); `misses(root, *, since: date \| None) -> list[dict]`; `export_misses(root, out, *, labelled_only=False) -> int`; `report(root, *, by="session", since=None) -> dict` (`groups`, `text`) |
-| `guard/` | `guard.main(argv) -> int` (console script `ananke-guard`); `core.decide(event: GuardEvent) -> Decision`; `GuardEvent(client, tool, action, cwd, session, agent, path, pattern, command, graph_command, target, raw)` with `action` one of `read`, `ranged_read`, `search`, `edit`, `graph`, `miss`, `other`; `Decision(allow, message, count, count_name, mode)`; `clients.parse(client, payload) -> GuardEvent`; `clients.answer(client, decision) -> Answer(exit_code, stdout, stderr)`; `shell.classify(command) -> ShellAction(action, path, pattern, graph_command, target)` |
-| `planner.py` | `plan(root, tasks: Sequence[TaskSpec], top=8, depth=1) -> Plan`; `load_tasks(path) -> list[TaskSpec]`; `work_tool(root, name, args) -> dict` (the `ananke.work.*` tools); `TaskSpec(id, title, seeds, edits, shared)`, `Plan(tasks: PlannedTask(id, edits, watch, scores), conflicts: Conflict(a, b, files, declared), waves, chains)` |
-| `board/store.py` | built: `Board.open(root, *, create=True) -> Board \| None`, `common_dir(root)`, `board_path(root)`, and the methods of §1.2 (below) |
-| `context_enable.py` | `enable(root, *, clients, session_map, local, dry_run, hooks, tool_server, git_hooks, enforce, user)`, `disable(root, *, dry_run=False)`; re-exported by `context.py`, helpers looked up in `context` at call time |
-
-Board store choices: times are Unix seconds (`REAL`); `claims.path` is the primary key (an expired claim is
-replaced, so it stays unique among live claims) and a claim's worktree is its task's; `misses` has an `id`; in
-`ledger` an absent path is stored as `''` so the counter key stays unique, and read back as `null`; opening refuses a
-symbolic link for `ananke/` or any database file and creates nothing outside `<common-git-dir>/ananke/`; switching
-a new database to WAL is retried for up to the busy timeout. Methods: `claim(task, paths, *, worktree, lease_seconds,
-now) -> ClaimResult(ok, claimed, conflicts)` (all or nothing), `release(task, paths=None)`, `handover(task,
-worktree)`, `renew(*, worktree | task_id, lease_seconds, now)`, `claims()`, `holder(path)`, `watch`, `watches`,
-`add_plan`, `plan`, `add_task`, `task`, `tasks`, `task_for_worktree`, `count(...)` (upsert), `counters(**where)`,
-`add_miss`, `misses`, `add_unlock`, `unlocked`, `mark_outlined`, `outlined`.
+| `graph/facts.py` | `extract(tree: ast.Module, rel: str) -> FileFacts` (never raises; every collection capped); `is_test_path(rel) -> bool`; frozen dataclasses `FileFacts(path, literals, constants, constant_uses, configs, tables, registrations, imports, version)` with `to_json()` / `from_json()`, `LiteralUse(text, role, symbol, line)`, `ConstantDef(name, line, members, value)`, `ConstantUse(name, symbol, line)`, `ConfigRead(key, symbol, line)`, `TableUse(name, mode, symbol, line, evidence)`, `Registration(kind, registry, key, target, line, symbol)`; `FACTS_VERSION` (`"1"`) joins the extractor stamp |
+| `graph/fragments.py` | `load_or_parse(root, rel, blob) -> Fragment`; `blob_hash(data) -> str`; `cache_status(root)`, `cache_prune(root, *, older_than_days=30)`, `cache_clear(root)`; `Fragment(path, blob, stamp, nodes, edges, references, facts)` |
+| `graph/history.py` | `mine(root) -> Path \| None`; `cochange(root, path, top) -> list[tuple[str, float]]`; `related(...)` (the strength the planner and ranked what-if use) |
+| `questions.py` | `literal(root, text, *, path=None, match="contains")`, `constant(root, name, *, path=None, candidates=False)`, `table(root, name)`, `config(root, key)`, `tests(root, target, *, depth=2)`, each `-> dict` with `found` (false → exit 1), `text` (ends with the cost line), `rows` and, where available, `mentions`; usage errors raise `ContextError` (exit 2) |
+| `ranking.py` | `bm25(docs, query, *, top)`; `rank(graph, seeds, *, budget, edges=DEFAULT_EDGES) -> list[Ranked]` (personalized PageRank by local push; global PageRank when no seed is in the graph; cut where the running token estimate would pass the budget); `ask_seeded(root, question, *, seeds, budget=2000)`; `ranked_map(root, *, seeds=(), budget=1500, refresh=False)` |
+| `insight/whatif.py` | `run(root, changes, depth, *, both, rank=False, top=8, w_hist=None)`; `rank_files(root, changes, *, graph, top, w_hist)`; `backtest(root, commits, depth)`; `backtest_markdown(result)` |
+| `usage.py` | `record_miss(root, question, *, ran, wanted, fallback, target, expect=(), session="", agent="") -> dict` (`id`, `target`, `text`); `misses(root, *, since=None)`; `export_misses(root, out, *, labelled_only=False) -> int`; `report(root, *, by="session", since=None) -> dict` (`groups`, `text`) |
+| `guard/` | standard library and `sqlite3` only. `guard.main(argv) -> int` (console script `ananke-guard`); `core.decide(event) -> Decision`; `GuardEvent(client, tool, action, cwd, session, agent, path, pattern, command, graph_command, target, raw)` with `action` one of `read`, `ranged_read`, `search`, `edit`, `graph`, `miss`, `other`; `Decision(allow, message, count, count_name, mode)`; `clients.parse(client, payload)`; `clients.answer(client, decision) -> Answer(exit_code, stdout, stderr)`; `shell.classify(command) -> ShellAction`; `settings.load(root) -> Settings` |
+| `planner.py` | `plan(root, tasks, top=8, depth=1, *, w_hist=None) -> Plan`; `load_tasks(path)` (JSON or YAML); `tasks_from_data(data)`; `plan_text(plan)`; `work_tool(root, name, args)` (the `ananke.work.*` tools); `TaskSpec(id, title, seeds, edits, shared)`; `Plan(tasks, conflicts, waves, chains, notes, road)` with `road` `"ranking"` or `"graph"` and `to_json()` |
+| `board/store.py` | `Board.open(root, *, create=True, busy_timeout_ms=...)`, `common_dir(root)`, `board_path(root)`; `claim(task, paths, *, worktree, lease_seconds, mode, now) -> ClaimResult(ok, claimed, conflicts)` (all or nothing), `release`, `handover`, `renew`, `claims`, `holder`, `watch`, `watches`, `add_plan`, `plan`, `add_task`, `task`, `tasks`, `task_for_worktree`, `count`, `counters`, `add_miss`, `misses`, `add_unlock`, `unlocked`, `mark_outlined` / `outlined` (with `agent=`), `set_last_refusal` / `last_refusal` |
+| `context_enable.py` | `enable(root, *, clients, session_map, local, dry_run, hooks, tool_server, git_hooks, enforce, user)`, `disable(root, *, dry_run=False, user=False)`; re-exported by `context.py` |
 
 ## 2. Commands
 
-Conventions as elsewhere: `--json` prints the result model; errors go to stderr as `error: <message> (<code>)`.
-Exit statuses: **0** done, **1** an outcome a script must detect (named per command), **2** usage or unreadable
-input. `--project PATH` (default `.`) on every command.
+Conventions as elsewhere: `--json` prints the result; errors go to stderr as `error: <message> (<code>)`. Exit
+statuses: **0** done, **1** an outcome a script must detect (named per command), **2** usage or unreadable input.
+`--project PATH` (default `.`) on every command.
 
-### 2.1 New `ananke context` questions (A)
+### 2.1 Questions (A)
 
 | command | answers | exit 1 when |
 |---|---|---|
-| `context literal TEXT [--path P] [--exact\|--prefix]` | every symbol that raises, compares, passes or registers the string, with its role and `path:line`; then text-only mentions (as `callers` does) | nothing found |
-| `context constant NAME [--path P] [--candidates]` | where the constant is defined, its members, who uses it (resolved), and with `--candidates` the literals of the same shape used in the same package but not listed (the "not yet listed" question) | no such constant |
-| `context table NAME` | symbols that read and write the SQL table, with evidence | no such table |
-| `context config KEY` | symbols that read the config key or environment variable | nothing found |
-| `context tests NAME\|FILE [--depth 2]` | test functions that reach the symbol or file through calls/imports, nearest first, with the chain | no test reaches it |
-| `context ask QUESTION [--seed NAME\|FILE]... [--budget N]` | as today, but candidates come from BM25 over names, docstrings, literals and constants, then **seeded ranking** (personalized PageRank from the candidates and `--seed`s over calls, imports, inherits, `uses_*` edges) fills the budget | no candidate |
-| `context map [--rank] [--seed ...]` | as today; with `--rank`, files and symbols ordered by importance (from the seeds, else global), and Rust crates listed | — |
+| `context literal TEXT [--path P] [--exact\|--prefix] [--json]` | every symbol that raises, compares, passes or registers the string, with its role and `path:line`; then text-only mentions. Default match: the string contains TEXT | nothing found |
+| `context constant NAME [--path P] [--candidates] [--json]` | where an upper-case module name is defined and what it holds, its members, who uses it (resolved), text mentions; with `--candidates`, strings of the members' shape in the definition's top folder that it does not list (and whether another constant lists them) | no such constant |
+| `context table NAME [--json]` | code that writes and reads the SQL table, with the SQL as evidence (writers and readers alternate) | no such table |
+| `context config KEY [--json]` | code that reads the config key or environment variable, then the code that calls those readers | nothing found |
+| `context tests NAME\|FILE [--depth 2] [--json]` | test functions that reach the symbol or file through resolved calls or by-name uses in test files, nearest first, with `depth` and the chain | no test reaches it |
+| `context ask QUESTION [--seed NAME\|FILE]... [--budget N] [--json]` | the best matching symbols with their source, then what calls them and what they call, within the budget (below) | no candidate |
+| `context map [--rank] [--seed ...] [--budget N]` | as before; with `--rank`, files and symbols ordered by PageRank (from the seeds, else global), and Rust crates listed | — |
 
 Every answer ends with one line naming its cost: `(~N tokens; reading the files would be ~M)`.
+
+How the answers are ordered: `literal` puts the same string before longer ones, code before tests, registrations
+and raises first, then text mentions; `constant` lists the definitions first, then resolved users (own file, through
+imports, through the module name, or by name when only one file defines it); `table` shows writers and readers
+**alternately**, and has no option to show only one kind; `config` follows each direct reader with the code that
+calls it; `tests` ranks by depth, resolved before by-name, aims at code rather than a namesake in a test file, and
+also takes a constant (the tests that use it, then the tests that reach its users). Every command also takes words
+instead of a name and answers for the name they describe best (word overlap on identifier parts, a light plural
+stem, a stop list of question words).
+
+**How `ask` ranks.** One document per symbol, scored with BM25 over weighted fields: name (×3), docstring (×1.5),
+path (×0.4), body (×1: the symbol's own lines and decorators, including whole code names and quoted strings) and
+facts (×2). Every module-level upper-case constant is a document of its own (`constant:<path>:<NAME>`). From the
+best 60: tests count half unless the question asks about tests; constants count ×1.5 when the question says list or
+constant; a code name the question writes whole is its subject (×0.35 when the question asks who uses, tests or
+calls it). The best 10, plus every `--seed` (60 % of the restart mass), seed a personalized PageRank over calls,
+imports and inheritance; the graph adds 0.3 × its normalised score, but only for questions in plain words or with
+seeds (it measurably hurt questions that name a code name or a string). Passages are shown only for candidates
+scoring at least half of the best. With `--seed`, `diagnostics.seeds` and `seeds_not_found` are added to the JSON.
+The weights were chosen on development question sets and checked on held-out sets; none is keyed by a project.
 
 ### 2.2 Misses and usage (D)
 
 `ananke context miss QUESTION [--ran CMD] [--wanted TEXT] [--fallback CMD] [--target PATH|NAME] [--expect NAME]...`
-Records a miss in the board, prints `miss recorded; <target or "your last refused action"> is unlocked for this
-session`, exit 0. The unlock itself is written by the guard hook, which sees the command (it carries the session and
-agent ids); outside a hooked session the command only records. Exit 2 when QUESTION is empty or longer than 400
-characters.
+records a miss in the board and prints `miss recorded; <target or "your last refused action"> is unlocked for this
+session`, exit 0. The unlock itself is written by the guard, which sees the command go by with the session and
+agent ids; run by hand outside a hooked session, the command only records (the message is the same). Outside a git
+repository nothing is recorded, and it says so (exit 0: nothing is locked there either). Exit 2 when QUESTION is
+empty or longer than 400 characters.
 
-`ananke context misses [--since DATE] [--json]` lists misses (question text included, as the agent wrote it).
+`ananke context misses [--since YYYY-MM-DD] [--json]` lists misses, one line each: `#id  question  [target]`.
 `ananke context misses export OUT.json [--labelled-only]` writes them as eval cases
-(`{"question", "expect", "class": "miss"}`); a miss without `--expect` is written with an empty `expect` and is not
-scored until labelled.
+(`{"question", "expect", "class": "miss"}`); a miss recorded without `--expect` is written with an empty `expect`
+and is not scored until labelled. It prints `N cases written to OUT.json`.
 
-`ananke context usage [--by session|agent|worktree|day] [--since DATE] [--json]` prints, per group: graph calls by
-command, whole reads (refused / allowed / after outline), ranged reads, code-name searches (refused / after miss),
-text searches, misses, hook failures, and the **graph share** = graph calls ÷ (graph calls + whole reads + code-name
-searches). Exit 0.
+`ananke context usage [--by session|agent|worktree|day] [--since YYYY-MM-DD] [--json]` prints, per group: graph
+calls by command, whole reads (refused / allowed / after outline / after miss), ranged reads, code-name searches
+(refused / after miss), text searches, edits, misses the hooks saw, hook failures, and the **graph share** = graph
+calls ÷ (graph calls + whole reads + code-name searches), every whole read and code-name search counted whether
+refused or not. A last line gives `misses recorded in the board: N` (the command-line `miss` carries no session).
+Exit 0.
+
+Ledger events: `graph_call` (name = the command), `read_refused`, `read_allowed`, `read_after_outline`,
+`read_unlocked`, `read_advised`, `ranged_read`, `search_refused`, `search_unlocked`, `search_advised`,
+`text_search`, `edit`, `edit_refused`, `edit_advised`, `miss`, `hook_failure` (name = the exception class;
+`GuardTimeout` past 120 ms).
 
 ### 2.3 Planner and claims: `ananke work` (C)
 
-`ananke work plan TASKS.(json|yaml) [--top 8] [--depth 1] [--write]`
+`ananke work plan TASKS.(json|yaml) [--top 8] [--depth 1] [--w-hist W] [--write] [--json]`
 
 Input: `{"tasks": [{"id": "T1", "title": "...", "seeds": ["path/or/Symbol", ...], "edits": ["path", ...]?,
-"shared": ["CHANGELOG.md"]?}]}`. For each task the planner scores every file:
-`score = max(seed files = 1.0, graph reach (whatif, both directions, depth --depth) × confidence,
-co-change share × w_hist)`, where `w_hist` is set per repository from `graph whatif --backtest` (0 when history is
-squash-merged and the backtest shows co-change below the graph walk). **Predicted edits** = declared `edits` ∪ the
-top `--top` files above 0.3; **watch** = the rest of the reach. Two tasks **conflict** when their predicted edits
-intersect outside the files both list as `shared`. Output: per task its edits, watch and score per file; the
-conflict pairs with the files; **waves** (greedy colouring: no two conflicting tasks in one wave); **chains**
-(conflicting tasks in order). `--write` stores the plan in the board. Exit 0; 1 when a task's declared edits
-conflict with another task's declared edits (no wave can hold both); 2 on input errors.
+"shared": ["CHANGELOG.md"]?}]}`.
+
+- **Prediction.** Each file's score is the ranked what-if score: a noisy-or of graph ties within `--depth` (both
+  directions) and co-change strength × `w_hist`. When the ranking cannot run, the plain graph walk is used (no
+  history) and the plan says so (`road`).
+- **History weight.** `--w-hist W` if given; else `ranked_weight` from `.ananke/context/backtest.json` (write it with
+  `ananke graph whatif --backtest 30 --json -o .ananke/context/backtest.json`); else 1.0. The plan says which. On a
+  repository with very little history, every file looks as if it changes with every other; use `--w-hist 0` there.
+- **Predicted edits** = the declared edits, the seed files, then the best `--top` other files scoring at least 0.3.
+  Everything else reached is **watch**. Scores are kept per file.
+- Seeds can be paths or symbols. A seed path the graph does not parse (a document, say) still stands for itself. A
+  task with no seed and no declared edits (or only seeds the graph does not know) is planned alone, in a wave of
+  its own, and a note says so.
+- **Conflicts**: predicted edits that intersect outside the files both tasks list as `shared`. **Waves**: greedy
+  colouring in input order, no two conflicting tasks in one wave. **Chains**: the connected groups of conflicting
+  tasks, in order.
+- Every plan's first note: `predicted files are likely, not certain: claims and ananke work check (the git hooks)
+  keep edits disjoint, not this plan`.
+- `--write` stores the plan and its tasks (and their watches); a task already on the board keeps its state and
+  worktree. Exit 0; 1 when two tasks' declared edits conflict; 2 on input errors.
 
 | command | effect | exit 1 when |
 |---|---|---|
-| `work claim TASK (--files P... \| --from-plan) [--worktree PATH] [--lease 4h] [--add P...]` | claims the files for the task atomically (all or nothing) and binds the task to the worktree (default: the current one) | any file is held by another live claim: prints `P is claimed by TASK2 (worktree W, until HH:MM)` per file |
-| `work release TASK [--files P...]` | frees the task's claims (or some) | — |
-| `work list [--json]` | tasks, worktrees, claimed files, lease ends, watches | — |
-| `work check [TASK] [--staged \| --base REF]` | compares the real change (staged files, or `git diff --name-only REF...HEAD` plus uncommitted) with the task's claim (default: the task bound to this worktree) | a changed file is outside the claim; lists each with its holder if any |
-| `work handover TASK --to WORKTREE` | moves the task and its claims to another worktree in one transaction | — |
+| `work claim TASK (--files P... \| --from-plan) [--worktree PATH] [--lease 4h] [--add P...]` | claims the files for the task, all or nothing, and binds the task to the worktree (default: this one). `--add` and `--files` are the same set; claiming again renews. `--lease` takes `90s`, `30m`, `4h`, `2d` | a file is held by another live claim: `P is claimed by TASK2 (worktree W, until HH:MM)` per file; or this worktree already holds another live task |
+| `work release TASK [--files P...]` | frees the task's claims, or some; releasing the last one sets the task `released` | — |
+| `work list [--json]` | tasks, their state and worktree, claimed files with lease ends, watches | — |
+| `work check [TASK] [--staged \| --base REF] [--json]` | compares the real change with the task's claim (default: the task bound to this worktree). `--staged`: the staged files; `--base REF`: `REF...HEAD` plus uncommitted; neither: every uncommitted change (staged, unstaged, untracked) | a changed file is outside the claim: each is listed as `(held by T2)`, `(free)` or `(leaves the repository)` |
+| `work handover TASK --to WORKTREE` | moves the task and its claims to another worktree in one transaction | the target worktree already holds a live task |
 
-Without a board, or when the worktree has no bound task, `work check` prints `no claim for this worktree` and exits
-0: claims are opt-in per repository.
+Rules: a worktree holds **one live task**. Paths are repository-relative; `..`, an absolute path elsewhere, or a path
+through a link that leaves the repository is refused (`PATH_ESCAPE`, exit 2). A task id is one word of letters,
+digits and `._:/@+-` (at most 100). A worktree that is not one of this repository's is refused
+(`WRONG_REPOSITORY`, exit 2). A rename counts as both paths. File names come from git's `-z` output, are never
+passed to a shell, and are shown C-escaped when not printable. Without a board, or when the worktree has no bound
+task, `work check` prints `no claim for this worktree` and exits 0: claims are opt-in per repository.
 
-### 2.4 Eval gate
+<!-- P7: verify after merge -->
+**A live claim binds everyone.** After the 0.4.0 "first use" change, a file with a live claim is refused to every
+worktree except its holder's, including a worktree with no task of its own (by the guard on an edit, and by `work
+check` and the git hooks on a commit or push); free files stay free for a worktree without a task.
+<!-- /P7 -->
 
-`ananke context eval CASES [--by-class] [--gate RECALL] [--gate-class CLASS=RECALL]...`: as today, plus a per-class
-table (cases may carry `"class"`; with `--by-class` the result gains `by_class: {CLASS: {"cases", "scored",
-"recall"}}`, cases without a class under `unclassified`), and exit **1** when overall recall or a named class is
-below its gate (one `error: ... below the gate ... (GATE_FAILED)` line per failure on stderr). The
-repository ships a synthetic fixture project and question set (`tests/fixtures/graph_first/`) covering every
-class; CI runs the gate on it. Release rule: recall on the accumulated, labelled misses (exported with `misses
-export --labelled-only`) does not fall between releases, and each class built in 0.4.0 meets the acceptance
-number in its work package.
+`ananke work` starts in a small entry module that does not load the rest of the command tree; every other
+`ananke` command goes to the full application.
+
+### 2.4 Eval gate, ranked what-if and backtest
+
+`ananke context eval CASES [--budget N] [--by-class] [--gate RECALL] [--gate-class CLASS=RECALL]...`: as before,
+plus a per-class table (cases may carry `"class"`; with `--by-class` the result gains `by_class: {CLASS: {"cases",
+"scored", "recall"}}`, cases without a class under `unclassified`), and exit **1** when overall recall or a named
+class is below its gate (one `error: ... below the gate ... (GATE_FAILED)` line per failure on stderr). A malformed
+`--gate-class` exits 2. Existing JSON keys are unchanged. The repository ships a synthetic fixture project and
+question set (`tests/fixtures/graph_first/`) covering every class.
+
+`ananke graph whatif --change X [--depth N] [--both] --rank [--top 8]` adds `ranked` to the result: the seed files
+first, then up to `--top` other files scoring at least 0.3, each with `score`, `graph` (noisy-or over impacted
+symbols, 0.3 each × confidence) and `cochange` (recency-weighted strength, normalised among source files). In 0.4.0
+the ranked list is in the JSON report (`--json`) only; the text report is the same as without `--rank`.
+
+`ananke graph whatif --backtest N [--depth D] [--json] [-o FILE]` replays the last N commits that changed several
+source files and measures the prediction; `-o` writes the report. The text gains two lines beside the existing four:
+`co-change top 8 (history before each commit)` and `ranked top 8 (graph + co-change weight W)`, and a
+`by co-change weight` line. JSON gains `cochange_recall`, `cochange_precision`, `ranked_top`, `ranked_weight`,
+`ranked_recall`, `ranked_precision`, `by_weight`, and per case `cochange_*` and `ranked_*`. Co-change for each
+commit uses only the commits before it. `ranked_weight` is the weight with the best F1 among 0, 1, 3 and 5 **on the
+same commits** (in-sample), which the report's limits say.
+
+### 2.5 Cache commands
+
+`ananke context cache status` prints JSON: `mode`, `reason`, `path`, `writable`, `stamp`, `fragments`,
+`current_stamp`, `bytes`, `damaged`, `index_entries`, `packs`, `pack_bytes`, and `worktree` (`graph_bytes`, `names`,
+`last_build`). `cache prune [--older-than 30d]` removes fragments not used for that long (by the later of last use
+and file time) and returns `removed`, `packs_removed`, `bytes`, `kept`. `cache clear` removes
+`<common-git-dir>/ananke/cache/` (every version); graphs are rebuilt on the next question. Outside git all three
+report `mode: fallback` and exit 0.
 
 ## 3. Enforcement (D)
 
@@ -223,115 +329,286 @@ number in its work package.
 
 `ananke-guard CLIENT` is a second console script that imports only the standard library (and `sqlite3`). It reads
 the client's hook JSON on stdin, decides, writes the client's answer, and records counters in the board. It never
-builds or loads `graph.json`; it reads `.ananke/context/names.txt` and the board.
+builds or loads `graph.json`; it reads `.ananke/context/names.txt`, the settings and the board.
 
 Decisions, in order:
 
-1. Anything fails → **allow**, count `hook_failure`.
+1. Anything fails → **allow**, count `hook_failure`. The guard stops its own work at 120 ms and allows.
 2. Not in a git worktree, `enforce = off`, or the path matches `exempt` → allow.
-3. `ananke context outline P` / `symbol` / `callers` / `literal` / ... (shell or tool-server call) → allow; count the
-   graph call; for `outline`, mark `P` outlined for this session.
-4. `ananke context miss ... [--target T]` → allow; write an unlock for T (or for this agent's last refusal).
-5. **Read** (Read tool without range, or shell `cat P`, `less P`, `bat P`; not `head`, `tail`, `sed -n a,bp`, `awk
-   'NR>=..'`, which are ranged) of a source file over `read_limit` lines, not outlined this session, not unlocked →
-   **refuse**:
+3. A graph command (`ananke context outline P`, `symbol`, `callers`, `literal`, `constant`, … as a shell command or a
+   tool-server call) → allow; count the graph call; for `outline`, mark `P` outlined for this session and agent.
+   Graph commands count in any git worktree, so the first `outline` already marks. An `outline` run outside the
+   hooked session (in a terminal the hooks do not see) does not mark anything for the session.
+4. `ananke context miss ... [--target T]` → allow; write an unlock for T (or for this agent's last refusal) for 30
+   minutes.
+5. **Read** (the Read tool without a range, or shell `cat`, `less`, `more`, `bat`, `batcat`; not `sed -n a,bp` or
+   `awk 'NR>=..'`, which are ranged) of a source file over `read_limit` lines, not outlined this session, not
+   unlocked → **refuse**:
    ```
    ananke: P has N lines. Run `ananke context outline P` first (about T tokens instead of M), then read the lines you need with a range.
    If the outline does not help: ananke context miss "<what you need>" --target P   — then read it.
    ```
-6. **Search** (Grep tool, or shell `grep`, `rg`, `git grep`, `ag`) whose pattern is exactly a symbol name in
-   `names.txt` (optionally with `def `/`class ` or a trailing `(`), not unlocked → **refuse**:
+   T is estimated from the file's definition lines, M = (characters + 3) ÷ 4. A big file with no definition line
+   is allowed (an outline would show nothing).
+   <!-- P7: verify after merge -->
+   `head` and `tail` count as ranged reads, except that after the 0.4.0 "first use" change a `head -n`/`tail -n`
+   whose count is above `read_limit` counts as a whole read.
+   <!-- /P7 -->
+6. **Search** (the Grep tool, or shell `grep`, `egrep`, `fgrep`, `rg`, `ag`, `ack`, `git grep`) whose pattern is
+   exactly a name in `names.txt` (optionally with `def `/`class ` or a trailing `(`), not unlocked → **refuse**:
    ```
    ananke: NAME is a symbol here. Run `ananke context callers NAME` (who uses it) or `ananke context symbol NAME` (its source).
    If that does not answer: ananke context miss "<your question>" --target NAME   — then search.
    ```
-   A pattern that is an upper-case constant in the graph is refused the same way with `ananke context constant
-   NAME`. A quoted string or plain words are allowed; when the literal index has the string, the allow carries the
-   hint `also: ananke context literal "TEXT"` where the client can show it.
+   An upper-case name in `names.txt` is refused with the constant command instead:
+   ```
+   ananke: NAME is a constant here. Run `ananke context constant NAME` (where it is defined, its members and who uses it).
+   If that does not answer: ananke context miss "<your question>" --target NAME   — then search.
+   ```
+   A quoted string or plain words are allowed. (The first specification also asked for an `also: ananke context
+   literal "TEXT"` hint on such an allowed search; it is not built in 0.4.0.)
 7. **Edit/Write** (Edit, Write, MultiEdit, NotebookEdit, apply_patch, create) of a path, when this worktree's task
    has claims: outside the claim and held by another task → **refuse**:
    ```
    ananke: P is claimed by TASK2 (worktree W, until HH:MM). Your task TASK1 owns: <up to 5 paths>, ...
    Ask the coordinator to hand it over, or plan the change for after TASK2.
    ```
-   outside the claim and free → **refuse**:
+   (`, ...` appears only when the task owns more than five.) Outside the claim and free → **refuse**:
    ```
    ananke: P is not in TASK1's claim. If it belongs to this task: ananke work claim TASK1 --add P   — then edit.
    ```
    No board or no task for this worktree → allow.
-8. Otherwise allow; count the action (whole read / ranged read / text search) in the ledger. In `advise` mode the
-   refusals are recorded and printed where the client shows a message, and the action is allowed.
+8. Otherwise allow; count the action (whole read / ranged read / text search / edit). In `advise` mode refusals
+   are counted as `*_advised` and the message is shown where the client shows one; the action is allowed.
 
-Answer time: measured from process start to exit, at most 150 ms on a warm cache (P95 over the guard benchmark);
-the guard aborts its own work at 120 ms and allows.
+P is always repository-relative. When the session does not run in the worktree's top folder (a sub-folder, or
+another repository's worktree), every command in a refusal text gets ` --project <worktree>` so it works from
+there, and the guard reads `--project` back when the agent runs it.
+
+Where the guard writes: graph commands and misses are counted in any git worktree. Reads, searches and edits are
+guarded and counted only where `.ananke/context/names.txt` exists, so a user-level hook never creates a board in a
+repository Ananke was never used in.
+<!-- P7: verify after merge -->
+After the 0.4.0 "first use" change: in a worktree whose graph was never built, a whole read of a big source file is
+refused with the outline message as usual, a guarded search is refused once with the one command that builds the
+graph, the claim check on edits no longer depends on the graph, and every command that builds the graph leaves the
+names file. (Before that change, every read and search was allowed until a graph command such as `outline` or
+`ask` had run once in the worktree; `context map` does not write the names file.)
+<!-- /P7 -->
+
+Subagents: unlocks, last refusals and outline marks are kept per session **and agent**, so a subagent's outline or
+miss does not count for the main agent and the main agent's does not count for subagents. An event without an agent
+id belongs to the session's main agent.
+
+Measured answer time: see [§4](#4-measured).
 
 ### 3.2 What `context enable` writes per client
 
-New flags; without them `enable` does exactly what it does today.
+New flags; without them `enable` does exactly what it did before (its result keys unchanged).
 
 | flag | effect |
 |---|---|
-| `--hooks` | the guard, per client, in the client's project hook file (below) |
+| `--hooks` | the guard, per client, in the client's project hook file (below); written only when `ananke-guard` is on `PATH`, else skipped with a message |
 | `--tool-server` | an `ananke` tool-server entry running `ananke serve-mcp --project .` in the client's project file |
-| `--git-hooks` | `pre-commit` and `pre-push` claim checks (below) |
-| `--enforce` | all three, plus a stronger instruction block that names the read rule and the miss command |
-| `--user` | write to the client's user-level file instead of the project (never without this flag) |
+| `--git-hooks` | `pre-commit` and `pre-push` claim checks (§3.3) |
+| `--enforce` | all three, and a stronger instruction block (replacing the plain one between the same markers) that names the read rule, the `read_limit` and the miss command |
+| `--user` | write the clients' user-level files instead of the project's; refused (`INVALID_REQUEST`) without `--hooks`, `--tool-server` or `--enforce` |
 
-| client | `--hooks` writes | refusal channel | `--tool-server` writes |
+| client | `--hooks` writes | refusal | `--tool-server` writes |
 |---|---|---|---|
-| claude-code | `.claude/settings.json` (`--local`: `.claude/settings.local.json`) `hooks.PreToolUse` matcher `Read\|Grep\|Glob\|Bash\|Edit\|Write\|MultiEdit\|NotebookEdit\|mcp__ananke__.*`, command `ananke-guard claude-code` | exit 2, reason on stderr | `.mcp.json` `mcpServers.ananke` |
-| codex | `.codex/hooks.json` `PreToolUse` (applies to trusted projects only; `enable` says so) | JSON `permissionDecision: "deny"` with the reason | `.codex/config.toml` `[mcp_servers.ananke]` |
-| copilot | `.github/hooks/ananke.json` `preToolUse` | JSON `permissionDecision: "deny"`, `permissionDecisionReason`; the guard always exits 0 (this client blocks on any non-zero exit) | `.vscode/mcp.json` `servers.ananke` |
-| kiro | `.kiro/hooks/ananke-guard.json` Pre Tool Use for `read`, `write`, `shell` | non-zero exit with the reason on stderr; internal errors exit 0 | `.kiro/settings/mcp.json` `mcpServers.ananke` |
-| cursor | `.cursor/hooks.json` `preToolUse`, `beforeShellExecution`, `beforeReadFile` | JSON `permission: "deny"`, `agent_message`; no hook exists before an edit, so claims rely on git hooks there | `.cursor/mcp.json` `mcpServers.ananke` |
-| amazon-q | instructions and tool server only; `--hooks` prints `amazon-q: no first-party deny contract confirmed; skipped` | — | `.amazonq/mcp.json` `mcpServers.ananke` |
+| claude-code | `.claude/settings.json` (`--local`: `.claude/settings.local.json`) `hooks.PreToolUse`, matcher `Read\|Grep\|Glob\|Bash\|Edit\|Write\|MultiEdit\|NotebookEdit\|mcp__ananke__.*`, command `ananke-guard claude-code` | exit 2, reason on stderr; advise mode adds context, never a permission decision | `.mcp.json` `mcpServers.ananke` |
+| codex | `.codex/hooks.json` `PreToolUse`, matcher `Bash\|exec_command\|shell\|apply_patch\|Edit\|Write\|.*ananke.*`; applies to trusted projects only, and `enable` says so | exit 0 with `hookSpecificOutput.permissionDecision: "deny"` and the reason | `.codex/config.toml` `[mcp_servers.ananke]` (an inline `mcp_servers = {…}` is left alone with a message) |
+| copilot | `.github/hooks/ananke.json` `preToolUse` | exit **0** with `permissionDecision: "deny"`, `permissionDecisionReason` (this client blocks on any non-zero exit) | `.vscode/mcp.json` `servers.ananke` (`"type": "stdio"`) |
+| kiro | `.kiro/hooks/ananke-guard.json`, Pre Tool Use for `read`, `write`, `shell` | exit 2, reason on stderr; advise text on stdout | `.kiro/settings/mcp.json` `mcpServers.ananke` |
+| cursor | `.cursor/hooks.json` `preToolUse`, `beforeShellExecution`, `beforeReadFile` | exit 0 with `{"permission": "deny", "agent_message", "user_message"}`; every answer is JSON. No hook exists before an edit, so claims rely on the git hooks there | `.cursor/mcp.json` `mcpServers.ananke` |
+| amazon-q | nothing: `--hooks` prints `amazon-q: no first-party deny contract confirmed; skipped` | — | `.amazonq/mcp.json` `mcpServers.ananke` |
 
-Every entry Ananke writes is identifiable (the command starts with `ananke-guard` or the server key is `ananke` with
-command `ananke`), so `disable` removes exactly it. A file that is not valid JSON/TOML is left alone with
-`SETTINGS_UNREADABLE`, as today. Hooks are read at session start: `enable` prints `start new sessions to pick
-this up`.
+**Not verified against a running client.** No hook adapter was exercised against a live assistant during the 0.4.0
+build. Claude Code's adapter follows that client's documented hook input. For the other four, `enable --hooks`
+prints a note per client, and these points rest on notes, not on a run:
+
+| client | not verified |
+|---|---|
+| codex | the field names of the hook input; whether the reason reaches the model |
+| copilot | the keys of a hook entry (`bash`, `timeoutSec`) and of the input (`toolArgs`, `toolName`, `sessionId`) |
+| kiro | the whole hook input (tool name, input, session, folder) |
+| cursor | the fields of the hook input (`hook_event_name`, `conversation_id`, `workspace_roots`, `command`, `file_path`); reports that `beforeReadFile` does not fire in one of its agent modes |
+
+Every adapter reads several spellings of each field and treats anything it cannot read as `other` (allowed).
+
+With `--user`, the same entries go to the user-level files under `$HOME`. Claude Code keeps its user-level tool
+servers in a file the client manages itself, so that one entry is skipped with the client's own command named. A
+file that is not valid JSON or TOML is left alone with `SETTINGS_UNREADABLE`, and nothing is written. Hooks are read
+at session start: `enable` prints `start new sessions to pick this up`.
+
+**What enable keeps, so disable can undo it.** Per file it changed, `enable` records a hash of what it wrote, a hash
+of the file before, and one way to restore it:
+
+| kind | when | what is kept |
+|---|---|---|
+| `remove` | `enable` created the file | nothing |
+| `splice` | `enable` only inserted text (an instruction block, the TOML server table, appended JSON) | the lengths of the unchanged head and tail, and the whitespace dropped between them |
+| `copy` | `enable` rewrote the file (a JSON file in another layout), **inside git only** | the earlier text, in `<common-git-dir>/ananke/enable-<worktree>.json` (mode 0600 in a 0700 folder) |
+| `structural` | the same, outside git | nothing; `disable` takes out only Ananke's entries |
+
+Outside git the record is `.ananke/enable.json` and holds hashes, lengths and whitespace only. A second `enable`
+rebuilds the bytes from before the first, so one `disable` still goes back to the start.
 
 ### 3.3 Git hooks (any harness)
 
-`--git-hooks` installs, through the existing hook manager in **the common git dir's hooks folder** (fixing today's
-worktree bug: `git rev-parse --git-path hooks`, honouring `core.hooksPath`), and chained with any existing hook:
+`--git-hooks` (and `--enforce`) install claim checks where git reads hooks: the common git dir's `hooks` folder (also
+from a linked worktree), or `core.hooksPath` when the repository's own config sets it. A `core.hooksPath` from the
+global or system config is refused with a message (hooks there would run for every repository). `hooks install`
+uses the same rule, which fixes hooks installed from a linked worktree that git never ran.
 
 | stage | runs | refusal |
 |---|---|---|
-| pre-commit | `ananke work check --staged` | `ananke: these staged files are outside TASK1's claim: P (held by TASK2), Q (free). Claim them (ananke work claim TASK1 --add Q) or unstage them.` exit 1 |
-| pre-push | `ananke work check --base <upstream or origin/HEAD>` | same text for the branch's whole diff; exit 1 |
+| pre-commit | `ananke work check --hook pre-commit` (the staged files) | `ananke: these staged files are outside TASK1's claim: P (held by TASK2), Q (free). Claim them (ananke work claim TASK1 --add Q) or unstage them.` exit 1 |
+| pre-push | `ananke work check --hook pre-push` (the branch against its upstream, else `origin/HEAD`) | the same for the branch's whole diff; exit 1 |
 
-No claim for the worktree → exit 0. `git commit --no-verify` still works (git's own escape hatch); the ledger
-cannot see it, `work check` at merge time can.
+- **Fails open, fails closed.** The check fails **open** on its own errors (a broken board, git failing, no upstream
+  to compare with, `ananke` not on `PATH`): it prints `ananke: could not check the claim (...); going ahead` on
+  stderr and the commit or push goes ahead. It fails **closed** (exit 1) only on a real finding.
+- Scripts: shebang first, then `# ananke-managed-hook`; no path or caller text inside; the backup is found from
+  `"$0"`. Managed hooks of the older layout (marker first) are still recognised.
+- Someone else's hook is chained: kept as `<stage>.ananke-backup` and run first, and its failure stops the commit.
+  When a backup already exists or a link is in the way, that stage is skipped with a message. `disable` (and
+  `hooks uninstall`) rename the original back: same bytes, same mode. A hooks folder, hook or backup that is a
+  symbolic link is never written through.
+- With `hooks install`'s full hook already there, `--git-hooks` leaves it and turns on a `claim-check` entry in its
+  pre-commit and pre-push stages (a flag in `<common-git-dir>/ananke/hooks.json`); without the flag those stages
+  run exactly what they ran before.
+- No claim for the worktree → exit 0. `git commit --no-verify` still works (git's own escape hatch); the ledger
+  cannot see it, and `work check` at merge time can.
 
 ### 3.4 Tool server additions
 
-`ananke.context.literal`, `.constant`, `.table`, `.config`, `.tests`, `.ask`, `.miss`, `.usage`;
-`ananke.work.plan`, `.list`, `.check` (read-only), `ananke.work.claim`, `.release`, `.handover` (only with
-`--allow-mutations`). Existing tools unchanged. The names live in `mcp/tools.py` (`GRAPH_FIRST_READ_ONLY_TOOLS`,
-`GRAPH_FIRST_MUTATION_TOOLS`) and join the shared permission map in the JSON-RPC server (`mcp/jsonrpc.py`
-`PERMISSIONS`), which is what MCP clients speak.
+Read-only: `ananke.context.literal`, `.constant`, `.table`, `.config`, `.tests`, `.ask`, `.miss`, `.usage`;
+`ananke.work.plan`, `.list`, `.check`. Mutation (only with `serve-mcp --allow-mutations`): `ananke.work.claim`,
+`.release`, `.handover`. Existing tools unchanged. Both the JSON-RPC server and the older action protocol list and
+gate them. `ananke.work.plan` takes `tasks` as JSON text or a file inside the project and never writes the board.
 
 ### 3.5 `disable`
 
-Removes, for every client: the instruction block (today), our SessionStart hook (today), our guard hook entries,
-our `ananke` tool-server entries, our managed git hook lines (restoring a chained original), our exclude lines.
-It leaves the shared cache and the board (data, not configuration); `ananke context cache clear` and `ananke work
-release --all` remove those. `disable --dry-run` lists what it would remove.
+`ananke context disable [--dry-run] [--user]` removes, for every client: the instruction block, the SessionStart
+hook, the guard hook entries, the `ananke` tool-server entries, the claim-check git hooks (restoring a chained
+original), the claim-check flag, and the exclude lines. A file that `enable` wrote and nobody changed since is put
+back byte for byte (or removed when `enable` created it, with the folders it created); otherwise only Ananke's
+entries are taken out.
 
-## 4. Limits
+- **A closed list.** Every write, removal and folder removal goes through one gate that allows only the files
+  `enable` documents (the clients' hook, server and instruction files, `.claude/settings(.local).json`,
+  `CLAUDE.local.md`, `.git/info/exclude`) and, with `--user` or a trusted record saying `enable --user` wrote them,
+  the user-level files. A recorded entry naming anything else is reported as `ignored: not a file enable writes`
+  and left alone. Nothing is written through a link.
+- **User-level files.** Touched only when the record, read from the common git dir and private to this user, says
+  `enable --user` wrote them, or when you pass `--user`. When an untrusted record says so, `disable` leaves them and
+  says to run `ananke context disable --user`.
+- `--dry-run` lists and changes nothing. (It can list a block removal for a file it also lists as put back; the
+  real run does only the restore.)
+- It leaves the shared cache and the board, which are data, not configuration. Remove them with
+  `ananke context cache clear` and `ananke work release TASK` for each task (`work release --all` is not built in
+  0.4.0).
 
-- Python is extracted fully; JavaScript/TypeScript and Rust get symbols and calls as today, and literals and
-  constants only for Python in 0.4.0.
-- Literals: only the roles listed in 1.1; a string built at run time (f-strings, concatenation) is not a literal
-  node; text mentions still show it.
+## 4. Measured
+
+Every figure below was measured during the 0.4.0 build. Figures from private repositories are given only as
+aggregates or ranges over "private repositories used for measurement"; their question sets are not published.
+
+**Recall on the synthetic fixture** (`tests/fixtures/graph_first/eval.json`, 49 questions, expected symbol in the
+first 3), measured for this page on commit `af1a7c1`:
+
+| class | cases | `ask` before 0.4.0 work | `ask` 0.4.0 | question commands 0.4.0 |
+|---|---:|---:|---:|---:|
+| config | 6 | 1.000 | 1.000 | 1.000 (`config`) |
+| doc | 6 | 1.000 | 1.000 | — |
+| dynamic | 6 | 1.000 | 1.000 | 1.000 (`literal`) |
+| list | 6 | 0.250 | 1.000 | 1.000 (`constant`, `tests`) |
+| sql | 6 | 0.833 | 1.000 | 1.000 (`table`) |
+| string | 7 | 0.714 | 1.000 | 1.000 (`literal`) |
+| task | 6 | 0.833 | 1.000 | — |
+| tests | 6 | 1.000 | 1.000 | 1.000 (`tests`) |
+| **all** | 49 | **0.827** | **1.000** | |
+
+`ask` 0.4.0 used 8,009 tokens for all 49 answers against 78,944 for reading every file that holds a question word
+(saving 0.899). The fixture is small (17 files) and its questions share words with the code, so it is a regression
+gate, not evidence of quality on real code. The "before" column was measured on the commit that added the fixture.
+
+**Recall on real questions** (mined from what agents searched for; expected symbol among the first 3 rows):
+
+| measure | before | 0.4.0 | target | met |
+|---|---:|---:|---:|---|
+| string facts through `literal`, private repositories (20 questions) | 0.15 | 1.000 | 0.85 | yes |
+| lists through `constant`/`tests`, private repositories (15) | 0.00 | 0.911 | 0.80 | yes |
+| config through `config`, private repositories (7) | 0.29 | 1.000 | 0.80 | yes |
+| tests through `tests`, private repositories (20) | 0.075 | 0.600 | 0.60 | yes, at the line |
+| SQL tables through `table`, private repositories (32 questions) | — | 0.885 | 0.75 | yes |
+| SQL tables through `table`, Ananke's own repository (8 questions) | — | 1.000 | 0.75 | yes |
+| every class through `ask`, private repositories, per repository | 0.12–0.31 | 0.56–0.77 | 0.55 overall | yes (0.645 over all 91 questions) |
+| `task` class through `ask`, a held-out hand-written set on Ananke (10) | 0.45 | 0.90 | 0.70 | yes |
+
+SQL tables: a name counts as a table only when a `CREATE TABLE` string in the tree declares it. Every loss at top 3
+is a question with two or three expected names, because `table` lists writers and readers alternately and has no
+option to show only one kind; all expected names were within the first 6 rows. The tests class: when several tests
+call the target directly, the order among them is path order. The other figures in this table were measured on
+commits `30bc848` (facts), `481e3de` (ranking) and `af1a7c1` (tables).
+
+**Prediction** (the last 30 multi-file commits of each repository, each commit one task seeded with its first file;
+co-change from the commits before each one only):
+
+| measure | baseline (graph walk, depth 1, both directions) | 0.4.0 | target | met |
+|---|---|---|---|---|
+| ranked `whatif` top 8, private repositories | recall 0.26–0.65, precision 0.05–0.06 | recall 0.20–0.29, precision 0.115–0.174 (best weight, in-sample) | precision ≥ 0.15 at recall ≥ 0.30 | **no** |
+| ranked `whatif` top 8, Ananke | recall 0.45, precision 0.08 | recall 0.37, precision 0.163 | same | yes |
+| planner, default weight 1, private repositories | as above | recall 0.15–0.29, precision 0.10–0.16 | same | **no** |
+| planner, default weight 1, Ananke | as above | recall 0.37, precision 0.153 | same | yes |
+
+Precision roughly doubles against the graph walk; recall falls because at most 8 files are kept. The planner's
+prediction is a likelihood, which every plan says; claims and `work check` keep edits apart. Measured on commits
+`481e3de` and `722f531`.
+
+**Speed**:
+
+| measure | before | 0.4.0 | target | met |
+|---|---:|---:|---:|---|
+| one-line edit, then `outline`, Ananke (load 22–26) | 2.78–2.90 s | 0.77–0.79 s | ≤ 1.0 s | yes |
+| first `outline` in a new worktree, cache warm, Ananke | 3.23–4.08 s | 0.78–1.21 s (median 0.98) | ≤ 1.2 s | 2 of 3 runs |
+| the same two, private repositories | 2.09–3.05 / 2.45–3.44 s | 0.63–0.89 / 0.94–1.11 s | ≤ 1.0 / 1.2 s | yes |
+| per-worktree `.ananke/`, Ananke | 10.6 MB | 8.6 MB | ≤ 10 MB | yes |
+| guard, process start to exit, 1,000-event replay on a copy of Ananke | — | P50 57.2 ms, P95 70.7 ms | P50 ≤ 60, P95 ≤ 150 ms | yes |
+| guard, synthetic replay | — | P50 50.0 ms, P95 61.1 ms (an earlier run at higher load: P50 62.7 ms) | same | yes in the last run |
+| `work claim` / `work check --staged`, a copy of Ananke, through the full command tree | — | 343–437 / 364–399 ms | ≤ 300 ms | no |
+| the same through `ananke work` (its own entry), as shipped | — | median 97 / 114 ms | ≤ 300 ms | yes |
+| `ask`, warm, new question, Ananke | 0.77 s | 0.74–0.75 s | ≤ 1.0 s | yes |
+| question commands, warm, whole process, Ananke | — | 0.38–0.62 s | ≤ 0.8 s | yes |
+
+Both guard replays refused no ranged read and no plain-text search. The claim and check times were measured for
+this page on commit `af1a7c1` at load 16; the others on commits `4e0dd5f` (cache), `10afda0` (guard), `30bc848`
+(questions) and `481e3de` (`ask`), at the loads given in brackets where known.
+
+## 5. Limits and known gaps
+
+- Python is extracted fully. JavaScript, TypeScript and Rust get symbols and calls as before; **facts (literals,
+  constants, config, tables, registrations) are Python only**, and not for notebooks.
+- Facts are kept beside the graph, not as graph nodes and edges, so `callers`, `map` and `whatif` do not see them.
+- Literals: only the roles above; a string built at run time (f-strings, concatenation) is not a literal fact; text
+  mentions still show it.
 - Resolution is unchanged: dispatch through values, `getattr` and attribute calls on unknown types stay "not
-  resolved (text only)"; registrations by decorator call or dict table are the exception.
-- The planner predicts; it is measured by `graph whatif --backtest` and shown with its precision. Files changed
-  together are not always dependent, so recall has a ceiling below 1. Semantic conflicts between disjoint file sets
-  are not detected.
+  resolved (text only)". A call through a module object looked up at call time (`mod._name(...)` where `mod` is
+  bound inside a function) resolves to nothing in `callers`; `ask` usually finds such callers through body text.
+  Registrations by decorator call or dict table are recorded as facts.
+- `table` alternates writers and readers and has no option to show one kind.
+- `whatif --rank` shows the ranked list in JSON only.
+- The planner predicts; on the private repositories measured it missed its precision and recall target. Files
+  changed together are not always dependent, so recall has a ceiling below 1. Semantic conflicts between disjoint
+  file sets are not detected. Plans stored with `--write` record watches, which nothing uses yet.
+- `work release --all` is not built.
+- The literal hint on an allowed search is not built.
 - Claims are advisory where a client has no pre-edit hook (Cursor, Amazon Q) and when `--no-verify` is used; `work
   check` before merge is the backstop.
 - The guard recognises common shell read and search forms; a determined script (`python -c "open(...)"`) is not
   parsed. The goal is the default path, not a sandbox.
 - The ledger counts what passes through hooks; sessions without hooks are invisible to it.
+- Four of the five hook adapters rest on unverified notes (§3.2); none was run against a live client.
+- Not examined in the build: Windows (link checks are skipped there), repositories with submodules or sparse
+  checkouts, very long histories (only the last 5,000 commits are mined).

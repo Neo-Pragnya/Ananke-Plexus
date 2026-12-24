@@ -10,6 +10,88 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — [SemVer](ht
 
 ---
 
+## [0.4.0] — unreleased (prepared, not tagged)
+
+Graph-first reading and parallel work: the code graph answers more of what coding agents ask, is shared across
+worktrees, and can be made the way agents read code; parallel agents get a planner, a claims board and git checks.
+Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving tokens, Code graph.
+
+### Added
+- **Questions the graph answers** (Python; facts kept per file beside the graph):
+  - `ananke context literal TEXT [--exact|--prefix] [--path P]`: code that raises, compares, passes or registers a
+    string (an error reason, an event type), with its role, then text mentions.
+  - `ananke context constant NAME [--candidates] [--path P]`: where an upper-case module name is defined, what it
+    holds, its members and who uses it; `--candidates` lists strings of the members' shape in the package that it
+    lacks.
+  - `ananke context table NAME`: code that writes and reads a SQL table, with the SQL as evidence.
+  - `ananke context config KEY`: code that reads a setting or environment variable, and what calls it.
+  - `ananke context tests NAME|FILE [--depth 2]`: tests that reach a symbol, file or constant, nearest first.
+  - Each exits 1 when it finds nothing, ends with its cost line, and takes words instead of a name.
+- **Ranking.** `context ask` ranks with BM25 over names, docstrings, paths, bodies (code names and quoted strings
+  included) and facts, constants included, then a personalized PageRank from the best candidates and `--seed
+  FILE|SYMBOL` for questions in plain words or with seeds. `context map --rank [--seed ...]` orders files and
+  symbols by importance and lists Rust crates.
+- **Co-change history** mined incrementally from `git log` into the shared git folder; `graph whatif --rank
+  [--top 8]` ranks the files a change will most likely touch (graph + history; in the JSON report); `graph whatif
+  --backtest` reports the co-change baseline and the ranked prediction and honours `-o`.
+- **Eval gate.** `context eval --by-class --gate R --gate-class CLASS=R` (exit 1 below a gate, `GATE_FAILED`), and a
+  synthetic fixture project and question set covering every class (`tests/fixtures/graph_first/`).
+- **Shared, content-keyed graph cache** in `<git-common-dir>/ananke/cache/v1/`: per-file fragments keyed by blob,
+  extractor stamp and path, whole-tree packs, a resolve pass equal field for field to the old build, and a fallback
+  to the per-worktree build. `.ananke/context/names.txt` and `build.json` on every build. `ananke context cache
+  status|prune [--older-than 30d]|clear`.
+- **Planner and claims: `ananke work`** — `plan` (likely edits per task, conflicts, waves, chains; `--w-hist`,
+  `--write`), `claim` (all or nothing, bound to a worktree, leases), `release`, `list`, `check` (staged, `--base
+  REF`, or every uncommitted change, against the claim), `handover`. A board in `<git-common-dir>/ananke/board.sqlite`.
+  `ananke work` starts without loading the rest of the command tree.
+- **The guard: `ananke-guard CLIENT`**, a second console script (standard library only) for the assistants' pre-tool
+  hooks: a whole read of a source file over `read_limit` lines waits for its outline, a search for a known name is
+  refused with the `callers`/`symbol`/`constant` command, an edit outside the task's claim is refused; every refusal
+  names the next command; it fails open. Settings `read_limit`, `enforce` (`deny`, `advise`, `off`),
+  `source_suffixes`, `claim_lease`, `exempt`.
+- **`context enable --hooks --tool-server --git-hooks --enforce --user`** for Claude Code, Codex, Copilot, Kiro and
+  Cursor (Amazon Q: instructions and tool server only); the hook adapters for Codex, Copilot, Kiro and Cursor say
+  which part of the hook format is not verified against a running client.
+- **`context disable --dry-run --user`** removes exactly what enable added: files put back byte for byte when
+  unchanged, only through a closed list of files, user-level files only with `--user` or a trusted record.
+- **Misses and usage**: `context miss QUESTION [--target ...] [--expect ...]` (unlocks the refused read or search in a
+  hooked session), `context misses [export OUT.json --labelled-only]`, `context usage [--by session|agent|worktree|day]`
+  with the graph share.
+- **Tool server**: `ananke.context.literal|constant|table|config|tests|ask|miss|usage`, `ananke.work.plan|list|check`
+  (read-only) and `ananke.work.claim|release|handover` (with `--allow-mutations`).
+- Docs: the reference `docs/reference/graph-first.md` (as built, with measured figures and known gaps), a new guide
+  `docs/guides/parallel-agents.md`, updates to Saving tokens, Code graph, the command reference and the README.
+  `examples/graph-first/` with outputs checked by `make examples-check`; acceptance scenarios for the questions, the
+  cache, claims and the guard.
+
+### Changed
+- `hooks install` (and the claim-check hooks) write where git reads hooks: the common git folder (also from a linked
+  worktree, where hooks were written but never ran) or a repository-level `core.hooksPath`; a global `core.hooksPath`
+  is refused. Script shebang first; a foreign hook is chained and restored byte for byte.
+- `import ananke` and `import ananke.plexus` no longer load the API layer until `Ananke` is used.
+- `graph.json` is written without default fields (smaller, read back identically).
+
+### Measured (details and sources in the reference, §4)
+- Synthetic fixture, 49 questions, `ask` recall@3: 0.827 → 1.000 (every class 1.000).
+- Private repositories used for measurement, recall in the first 3 rows: string facts 1.00 (20 questions), lists
+  0.91 (15), config 1.00 (7), tests 0.60 (20), SQL tables 0.885 (32; Ananke's own repository 1.00 of 8); `ask` over
+  every class 0.56–0.77 per repository (0.12–0.31 before).
+- One-line edit then `outline` on Ananke: 2.8–2.9 s → 0.77–0.79 s; first `outline` in a new worktree 3.2–4.1 s →
+  0.8–1.2 s. Guard P50 57 ms, P95 71 ms. `work claim`/`check` 97/114 ms (median).
+- **Targets not met:** ranked `whatif` and the planner on the private repositories (precision 0.10–0.17 at recall
+  0.15–0.29, target 0.15 at 0.30; met on Ananke's own repository: 0.153–0.163 at 0.37); the first `outline` in a new
+  worktree was over 1.2 s in one run of three (1.21 s).
+
+### Known gaps
+- Facts are Python only (no JavaScript, TypeScript, Rust or notebooks) and are not graph nodes and edges yet.
+- A call through a module object looked up at call time is not resolved by `callers`.
+- `table` alternates writers and readers (no option for one kind); `whatif --rank` shows the ranked list in JSON
+  only; `work release --all` and the literal hint on allowed searches are not built; plan watches are stored but
+  unused.
+- No hook adapter was run against a live assistant; four of five rest on unverified notes.
+
+---
+
 ## [0.3.47] — 2026-12-14
 
 ### Added

@@ -123,10 +123,105 @@ Reads and writes are recognised from common calls such as `pd.read_csv("x.csv")`
 A relative path is tried from the notebook's folder first in a notebook, and from the repository root first in a module.
 If the file doesn't exist either way, the node has `exists: false` and the first choice is its path.
 
+## Facts beside the graph
+
+Since 0.4.0 each Python file also yields **facts**: the strings it raises, compares, passes as a reason or event
+type, or registers; its module-level upper-case constants with their members and values; the settings and
+environment variables it reads; the SQL tables its strings read and write; and registrations by decorator or dict
+table. They answer `ananke context literal`, `constant`, `table`, `config` and `tests` (see
+[Saving tokens](saving-tokens.md#strings-lists-tables-settings-and-tests)) and feed `ask`'s ranking. In 0.4.0 they are
+kept per file beside the graph, not as nodes and edges in it, so `callers`, `map` and `impact` don't see them.
+JavaScript, TypeScript, Rust and notebooks have no facts yet. The roles, symbols and limits are in the
+[reference](../reference/graph-first.md#11-shared-content-keyed-graph-cache-b).
+
+## Shared across worktrees
+
+Every worktree of a repository shares one cache of parsed files, in the repository's common git folder
+(`<git-common-dir>/ananke/cache/v1/`). Each file's entry is keyed by its content (the git blob hash), the
+extractors' version and its path, so an uncommitted edit gets its own entry, two worktrees on different branches
+share every file they have in common, and a rebuild parses only what changed. The resolved graph is still per
+worktree (`.ananke/context/graph.json`), and `.ananke/context/build.json` says what the last build did:
+
+<!-- example: graph-first/cache.sh -->
+```sh
+# One parse per file per repository: a second worktree loads every fragment, an edit parses one file.
+. ./lib.sh
+make_repo
+cd repo
+built() {  # what the last graph build did, from .ananke/context/build.json
+    python -c 'import json, sys; b = json.load(open(sys.argv[1])); print("mode", b["mode"], "| files", b["files"], "| parsed", b["parsed"], "| loaded", b["loaded"], "| written", b["written"])' .ananke/context/build.json
+}
+run ananke context outline larder/pricing.py
+built
+git worktree add -q ../second -b second
+cd ../second
+run ananke context outline larder/pricing.py
+built
+echo "LOW_MARGIN = 0.1" >> larder/pricing.py
+run ananke context outline larder/pricing.py
+built
+cd ../repo
+python -c 'import json, subprocess, sys; s = json.loads(subprocess.run(["ananke", "context", "cache", "status"], capture_output=True, text=True).stdout); print("cache status: mode", s["mode"], "| fragments", s["fragments"], "| writable", s["writable"])'
+run ananke context cache prune --older-than 30d
+```
+
+<!-- console: graph-first -->
+````console
+$ sh cache.sh
++ ananke context outline larder/pricing.py
+larder/pricing.py (about 168 tokens to read)
+6-14 function apply_markdown
+17-19 function price_order
+mode shared | files 16 | parsed 16 | loaded 0 | written 16
++ ananke context outline larder/pricing.py
+larder/pricing.py (about 168 tokens to read)
+6-14 function apply_markdown
+17-19 function price_order
+mode shared | files 16 | parsed 0 | loaded 16 | written 0
++ ananke context outline larder/pricing.py
+larder/pricing.py (about 172 tokens to read)
+6-14 function apply_markdown
+17-19 function price_order
+mode shared | files 16 | parsed 1 | loaded 15 | written 1
+cache status: mode shared | fragments 17 | writable True
++ ananke context cache prune --older-than 30d
+{
+ "mode": "shared",
+ "path": "<tmp>/work/repo/.git/ananke/cache/v1",
+ "removed": 0,
+ "packs_removed": 0,
+ "bytes": 0,
+ "kept": 17
+}
+````
+
+Nothing is trusted over its key: a damaged or relabelled entry is parsed again, and a symbolic link in the cache
+path, a read-only git folder or any failure falls back to building in the worktree alone (`mode: fallback`, with
+the reason). Old entries stay until `ananke context cache prune` (not used for 30 days by default) or
+`ananke context cache clear`. On Ananke the shared cache holds about 14 MB of entries plus up to eight packs of
+about 13 MB (each pack is one whole tree in one file, so a new worktree opens one file instead of hundreds), and
+each worktree's own `.ananke/` went from 10.6 MB to 8.6 MB. Timings are in
+[Saving tokens](saving-tokens.md#it-stays-current-by-itself).
+
+## Co-change history
+
+`ananke graph whatif` and `ananke work plan` also use history: which files changed together in past commits. It is
+mined from `git log` into the same shared folder, extended from the last mined commit on each use, with recent
+commits weighing more; very large commits (over 30 files) are skipped. Files that changed together are not always
+dependent, so this is a hint ranked beside the graph, never an edge in it.
+
 ## Impact
 
 `ananke graph impact` follows these edges too: changing a module reaches the files and notebooks that import, call or
 inherit from it, wherever they sit, and changing a data file reaches the code that reads it.
+
+`ananke graph whatif --change X --rank [--top 8]` also ranks the files the change will most likely touch, combining
+the graph's reach with co-change history; the ranked list is in the JSON report (`--json`, key `ranked`) in 0.4.0,
+not in the text report. `ananke graph whatif --backtest 30` measures this on the repository's own last commits and
+now reports the co-change baseline and the ranked prediction beside the graph walk, and `-o FILE` writes the report.
+On Ananke's own repository the ranked top 8 reached precision 0.163 at recall 0.37 (the graph walk: 0.079 at 0.452);
+on the private repositories used for measurement, precision 0.115–0.174 at recall 0.20–0.29, short of the target of
+0.15 at 0.30. The best history weight is chosen on the same commits it is measured on, which the report says.
 
 ## Reading it from a product
 
