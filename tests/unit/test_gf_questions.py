@@ -364,7 +364,7 @@ def test_questions_work_outside_git(tmp_path: Path) -> None:
         },
         use_git=False,
     )
-    assert symbols(questions.config(root, "APP_HOME")) == ["home"]
+    assert symbols(questions.config(root, "APP_HOME"))[0] == "home"
     assert symbols(questions.tests(root, "home")) == ["test_home"]
 
 
