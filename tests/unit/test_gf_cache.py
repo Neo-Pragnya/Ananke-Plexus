@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from common_dir_guard import nothing_written_into
 from typer.testing import CliRunner
 
 from ananke.plexus.cli.app import app
@@ -128,32 +129,32 @@ FILES: dict[str, str] = {
 }
 
 
-def _checkout_common_entries() -> set[str]:
-    """Everything under this checkout's own ``<common git dir>/ananke/`` (empty set if there is none)."""
-    from ananke.plexus.board.store import common_dir
-
-    common = common_dir(REPO)
-    base = None if common is None else common / "ananke"
-    if base is None or not base.is_dir():
-        return set()
-    return {p.relative_to(base).as_posix() for p in base.rglob("*")}
-
-
 @pytest.fixture(autouse=True)
 def _nothing_written_into_the_checkout_s_common_dir() -> Any:
     """Every test here works in tmp_path: none may add anything under the real repository's shared folder."""
-    before = _checkout_common_entries()
-    yield
-    added = _checkout_common_entries() - before
-    assert not added, f"a test wrote into the checkout's common git dir: {sorted(added)[:5]}"
+    with nothing_written_into(REPO):
+        yield
 
 
 def test_the_checkout_s_common_dir_guard_sees_a_new_entry(tmp_path: Path) -> None:
-    """The guard above is live: a build of the checkout without ``cache_dir`` would be caught (shown on a copy)."""
+    """The guard above is live: a build without ``cache_dir`` in this process is caught (shown on a scratch repo)."""
     repo = make_repo(tmp_path / "repo", {"a.py": "X = 1\n"})
-    before = {p.name for p in (repo / ".git").iterdir()}
-    fragments.build(repo)
-    assert "ananke" in {p.name for p in (repo / ".git").iterdir()} - before
+    with (
+        pytest.raises(AssertionError, match="wrote into the checkout's common git dir"),
+        nothing_written_into(repo),
+    ):
+        fragments.build(repo)
+    assert (repo / ".git" / "ananke" / "cache").is_dir()
+
+
+def test_the_guard_does_not_blame_another_process(tmp_path: Path) -> None:
+    """Fragments another worktree's ``ananke`` adds to the shared folder while a test runs are not the test's."""
+    repo = make_repo(tmp_path / "repo", {"a.py": "X = 1\n"})
+    other = repo / ".git" / "ananke" / "cache" / "v1" / "files" / "aa" / "other.json"
+    code = f"import pathlib; p = pathlib.Path({str(other)!r}); p.parent.mkdir(parents=True); p.write_text('{{}}')"
+    with nothing_written_into(repo):
+        subprocess.run([sys.executable, "-c", code], check=True)
+    assert other.is_file()
 
 
 def git(root: Path, *args: str) -> str:

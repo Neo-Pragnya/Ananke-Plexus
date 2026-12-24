@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from common_dir_guard import nothing_written_into
 from typer.testing import CliRunner
 
 from ananke.plexus.cli.app import app
@@ -22,22 +23,10 @@ FIXTURE = REPO / "tests" / "fixtures" / "graph_first"
 runner = CliRunner()
 
 
-def _checkout_cache_entries() -> set[str]:
-    from ananke.plexus.board.store import common_dir
-
-    common = common_dir(REPO)
-    base = None if common is None else common / "ananke" / "cache"
-    if base is None or not base.is_dir():
-        return set()
-    return {p.relative_to(base).as_posix() for p in base.rglob("*")}
-
-
 @pytest.fixture(autouse=True)
 def _nothing_written_into_the_checkout_s_common_dir() -> Any:
-    before = _checkout_cache_entries()
-    yield
-    added = _checkout_cache_entries() - before
-    assert not added, f"a test wrote into the checkout's common git dir: {sorted(added)[:5]}"
+    with nothing_written_into(REPO, "ananke/cache"):
+        yield
 
 
 def test_by_class_groups_rows_in_case_order() -> None:
