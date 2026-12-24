@@ -275,7 +275,9 @@ def evaluate(
 ) -> None:
     """Recall and token cost on a list of questions ([{"question": ..., "expect": ["symbol", ...]}]), against
     reading every file that contains one of the question's words."""
+    from ananke.plexus.retrieval import by_class as group
     from ananke.plexus.retrieval import evaluate as run
+    from ananke.plexus.retrieval import gate_failures
 
     class_gates = _class_gates(gate_class)
     try:
@@ -291,11 +293,11 @@ def evaluate(
         )
         raise typer.Exit(2) from exc
     result = run(project, data, budget=budget)
-    groups = _by_class(data, result["questions"])
+    groups = group(data, result["questions"])
     if by_class:
         result["by_class"] = groups
     typer.echo(json.dumps(result, indent=1))
-    failures = _gate_failures(result["recall"], groups, gate, class_gates)
+    failures = gate_failures(result["recall"], groups, gate, class_gates)
     for failure in failures:
         typer.echo(f"error: {failure} (GATE_FAILED)", err=True)
     if failures:
@@ -316,43 +318,6 @@ def _class_gates(raw: list[str]) -> dict[str, float]:
             )
             raise typer.Exit(2) from exc
     return gates
-
-
-def _by_class(
-    cases: list[dict[str, object]], rows: list[dict[str, object]]
-) -> dict[str, dict[str, object]]:
-    """Recall per ``class`` of case (``unclassified`` when a case has none); rows are in the order of the cases."""
-    grouped: dict[str, list[float | None]] = {}
-    for case, row in zip(cases, rows, strict=True):
-        recall = row.get("recall")
-        grouped.setdefault(str(case.get("class") or "unclassified"), []).append(
-            float(recall) if isinstance(recall, int | float) else None
-        )
-    out: dict[str, dict[str, object]] = {}
-    for name in sorted(grouped):
-        scored = [r for r in grouped[name] if r is not None]
-        out[name] = {
-            "cases": len(grouped[name]),
-            "scored": len(scored),
-            "recall": round(sum(scored) / len(scored), 3) if scored else None,
-        }
-    return out
-
-
-def _gate_failures(
-    overall: object,
-    groups: dict[str, dict[str, object]],
-    gate: float | None,
-    class_gates: dict[str, float],
-) -> list[str]:
-    failures = []
-    if gate is not None and not (isinstance(overall, int | float) and overall >= gate):
-        failures.append(f"recall {overall} is below the gate {gate}")
-    for name, wanted in sorted(class_gates.items()):
-        got = groups.get(name, {}).get("recall")
-        if not (isinstance(got, int | float) and got >= wanted):
-            failures.append(f"class {name}: recall {got} is below the gate {wanted}")
-    return failures
 
 
 # ── graph-first questions, misses and usage (docs/reference/graph-first.md §2.1-2.2) ─────────────────────────────

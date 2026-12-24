@@ -2,12 +2,17 @@
 
 ``ask`` turns a question into a bounded bundle of source:
 
-1. **Plan**: the question's words (``orderTotal`` and ``order_total`` count as *order* and *total*) are matched to
-   symbol names, then to docstrings and file paths. Each candidate says which words it matched.
+1. **Plan**: the question's words (``orderTotal`` and ``order_total`` count as *order* and *total*) are scored with
+   BM25 against every symbol's name, docstring, path and body, every module-level constant, and the literal and
+   constant facts a file's fragment carries when the facts extractor is present (docs/reference/graph-first.md §2.1).
+   The best candidates, and any ``--seed`` the task starts from, then seed a personalized PageRank over the graph's
+   calls, imports and inheritance, which lifts what they are connected to. Each candidate says which words it
+   matched and where.
 2. **Neighbourhood**: the best few symbols with their source, then the signatures of what calls them and what they
    call, until the token budget is spent. What didn't fit is counted, not silently dropped.
 3. **No repeats, and a cache**: passages that overlap in the same file are merged, and the answer is kept for this
-   snapshot of the repository (uncommitted edits included), so asking again is free until the code changes.
+   snapshot of the repository (uncommitted edits included), so asking again is free until the code changes. The
+   word index is kept per snapshot too.
 4. **Measured**: ``evaluate`` runs a list of questions with the symbols each should find, and reports recall and the
    tokens spent against the naive way: reading every file that contains one of the question's words.
 
@@ -16,9 +21,12 @@ Everything comes from Ananke's own graph and the files; nothing is sent anywhere
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import re
 from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -29,142 +37,494 @@ from ananke.plexus.context import (
     fresh_graph,
     source_state,
 )
+from ananke.plexus.ranking import (
+    DEFAULT_EDGES,
+    Lexicon,
+    adjacency,
+    field_weights,
+    identifiers,
+    literals,
+    personalized_pagerank,
+    resolve_seeds,
+    stem,
+    words,
+)
 
 SCHEMA = "ananke/context-answer@1"
 SYMBOL_KINDS = ("function", "method", "class")
-_STOP = set(
-    [
-        "the",
-        "a",
-        "an",
-        "and",
-        "or",
-        "of",
-        "to",
-        "in",
-        "on",
-        "for",
-        "with",
-        "by",
-        "from",
-        "as",
-        "at",
-        "is",
-        "are",
-        "be",
-        "it",
-        "this",
-        "that",
-        "what",
-        "where",
-        "which",
-        "who",
-        "how",
-        "why",
-        "does",
-        "do",
-        "when",
-        "then",
-        "than",
-        "there",
-        "here",
-        "into",
-        "out",
-        "up",
-        "get",
-        "set",
-        "use",
-        "used",
-        "uses",
-        "using",
-        "code",
-        "file",
-        "files",
-        "function",
-        "functions",
-        "class",
-        "method",
-        "methods",
-        "call",
-        "calls",
-        "called",
-        "work",
-        "works",
-        "happen",
-        "happens",
-    ]
-)
-
-
-def words(text: str) -> list[str]:
-    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text)
-    found = re.findall(r"[a-z][a-z0-9]+", spaced.replace("_", " ").replace(".", " ").lower())
-    return [stem(w) for w in found if w not in _STOP and len(w) > 2]
-
-
-def stem(word: str) -> str:
-    """A light stem, so promote/promoted, apply/applied and ship/shipped match; nothing finer is attempted."""
-    if word.endswith(("ied", "ies")) and len(word) > 4:
-        return word[:-3] + "y"
-    for suffix in ("ing", "ed", "es", "s", "e"):
-        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
-            base = word[: -len(suffix)]
-            if (
-                suffix in ("ing", "ed")
-                and len(base) > 3
-                and base[-1] == base[-2]
-                and base[-1] not in "aeiouls"
-            ):
-                base = base[:-1]  # shipped → ship, running → run
-            return base if len(base) >= 3 else word
-    return word
-
-
 _TEST_PATH = re.compile(r"(^|/)(tests?|spec)/|(^|/)test_[^/]+$|_test\.py$")
-PLANNER = "4"  # in the cache key: a change to how questions are planned must not serve old answers
+PLANNER = "7"  # in the cache key: a change to how questions are planned must not serve old answers
+LEXICON = "4"  # in the word index's cache name
+
+# How much a matched word counts in each field (BM25F boosts). Chosen on the development question sets (see the
+# package report); a name is the strongest evidence, a path the weakest.
+BOOSTS = {"name": 3.0, "doc": 1.5, "path": 0.4, "body": 1.0, "facts": 2.0}
+GRAPH_WEIGHT = 0.3  # how much the seeded PageRank adds to the lexical score (both normalised to 1)
+SEED_SHARE = 0.6  # with --seed, the share of the PageRank restart mass on the given seeds
+LEXICAL_CANDIDATES = 60
+PAGERANK_FROM = 10  # the best lexical candidates that seed the PageRank
+TEST_PENALTY = 0.5  # a test is rarely where something is done, unless the question asks for tests
+NOT_TEST_PENALTY = 0.7  # ... and when it does, code that is not a test counts for less
+PASSAGE_SHARE = (
+    0.5  # a candidate shows its source only when it scores at least this share of the best
+)
+LIST_BOOST = 1.5  # a question about a list or a constant prefers module constants
+SUBJECT_PENALTY = 0.35
+_RELATION_WORDS = {
+    "use", "uses", "used", "cover", "covers", "covered", "test", "tests", "call", "calls", "called", "enforce",
+    "enforces", "exercise", "exercises", "read", "reads", "write", "writes", "check", "checks", "depend", "depends",
+}  # fmt: skip
+_LIST_WORDS = {"list", "lists", "listed", "constant", "constants", "members", "enumerated"}
+MAX_BODY_WORDS = 3000
+# index the facts' words too (a switch for measuring ranking with and without them)
+USE_FACTS = True
+MAX_SOURCE_BYTES = 2_000_000
+_BODY_STOP = {
+    "return",
+    "self",
+    "none",
+    "true",
+    "false",
+    "def",
+    "import",
+    "elif",
+    "else",
+    "while",
+    "try",
+    "except",
+    "pass",
+    "lambda",
+    "not",
+    "yield",
+    "async",
+    "await",
+    "str",
+    "int",
+    "dict",
+    "list",
+    "bool",
+    "float",
+    "any",
+    "len",
+    "cls",
+    "kwarg",
+    "arg",
+    "const",
+    "let",
+    "var",
+    "pub",
+    "impl",
+    "mut",
+    "struct",
+    "string",
+}
+_CONSTANT = re.compile(r"^([A-Z][A-Z0-9_]*[A-Z0-9])\s*(?::[^=\n]*)?=(?!=)")
+_BODY_SUFFIXES = (".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".rs")
 
 
-def plan(question: str, graph: Any, *, limit: int = 8) -> list[dict[str, Any]]:
-    """Candidate symbols for a question, best first, each with the words it matched and where."""
-    want = set(words(question))
-    if not want:
-        return []
-    asks_tests = bool({"test", "tests"} & set(re.findall(r"[a-z]+", question.lower())))
-    scored = []
+# ── the word index ──────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass
+class Index:
+    """The word index of one snapshot: one document per symbol and module constant."""
+
+    docs: list[tuple[str, str, str, str, int, int]]  # id, name, kind, path, line, end_line
+    lexicon: Lexicon[int]
+    facts: dict[int, list[str]] = field(default_factory=dict)  # doc → words that came from facts
+    by_id: dict[str, int] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.by_id = {d[0]: i for i, d in enumerate(self.docs)}
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "docs": [list(d) for d in self.docs],
+            "n": self.lexicon.n_docs,
+            "postings": {
+                t: [[d, round(w, 3)] for d, w in p] for t, p in self.lexicon.postings.items()
+            },
+            "facts": {str(k): v for k, v in self.facts.items()},
+        }
+
+    @classmethod
+    def from_json(cls, data: Mapping[str, Any]) -> Index:
+        docs = [
+            (str(a), str(b), str(c), str(d), int(e), int(f)) for a, b, c, d, e, f in data["docs"]
+        ]
+        postings = {str(t): [(int(d), float(w)) for d, w in p] for t, p in data["postings"].items()}
+        facts = {int(k): [str(x) for x in v] for k, v in data.get("facts", {}).items()}
+        return cls(docs, Lexicon.from_postings(postings, int(data["n"])), facts)
+
+
+def _body_words(lines: list[str], start: int, end: int, skip: set[int] | None = None) -> list[str]:
+    chosen = (
+        lines[i]
+        for i in range(max(0, start - 1), min(len(lines), end))
+        if not skip or i not in skip
+    )
+    text = "\n".join(chosen)
+    found = [w for w in words(text) if w not in _BODY_STOP] + identifiers(text) + literals(text)
+    return found[:MAX_BODY_WORDS]
+
+
+def _constants(lines: list[str]) -> list[tuple[str, int, int]]:
+    """Module-level upper-case assignments by a line scan: (name, first line, last line), 1-based."""
+    out = []
+    i = 0
+    while i < len(lines):
+        m = _CONSTANT.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        j = i + 1
+        while j < len(lines):
+            text = lines[j]
+            if text.strip() == "" or text[:1] in (" ", "\t", ")", "]", "}"):
+                j += 1
+                continue
+            break
+        last = j - 1
+        while last > i and not lines[last].strip():
+            last -= 1
+        out.append((m.group(1), i + 1, last + 1))
+        i = j
+    return out
+
+
+def _facts_by_path(root: Path, paths: set[str]) -> dict[str, Any]:
+    """The literal, constant, config, table and registration facts of each Python file (docs/reference/graph-first.md
+    §1.1), from the facts index the question commands keep (``.ananke/context/facts.json``, per file content key);
+    ``{}`` when they cannot be had. Facts only add words: ranking works without them."""
+    if not USE_FACTS:
+        return {}
+    try:
+        from ananke.plexus.questions import _index
+
+        return {rel: f for rel, f in _index(root).files.items() if rel in paths}
+    except Exception:  # the facts only add words; whatever goes wrong in them, rank without
+        return {}
+
+
+def build_index(graph: Any, root: Path | None = None) -> Index:
+    """One document per symbol (name, docstring, path, and with ``root`` its body and facts) and per module-level
+    constant, weighted per field (:data:`BOOSTS`)."""
+    docs: list[tuple[str, str, str, str, int, int]] = []
+    fields: list[dict[str, list[str]]] = []
+    by_path: dict[str, list[int]] = defaultdict(list)
     for n in graph.nodes:
         if n.kind not in SYMBOL_KINDS:
             continue
-        name_w = set(words(n.name))
-        doc_w = set(words(str(n.metadata.get("doc") or "")))
-        path_w = set(words(n.path))
-        hits_name, hits_doc, hits_path = (
-            want & name_w,
-            (want & doc_w) - name_w,
-            (want & path_w) - name_w - doc_w,
+        line = int(n.metadata.get("line") or 0)
+        end = int(n.metadata.get("end_line") or line)
+        by_path[n.path].append(len(docs))
+        docs.append((n.node_id, n.name, n.kind, n.path, line, end))
+        fields.append(
+            {
+                "name": words(n.name) + identifiers(n.name.rsplit(".", 1)[-1]),
+                "doc": words(str(n.metadata.get("doc") or "")),
+                "path": words(n.path),
+            }
         )
-        score = float(3 * len(hits_name) + len(hits_doc) + len(hits_path))
-        if _TEST_PATH.search(n.path) and not asks_tests:  # a test is rarely where something is done
-            score *= 0.5
-        if hits_name or len(hits_doc | hits_path) >= 2:
-            scored.append(
-                {
-                    "id": n.node_id,
-                    "name": n.name,
-                    "kind": n.kind,
-                    "path": n.path,
-                    "line": int(n.metadata.get("line") or 0),
-                    "end_line": int(n.metadata.get("end_line") or n.metadata.get("line") or 0),
-                    "score": score,
-                    "matched": {
-                        "name": sorted(hits_name),
-                        "doc": sorted(hits_doc),
-                        "path": sorted(hits_path),
-                    },
-                }
-            )
-    scored.sort(key=lambda c: (-c["score"], c["path"], c["line"]))
-    _promote_subjects(scored, graph)
-    return scored[:limit]
+    known_ids = {d[0] for d in docs}
+    graph_constants = {n.node_id: n for n in graph.nodes if n.kind == "constant"}
+    fact_words: dict[int, list[str]] = {}
+    if root is not None:
+        files = {n.path for n in graph.nodes if n.kind == "file" and n.path}
+        for path in sorted(files):
+            if not path.endswith(_BODY_SUFFIXES):
+                continue
+            try:
+                target = root / path
+                if target.stat().st_size > MAX_SOURCE_BYTES:
+                    continue
+                lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            members = by_path.get(path, [])
+            methods: dict[str, set[int]] = defaultdict(set)
+            for i in members:
+                nid, name, kind, _, line, end = docs[i]
+                if kind == "method" and "." in name and line:
+                    methods[name.rsplit(".", 1)[0]].update(range(line - 1, end))
+            for i in members:
+                nid, name, kind, _, line, end = docs[i]
+                if not line:
+                    continue
+                skip = methods.get(name) if kind == "class" else None
+                first = line
+                while first > 1 and lines[first - 2].lstrip().startswith("@"):
+                    first -= 1  # decorators, where a name is registered, belong to the body
+                fields[i]["body"] = _body_words(lines, first, end, skip)
+            if path.endswith(".py"):
+                for name, line, end in _constants(lines):
+                    cid = f"constant:{path}:{name}"
+                    if cid in known_ids:
+                        continue
+                    known_ids.add(cid)
+                    by_path[path].append(len(docs))
+                    docs.append((cid, name, "constant", path, line, end))
+                    text = lines[line - 1 : end]
+                    text[0] = text[0].split("=", 1)[-1]
+                    fields.append(
+                        {
+                            "name": words(name) + identifiers(name),
+                            "path": words(path),
+                            "body": _body_words(text, 1, len(text)),
+                        }
+                    )
+        for nid, node in graph_constants.items():  # constants the graph itself carries
+            if nid not in known_ids:
+                known_ids.add(nid)
+                line = int(node.metadata.get("line") or 0)
+                docs.append(
+                    (
+                        nid,
+                        node.name,
+                        "constant",
+                        node.path,
+                        line,
+                        int(node.metadata.get("end_line") or line),
+                    )
+                )
+                fields.append({"name": words(node.name), "path": words(node.path)})
+        fact_words = _add_facts(root, docs, fields, files)
+    averages: dict[str, float] = {}
+    for name in BOOSTS:
+        lengths = [len(f[name]) for f in fields if f.get(name)]
+        averages[name] = sum(lengths) / len(lengths) if lengths else 1.0
+    weights = {i: field_weights(f, BOOSTS, averages) for i, f in enumerate(fields)}
+    return Index(docs, Lexicon(weights), fact_words)
+
+
+def _add_facts(
+    root: Path,
+    docs: list[tuple[str, str, str, str, int, int]],
+    fields: list[dict[str, list[str]]],
+    files: set[str],
+) -> dict[int, list[str]]:
+    """Words from literal, constant, config, table and registration facts, added to the symbols that hold them."""
+    facts = _facts_by_path(root, files)
+    if not facts:
+        return {}
+    by_name: dict[tuple[str, str], int] = {}
+    by_short: dict[str, list[int]] = defaultdict(list)
+    for i, (nid, name, _kind, path, _line, _end) in enumerate(docs):
+        by_name[(path, name)] = i
+        by_name[(path, nid)] = i
+        by_short[name.rsplit(".", 1)[-1]].append(i)
+    added: dict[int, list[str]] = defaultdict(list)
+
+    def where(path: str, symbol: str) -> int | None:
+        if not symbol:
+            return None
+        found = by_name.get((path, symbol))
+        if found is None and "." in symbol:
+            found = by_name.get((path, symbol.rsplit(".", 1)[-1]))
+        if found is None:
+            same = by_short.get(symbol.rsplit(".", 1)[-1].rsplit(":", 1)[-1], [])
+            found = same[0] if len(same) == 1 else None
+        return found
+
+    def add(i: int | None, text: str) -> None:
+        if i is None:
+            return
+        got = words(text)
+        fields[i].setdefault("facts", []).extend(got)
+        added[i].extend(got)
+
+    for path, ff in facts.items():
+        for lit in getattr(ff, "literals", ()):
+            add(where(path, lit.symbol), lit.text)
+        for use in getattr(ff, "constant_uses", ()):
+            add(where(path, use.symbol), use.name)
+        for cfg in getattr(ff, "configs", ()):
+            add(where(path, cfg.symbol), cfg.key)
+        for tab in getattr(ff, "tables", ()):
+            add(where(path, tab.symbol), tab.name)
+        for reg in getattr(ff, "registrations", ()):
+            add(where(path, reg.target), reg.key or reg.registry)
+        for const in getattr(ff, "constants", ()):
+            cid = f"constant:{path}:{const.name}"
+            at = by_name.get((path, cid))
+            if at is None:
+                at = len(docs)
+                docs.append((cid, const.name, "constant", path, const.line, const.line))
+                fields.append({"name": words(const.name), "path": words(path)})
+                by_name[(path, cid)] = at
+            add(at, " ".join(const.members))
+    return {i: sorted(set(v)) for i, v in added.items()}
+
+
+_MEMO: dict[tuple[str, str], Index] = {}
+
+
+def index_for(root: Path, graph: Any, state: str) -> Index:
+    """The word index of this snapshot: from memory, from ``.ananke/context``, or built and kept."""
+    memo_key = (str(root), state + ("" if USE_FACTS else "-plain"))
+    if memo_key in _MEMO:
+        return _MEMO[memo_key]
+    name = f"lexicon-v{LEXICON}{'' if USE_FACTS else '-plain'}.json"
+    saved = _read_cache(root, name)
+    index = None
+    if isinstance(saved, dict) and saved.get("source_state") == state:
+        try:
+            index = Index.from_json(saved["index"])
+        except (KeyError, TypeError, ValueError):
+            index = None
+    if index is None:
+        index = build_index(graph, root)
+        _write_cache(root, name, {"source_state": state, "index": index.to_json()})
+        for stale in (root / ".ananke" / "context").glob("lexicon-v*.json"):
+            if stale.name != name and not stale.is_symlink():
+                with contextlib.suppress(OSError):
+                    stale.unlink()  # an index of an older format is never read again
+    if len(_MEMO) >= 4:
+        _MEMO.pop(next(iter(_MEMO)))
+    _MEMO[memo_key] = index
+    return index
+
+
+# ── planning ────────────────────────────────────────────────────────────────────────────────────
+
+
+def plan(
+    question: str,
+    graph: Any,
+    *,
+    limit: int = 8,
+    index: Index | None = None,
+    start: Sequence[str] = (),
+) -> list[dict[str, Any]]:
+    """Candidate symbols (and constants) for a question, best first, each with the words it matched and where.
+
+    ``start`` are node ids the task starts from (``ask --seed``): they seed the PageRank with the candidates."""
+    want = words(question) + identifiers(question) + literals(question)
+    if not want and not start:
+        return []
+    index = index or build_index(graph)
+    plain = set(re.findall(r"[a-z]+", question.lower()))
+    asks_tests = bool({"test", "tests"} & plain)
+    asks_list = bool(_LIST_WORDS & plain)
+    # a code name the question writes whole is its subject; when it asks who uses, tests or calls it, the
+    # subject itself is not the answer
+    subjects = {t[1:] for t in want if t.startswith("=")} if _RELATION_WORDS & plain else set()
+    lexical: dict[int, float] = {}
+    for i, s in index.lexicon.search(want, top=LEXICAL_CANDIDATES):
+        is_test = bool(_TEST_PATH.search(index.docs[i][3]))
+        if is_test and not asks_tests:
+            s *= TEST_PENALTY
+        elif asks_tests and not is_test:
+            s *= NOT_TEST_PENALTY
+        if asks_list and index.docs[i][2] == "constant":
+            s *= LIST_BOOST
+        if subjects and index.docs[i][1].rsplit(".", 1)[-1].lower() in subjects:
+            s *= SUBJECT_PENALTY
+        lexical[i] = s
+    top_lexical = max(lexical.values(), default=0.0)
+    seeds: dict[str, float] = {}
+    for i, s in sorted(lexical.items(), key=lambda x: -x[1])[:PAGERANK_FROM]:
+        seeds[index.docs[i][0]] = s / top_lexical if top_lexical else 0.0
+    given = [s for s in start if s]
+    if given:
+        lexical_mass = sum(seeds.values())
+        scale = (1 - SEED_SHARE) / lexical_mass if lexical_mass else 0.0
+        seeds = {k: v * scale for k, v in seeds.items()}
+        for name in given:
+            seeds[name] = seeds.get(name, 0.0) + SEED_SHARE / len(given)
+    graph_score: dict[int, float] = {}
+    if seeds:
+        ppr = personalized_pagerank(_adjacency(graph), seeds)
+        skip = set(given)
+        scored = {
+            index.by_id[nid]: s for nid, s in ppr.items() if nid in index.by_id and nid not in skip
+        }
+        top_graph = max(scored.values(), default=0.0)
+        if top_graph > 0:
+            graph_score = {i: s / top_graph for i, s in scored.items()}
+    # a question that writes a code name or a quoted string whole is answered by where it is written; the graph
+    # lifts neighbours of prose questions (a task) and of the seeds a task names
+    exact = any(t[0] in "='" for t in want)
+    graph_weight = GRAPH_WEIGHT if (given or not exact) else 0.0
+    final: dict[int, float] = {}
+    for i in set(lexical) | set(graph_score):
+        lex = lexical.get(i, 0.0) / top_lexical if top_lexical else 0.0
+        g = graph_score.get(i, 0.0)
+        # reached only through the graph: tests and test helpers stay out unless asked for
+        if not lex and bool(_TEST_PATH.search(index.docs[i][3])) != asks_tests:
+            g *= TEST_PENALTY
+        final[i] = lex + graph_weight * g
+    order = sorted(final.items(), key=lambda x: (-x[1], index.docs[x[0]][3], index.docs[x[0]][4]))
+    want_set = set(want)
+    nodes = {n.node_id: n for n in graph.nodes}
+    holding = {t: {d for d, _ in index.lexicon.postings.get(t, ())} for t in want_set}
+    rows: list[dict[str, Any]] = []
+    for i, score in order[: max(limit * 3, 24)]:
+        nid, name, kind, path, line, end = index.docs[i]
+        node = nodes.get(nid)
+        doc = str(node.metadata.get("doc") or "") if node is not None else ""
+        rows.append(
+            {
+                "id": nid,
+                "name": name,
+                "kind": kind,
+                "path": path,
+                "line": line,
+                "end_line": end or line,
+                "score": round(score, 3),
+                "matched": _matched(
+                    want_set,
+                    name,
+                    doc,
+                    path,
+                    index.facts.get(i, ()),
+                    {t for t, held in holding.items() if i in held},
+                    i in lexical,
+                ),
+            }
+        )
+    _promote_subjects(rows, graph)
+    return rows[:limit]
+
+
+def _matched(
+    want: set[str],
+    name: str,
+    doc: str,
+    path: str,
+    facts: Sequence[str],
+    held: set[str],
+    lexical: bool,
+) -> dict[str, list[str]]:
+    """Which of the question's words matched where: name, docstring, path, body, facts; or only through the graph."""
+    name_w, doc_w, path_w = set(words(name)), set(words(doc)), set(words(path))
+    hits_name = want & name_w
+    hits_doc = (want & doc_w) - name_w
+    hits_path = (want & path_w) - name_w - doc_w
+    from_facts = set(facts) & want
+    hits_body = held - hits_name - hits_doc - hits_path - from_facts
+    out = {"name": sorted(hits_name), "doc": sorted(hits_doc), "path": sorted(hits_path)}
+    if hits_body:
+        out["body"] = sorted(hits_body)
+    if from_facts:
+        out["facts"] = sorted(from_facts)
+    if not lexical:
+        out["graph"] = ["linked to the best matches"]
+    return out
+
+
+_ADJ: dict[int, tuple[Any, dict[str, list[tuple[str, float]]]]] = {}
+
+
+def _adjacency(graph: Any) -> dict[str, list[tuple[str, float]]]:
+    """The graph's weighted neighbours, kept for the graph object while it lives."""
+    found = _ADJ.get(id(graph))
+    if found is not None and found[0] is graph:
+        return found[1]
+    adj = adjacency(graph, DEFAULT_EDGES)
+    _ADJ.clear()
+    _ADJ[id(graph)] = (graph, adj)
+    return adj
 
 
 def _promote_subjects(scored: list[dict[str, Any]], graph: Any) -> None:
@@ -224,19 +584,32 @@ def _merge(spans: list[tuple[str, int, int]]) -> list[tuple[str, int, int]]:
     return out
 
 
-def ask(root: Path, question: str, *, budget: int = 2000, seeds: int = 3) -> dict[str, Any]:
+def ask(
+    root: Path,
+    question: str,
+    *,
+    budget: int = 2000,
+    seeds: int = 3,
+    start: Sequence[str] = (),
+) -> dict[str, Any]:
+    """The code a question is about within ``budget`` tokens. ``start`` names files or symbols the task starts from
+    (``context ask --seed``); they rank what they reach higher."""
     root = root.resolve()
     state = source_state(root)
     key = (
         f"ask-v{PLANNER}-"
-        + hashlib.sha256(f"{question}|{budget}|{seeds}".encode()).hexdigest()[:20]
+        + hashlib.sha256(f"{question}|{budget}|{seeds}|{chr(0).join(start)}".encode()).hexdigest()[
+            :20
+        ]
         + ".json"
     )
     cached = _read_cache(root, key)
     if isinstance(cached, dict) and cached.get("source_state") == state:
         return {**cached["answer"], "cached": True}
     graph = fresh_graph(root)
-    candidates = plan(question, graph)
+    start_ids, missing = resolve_seeds(graph, list(start)) if start else ([], [])
+    index = index_for(root, graph, state)
+    candidates = plan(question, graph, index=index, start=start_ids)
     nodes = {n.node_id: n for n in graph.nodes}
     callers: dict[str, set[str]] = defaultdict(set)
     callees: dict[str, set[str]] = defaultdict(set)
@@ -244,7 +617,11 @@ def ask(root: Path, question: str, *, budget: int = 2000, seeds: int = 3) -> dic
         if e.kind == "calls" and e.target in nodes:
             callers[e.target].add(e.source)
             callees[e.source].add(e.target)
-    spans = [(c["path"], c["line"], c["end_line"]) for c in candidates[:seeds] if c["line"]]
+    best = candidates[0]["score"] if candidates else 0.0
+    shown = [
+        c for k, c in enumerate(candidates[:seeds]) if k == 0 or c["score"] >= PASSAGE_SHARE * best
+    ]
+    spans = [(c["path"], c["line"], c["end_line"]) for c in shown if c["line"]]
     passages: list[dict[str, Any]] = []
     used, omitted = 0, 0
     for path, a, b in _merge(spans):
@@ -255,8 +632,8 @@ def ask(root: Path, question: str, *, budget: int = 2000, seeds: int = 3) -> dic
             continue
         passages.append({"path": path, "lines": [a, b], "text": text})
         used += cost
-    neighbours, seen = [], {c["id"] for c in candidates[:seeds]}
-    for c in candidates[:seeds]:
+    neighbours, seen = [], {c["id"] for c in shown}
+    for c in shown:
         for rel, ids in (("called by", callers[c["id"]]), ("calls", callees[c["id"]])):
             for other in sorted(ids - seen):
                 n = nodes[other]
@@ -268,6 +645,15 @@ def ask(root: Path, question: str, *, budget: int = 2000, seeds: int = 3) -> dic
                 neighbours.append(line)
                 used += cost
                 seen.add(other)
+    diagnostics: dict[str, Any] = {
+        "candidates": len(candidates),
+        "passages": len(passages),
+        "omitted_for_budget": omitted,
+        "merged_spans": len(spans) - len(_merge(spans)),
+    }
+    if start:
+        diagnostics["seeds"] = start_ids
+        diagnostics["seeds_not_found"] = missing
     answer = {
         "schema": SCHEMA,
         "question": question,
@@ -276,12 +662,7 @@ def ask(root: Path, question: str, *, budget: int = 2000, seeds: int = 3) -> dic
         "neighbours": neighbours,
         "tokens": used,
         "budget": budget,
-        "diagnostics": {
-            "candidates": len(candidates),
-            "passages": len(passages),
-            "omitted_for_budget": omitted,
-            "merged_spans": len(spans) - len(_merge(spans)),
-        },
+        "diagnostics": diagnostics,
         "cached": False,
     }
     _write_cache(root, key, {"source_state": state, "answer": answer})
@@ -336,6 +717,46 @@ def evaluate(root: Path, cases: list[dict[str, Any]], *, budget: int = 2000) -> 
     }
 
 
+def by_class(
+    cases: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    """Recall per ``class`` of case (``unclassified`` when a case has none); rows are in the order of the cases
+    (docs/reference/graph-first.md §2.4)."""
+    grouped: dict[str, list[float | None]] = {}
+    for case, row in zip(cases, rows, strict=True):
+        recall = row.get("recall")
+        grouped.setdefault(str(case.get("class") or "unclassified"), []).append(
+            float(recall) if isinstance(recall, int | float) else None
+        )
+    out: dict[str, dict[str, Any]] = {}
+    for name in sorted(grouped):
+        scored = [r for r in grouped[name] if r is not None]
+        out[name] = {
+            "cases": len(grouped[name]),
+            "scored": len(scored),
+            "recall": round(sum(scored) / len(scored), 3) if scored else None,
+        }
+    return out
+
+
+def gate_failures(
+    overall: object,
+    groups: Mapping[str, Mapping[str, Any]],
+    gate: float | None,
+    class_gates: Mapping[str, float],
+) -> list[str]:
+    """One line per gate missed: overall recall below ``gate``, or a named class below its own (a class with no
+    scored case is below any gate)."""
+    failures = []
+    if gate is not None and not (isinstance(overall, int | float) and overall >= gate):
+        failures.append(f"recall {overall} is below the gate {gate}")
+    for name, wanted in sorted(class_gates.items()):
+        got = groups.get(name, {}).get("recall")
+        if not (isinstance(got, int | float) and got >= wanted):
+            failures.append(f"class {name}: recall {got} is below the gate {wanted}")
+    return failures
+
+
 def to_text(answer: dict[str, Any]) -> str:
     out = [f"# {answer['question']}", ""]
     for c in answer["plan"][:5]:
@@ -354,4 +775,16 @@ def to_text(answer: dict[str, Any]) -> str:
     return "\n".join(out) + "\n"
 
 
-__all__ = ["SCHEMA", "ask", "baseline_tokens", "evaluate", "plan", "to_text", "words"]
+__all__ = [
+    "SCHEMA",
+    "ask",
+    "baseline_tokens",
+    "build_index",
+    "by_class",
+    "evaluate",
+    "gate_failures",
+    "plan",
+    "stem",
+    "to_text",
+    "words",
+]

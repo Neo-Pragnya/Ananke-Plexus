@@ -210,21 +210,9 @@ def test_new_tools_delegate_to_the_stubs(tmp_path: Path, tool: str, section: str
 
 
 def _stubs(root: Path) -> list[tuple[str, Callable[[], object], str]]:
-    from ananke.plexus import planner, ranking
-    from ananke.plexus.graph import history
-    from ananke.plexus.graph.models import GraphSnapshot
+    from ananke.plexus import planner
 
     return [
-        ("history.cochange", lambda: history.cochange(root, "a.py", 5), "§1.1"),
-        ("history.mine", lambda: history.mine(root), "§1.1"),
-        (
-            "ranking.rank",
-            lambda: ranking.rank(GraphSnapshot(snapshot_id="s"), {"a": 1.0}, budget=100),
-            "§2.1",
-        ),
-        ("ranking.bm25", lambda: ranking.bm25({"a": "x"}, "x", top=3), "§2.1"),
-        ("ranking.ask_seeded", lambda: ranking.ask_seeded(root, "q", seeds=["a"]), "§2.1"),
-        ("ranking.ranked_map", lambda: ranking.ranked_map(root), "§2.1"),
         ("planner.load_tasks", lambda: planner.load_tasks(root / "t.json"), "§2.3"),
         ("planner.plan", lambda: planner.plan(root, []), "§2.3"),
         ("planner.work_tool", lambda: planner.work_tool(root, "list", {}), "§2.3"),
