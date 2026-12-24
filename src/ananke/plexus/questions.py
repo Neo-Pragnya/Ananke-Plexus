@@ -643,25 +643,35 @@ def constant(
     for d in found:
         listed = ", ".join(d.constant.members[:30])
         more = f", ... ({len(d.constant.members)} in all)" if len(d.constant.members) > 30 else ""
-        count = (
-            f" ({len(d.constant.members)} members): {listed}{more}" if d.constant.members else ""
-        )
-        lines.append(f"{d.path}:{d.constant.line} {d.constant.name}{count}")
+        held = f" = {d.constant.value}" if d.constant.value else ""
+        count = f": {listed}{more}" if d.constant.members else ""
+        lines.append(f"{d.path}:{d.constant.line} {d.constant.name}{held}{count}")
     lines.append(f"used by {len(users)}:" if users else "no resolved users")
     for row in rows[len(def_rows) :]:
         lines.append(f"{_where(row)} {_label(row['symbol'])}" + ("  (test)" if row["test"] else ""))
     if len(def_rows) + len(users) > MAX_ROWS:
         lines.append(f"... and {len(def_rows) + len(users) - MAX_ROWS} more")
+    known = {(r["path"], int(r["line"])) for r in def_rows + users}
+    mentions = sorted(
+        {
+            m
+            for d in found
+            for m in _mentions(root, _grep(root, "-w", "-e", d.constant.name), known, None)
+        }
+    )
+    lines += _render_mentions(mentions, ", ".join(sorted({d.constant.name for d in found})))
     result: dict[str, Any] = {
         "found": True,
         "query": query,
         "rows": rows,
+        "mentions": mentions,
         "members": members,
         "definitions": [
             {
                 "name": d.constant.name,
                 "path": d.path,
                 "line": d.constant.line,
+                "value": d.constant.value,
                 "members": list(d.constant.members),
             }
             for d in found

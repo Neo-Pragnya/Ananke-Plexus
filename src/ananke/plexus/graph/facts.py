@@ -66,6 +66,7 @@ class ConstantDef:
     members: tuple[
         str, ...
     ] = ()  # string/name members of a list, tuple, set, frozenset, or dict keys
+    value: str = ""  # what it holds, in short: "str 'x'", "int 5", "list of 3", "frozenset of 2", "f(...)", "= NAME"
 
 
 @dataclass(frozen=True)
@@ -207,8 +208,38 @@ def _dotted(node: ast.AST) -> str | None:
     return ".".join(reversed(parts))
 
 
-def _is_constant_name(name: str) -> bool:
-    return len(name) > 1 and _UPPER.fullmatch(name) is not None and name.isupper()
+def _is_constant_name(name: str, *, single: bool = False) -> bool:
+    """An upper-case name. A one-letter name counts only where it is defined (``T = TypeVar(...)``), not as a use."""
+    return (single or len(name) > 1) and _UPPER.fullmatch(name) is not None and name.isupper()
+
+
+def _describe(value: ast.expr) -> str:
+    """What a constant holds, in a few words."""
+    inner = _unwrap(value)
+    count: int | None = None
+    if isinstance(inner, ast.Dict):
+        word, count = "dict", len(inner.keys)
+    elif isinstance(inner, (ast.List, ast.Tuple, ast.Set)):
+        word, count = type(inner).__name__.lower(), len(inner.elts)
+    if count is not None:
+        if inner is not value and isinstance(value, ast.Call):
+            word = (_dotted(value.func) or word).rsplit(".", 1)[-1]
+        return f"{word} of {count}"
+    if isinstance(value, ast.Constant):
+        if isinstance(value.value, str):
+            text = value.value if len(value.value) <= 60 else value.value[:57] + "..."
+            shown = repr(text.encode("utf-8", "backslashreplace").decode("utf-8"))
+            return f"str {shown}"
+        if value.value is None or isinstance(value.value, bool):
+            return repr(value.value)
+        return f"{type(value.value).__name__} {repr(value.value)[:40]}"
+    if isinstance(value, ast.Call):
+        return f"{(_dotted(value.func) or 'a call')[:60]}(...)"
+    if isinstance(value, (ast.Name, ast.Attribute)):
+        return f"= {(_dotted(value) or 'an attribute')[:60]}"
+    if isinstance(value, ast.JoinedStr):
+        return "f-string"
+    return "expression"
 
 
 def _unwrap(value: ast.expr) -> ast.expr:
@@ -345,7 +376,7 @@ class _Reader:
         )
         if isinstance(node, ast.AnnAssign):
             target = node.target
-        if isinstance(target, ast.Name) and _is_constant_name(target.id):
+        if isinstance(target, ast.Name) and _is_constant_name(target.id, single=True):
             return target.id
         return None
 
@@ -388,8 +419,12 @@ class _Reader:
                 text = data_model._string_value(item.value)
                 if text is not None and len(self.strings) < MAX_FACTS:
                     self.strings[target.id] = text
-                if _is_constant_name(target.id) and len(self.constants) < MAX_FACTS:
-                    self.constants.append(ConstantDef(target.id, item.lineno, _members(item.value)))
+                if _is_constant_name(target.id, single=True) and len(self.constants) < MAX_FACTS:
+                    self.constants.append(
+                        ConstantDef(
+                            target.id, item.lineno, _members(item.value), _describe(item.value)
+                        )
+                    )
 
     def _visit(self, node: ast.AST, symbol: str, kind: str, klass: str) -> None:
         if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call):
