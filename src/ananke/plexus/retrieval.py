@@ -53,8 +53,8 @@ from ananke.plexus.ranking import (
 SCHEMA = "ananke/context-answer@1"
 SYMBOL_KINDS = ("function", "method", "class")
 _TEST_PATH = re.compile(r"(^|/)(tests?|spec)/|(^|/)test_[^/]+$|_test\.py$")
-PLANNER = "6"  # in the cache key: a change to how questions are planned must not serve old answers
-LEXICON = "3"  # in the word index's cache name
+PLANNER = "7"  # in the cache key: a change to how questions are planned must not serve old answers
+LEXICON = "4"  # in the word index's cache name
 
 # How much a matched word counts in each field (BM25F boosts). Chosen on the development question sets (see the
 # package report); a name is the strongest evidence, a path the weakest.
@@ -76,6 +76,8 @@ _RELATION_WORDS = {
 }  # fmt: skip
 _LIST_WORDS = {"list", "lists", "listed", "constant", "constants", "members", "enumerated"}
 MAX_BODY_WORDS = 3000
+# index the facts' words too (a switch for measuring ranking with and without them)
+USE_FACTS = True
 MAX_SOURCE_BYTES = 2_000_000
 _BODY_STOP = {
     "return",
@@ -191,33 +193,16 @@ def _constants(lines: list[str]) -> list[tuple[str, int, int]]:
 
 
 def _facts_by_path(root: Path, paths: set[str]) -> dict[str, Any]:
-    """The facts each Python file's fragment carries (docs/reference/graph-first.md §1.1), when the shared cache is in
-    use and the facts extractor is present; ``{}`` otherwise. Facts only add words: ranking works without them."""
-    import ast
-
-    from ananke.plexus.graph import facts as facts_module
-
-    try:
-        facts_module.extract(ast.parse(""), "probe.py")
-    except NotImplementedError:
+    """The literal, constant, config, table and registration facts of each Python file (docs/reference/graph-first.md
+    §1.1), from the facts index the question commands keep (``.ananke/context/facts.json``, per file content key);
+    ``{}`` when they cannot be had. Facts only add words: ranking works without them."""
+    if not USE_FACTS:
         return {}
-    except Exception:  # noqa: S110 - an extractor failing on an empty module may still work on real files
-        pass
     try:
-        from ananke.plexus.graph import fragments
+        from ananke.plexus.questions import _index
 
-        cache, _ = fragments.locate(root)
-        if cache is None or not (cache / "files").is_dir():
-            return {}
-        out: dict[str, Any] = {}
-        for rel, key in fragments.worktree_keys(root).items():
-            if rel not in paths or not rel.endswith(".py") or not (root / rel).is_file():
-                continue
-            fragment = fragments.load_or_parse(root, rel, key.split("-", 1)[0])
-            if fragment.facts is not None:
-                out[rel] = fragment.facts
-        return out
-    except Exception:  # the cache only adds words; whatever goes wrong in it, rank without facts
+        return {rel: f for rel, f in _index(root).files.items() if rel in paths}
+    except Exception:  # the facts only add words; whatever goes wrong in them, rank without
         return {}
 
 
@@ -376,10 +361,10 @@ _MEMO: dict[tuple[str, str], Index] = {}
 
 def index_for(root: Path, graph: Any, state: str) -> Index:
     """The word index of this snapshot: from memory, from ``.ananke/context``, or built and kept."""
-    memo_key = (str(root), state)
+    memo_key = (str(root), state + ("" if USE_FACTS else "-plain"))
     if memo_key in _MEMO:
         return _MEMO[memo_key]
-    name = f"lexicon-v{LEXICON}.json"
+    name = f"lexicon-v{LEXICON}{'' if USE_FACTS else '-plain'}.json"
     saved = _read_cache(root, name)
     index = None
     if isinstance(saved, dict) and saved.get("source_state") == state:

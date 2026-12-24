@@ -208,10 +208,10 @@ def test_ask_lists_a_module_constant_without_facts(tmp_path: Path) -> None:
     assert out["passages"][0]["text"].startswith("FRUIT_KINDS = (")
 
 
-def test_ask_uses_facts_when_a_fragment_carries_them(
+def test_ask_uses_facts_when_the_facts_carry_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A literal only the facts know of (not in the source text) reaches ``ask`` through the fragment."""
+    """A literal only the facts know of (not in the source text) reaches ``ask`` through the facts index."""
     from ananke.plexus.graph import facts
     from ananke.plexus.retrieval import ask
 
@@ -227,7 +227,10 @@ def test_ask_uses_facts_when_a_fragment_carries_them(
     root = make_repo(tmp_path / "with", SHOP)
     bare = ask(root, "which code raises zebra quantum")
     assert "restock" not in [c["name"] for c in bare["plan"][:3]]
+    from ananke.plexus import questions
+
     monkeypatch.setattr(facts, "extract", extract)
+    monkeypatch.setattr(questions, "extract", extract)  # the facts index the question commands keep
     root2 = make_repo(
         tmp_path / "with2", SHOP
     )  # its own repository: its fragments are parsed with the facts
