@@ -1104,8 +1104,9 @@ def _test_targets(
             for n in walker.nodes.values()
             if n.kind in _SYMBOL_KINDS and (n.name == query or n.name.endswith("." + query))
         ]
-        if ids:
-            return sorted(ids), {}, query
+        code = [i for i in ids if not is_test_path(walker.nodes[i].path)]
+        if ids:  # a namesake in a test file is not what the tests should reach
+            return sorted(code or ids), {}, query
         if short in defs:
             return [], _constant_stand_ins(index, walker, defs[short], defs), f"constant {short}"
         return [], {}, query
