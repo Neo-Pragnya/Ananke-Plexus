@@ -33,10 +33,20 @@ NOTEBOOK = {
         {"cell_type": "markdown", "source": ["# notes"]},
         {
             "cell_type": "code",
-            "source": ["import pandas as pd\n", "from shop.cart import total\n", "df = pd.read_csv('data/in.csv')\n"],
+            "source": [
+                "import pandas as pd\n",
+                "from shop.cart import total\n",
+                "df = pd.read_csv('data/in.csv')\n",
+            ],
         },
-        {"cell_type": "code", "source": ["def helper():\n", "    return total([])\n", "%time helper()\n"]},
-        {"cell_type": "code", "source": ["%%writefile gen/made.py\n", "def made():\n", "    return 1\n"]},
+        {
+            "cell_type": "code",
+            "source": ["def helper():\n", "    return total([])\n", "%time helper()\n"],
+        },
+        {
+            "cell_type": "code",
+            "source": ["%%writefile gen/made.py\n", "def made():\n", "    return 1\n"],
+        },
         {"cell_type": "code", "source": ["helper()\n", "df.to_parquet('data/out.parquet')\n"]},
     ],
 }
@@ -119,7 +129,9 @@ FILES: dict[str, str] = {
 
 
 def git(root: Path, *args: str) -> str:
-    done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True)
+    done = subprocess.run(
+        ["git", "-C", str(root), *args], capture_output=True, text=True, check=True
+    )
     return done.stdout
 
 
@@ -303,7 +315,7 @@ def test_a_linked_cache_folder_is_refused_and_the_build_falls_back(tmp_path: Pat
 @pytest.mark.parametrize("level", ["cache", "v1", "files", "shard"])
 def test_a_link_deeper_in_the_cache_is_refused(tmp_path: Path, level: str) -> None:
     repo = make_repo(tmp_path / "repo")
-    _, first = fragments.build(repo)
+    fragments.build(repo)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     base = repo / ".git" / "ananke"
@@ -377,7 +389,9 @@ def test_outside_git_the_build_is_todays(tmp_path: Path) -> None:
     assert fragments.cache_status(tmp_path)["mode"] == "fallback"
 
 
-def test_an_unresolvable_git_dir_falls_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_unresolvable_git_dir_falls_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     repo = make_repo(tmp_path / "repo")
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "missing.git"))
     got, stats = fragments.build(repo)
@@ -393,7 +407,7 @@ from ananke.plexus.graph import fragments
 root, start = Path(sys.argv[1]), float(sys.argv[2])
 while time.time() < start:
     time.sleep(0.001)
-keys = fragments.worktree_keys(root)
+keys = {rel: key for rel, key in fragments.worktree_keys(root).items() if (root / rel).is_file()}
 for _ in range(3):
     for rel in sorted(keys):
         blob = keys[rel].split("-")[0]
@@ -427,7 +441,9 @@ def test_two_processes_writing_the_same_keys_is_harmless(tmp_path: Path) -> None
     names = [p.name for p in (cache_root(repo) / "files").rglob("*")]
     assert not [n for n in names if n.endswith(".tmp")]
     got, stats = fragments.build(repo)
-    assert stats.parsed == 0 and stats.damaged == 0
+    assert (
+        stats.parsed == 1 and stats.damaged == 0
+    )  # only the file a notebook writes, which no writer had
     assert_same_graph(build_graph(repo), got)
 
 
@@ -449,7 +465,9 @@ def _relabelled(repo: Path) -> bytes:
 def _field(name: str, value: object) -> Any:
     def make(repo: Path) -> bytes:
         keys = fragments.worktree_keys(repo)
-        data = json.loads(fragments.fragment_path(cache_root(repo), keys["shop/util.py"]).read_bytes())
+        data = json.loads(
+            fragments.fragment_path(cache_root(repo), keys["shop/util.py"]).read_bytes()
+        )
         data[name] = value
         return json.dumps(data).encode()
 
@@ -459,7 +477,9 @@ def _field(name: str, value: object) -> Any:
 def _bad_reference(repo: Path) -> bytes:
     keys = fragments.worktree_keys(repo)
     data = json.loads(fragments.fragment_path(cache_root(repo), keys["shop/util.py"]).read_bytes())
-    data["references"].append({"k": "call", "src": "function:shop/util.py:clean", "chain": [1, 2], "at": "x"})
+    data["references"].append(
+        {"k": "call", "src": "function:shop/util.py:clean", "chain": [1, 2], "at": "x"}
+    )
     return json.dumps(data).encode()
 
 
@@ -518,7 +538,11 @@ def test_load_or_parse_returns_the_file_s_fragment(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "repo")
     blob = fragments.blob_hash((repo / "shop" / "cart.py").read_bytes())
     first = fragments.load_or_parse(repo, "shop/cart.py", blob)
-    assert first.path == "shop/cart.py" and first.blob == blob and first.stamp == fragments.extractor_stamp()
+    assert (
+        first.path == "shop/cart.py"
+        and first.blob == blob
+        and first.stamp == fragments.extractor_stamp()
+    )
     ids = {n.node_id for n in first.nodes}
     assert "class:shop/cart.py:Cart" in ids and "function:shop/cart.py:total" in ids
     assert any(r.get("k") == "call" for r in first.references)
@@ -543,7 +567,9 @@ def test_facts_are_carried_when_the_extractor_gives_them(
 
     monkeypatch.setattr(facts_module, "extract", fake)
     monkeypatch.setattr(fragments, "extractor_stamp", lambda: "facts000facts000")
-    fragment = fragments.load_or_parse(repo, "a.py", fragments.blob_hash((repo / "a.py").read_bytes()))
+    fragment = fragments.load_or_parse(
+        repo, "a.py", fragments.blob_hash((repo / "a.py").read_bytes())
+    )
     assert fragment.facts is not None and fragment.facts.constants[0].name == "LIMITS"
     again = fragments.load_or_parse(repo, "a.py", fragment.blob)
     assert again.facts == fragment.facts
@@ -648,7 +674,9 @@ def test_cache_prune_keeps_what_the_worktree_uses(tmp_path: Path) -> None:
     fragments.build(repo)
     stale = set(fragment_files(repo)) - used
     assert len(stale) == 1
-    (repo / "shop" / "util.py").write_text(FILES["shop/util.py"])  # back: the edited fragment is now unused
+    (repo / "shop" / "util.py").write_text(
+        FILES["shop/util.py"]
+    )  # back: the edited fragment is now unused
     result = _cli("prune", "--project", str(repo), "--older-than", "0d")
     assert result.exit_code == 0, result.output
     report = json.loads(result.output)

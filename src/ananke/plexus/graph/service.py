@@ -2,25 +2,51 @@
 
 import ast
 import hashlib
+import io
 import json
 import os
 import posixpath
 import warnings
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, Literal
 
-from ananke.plexus.graph.javascript import JS_SKIP_DIRS, JS_SUFFIXES, build_javascript
+from ananke.plexus.graph.javascript import (
+    JS_SKIP_DIRS,
+    JS_SUFFIXES,
+    ModuleResolver,
+    build_javascript,
+    external_name,
+    is_minified,
+)
+from ananke.plexus.graph.javascript import MAX_SOURCE_BYTES as JS_MAX_SOURCE_BYTES
+from ananke.plexus.graph.javascript import _file_node as _js_file_node
+from ananke.plexus.graph.javascript import _ImportRef as JsImportRef
+from ananke.plexus.graph.javascript import _language as _js_language
+from ananke.plexus.graph.javascript import _Linker as JsLinker
+from ananke.plexus.graph.javascript import _Parsed as JsParsed
+from ananke.plexus.graph.javascript import parse_file as parse_js_file
 from ananke.plexus.graph.models import GraphEdge, GraphNode, GraphSnapshot, ImpactReport
-from ananke.plexus.graph.notebook_files import WrittenFiles, find_written
+from ananke.plexus.graph.notebook_files import WrittenFile, WrittenFiles, find_written
 from ananke.plexus.graph.python_imports import (
     ROOT_MARKERS,
     FileImports,
+    ImportStatement,
     ModuleIndex,
     Symbols,
     attribute_chain,
+    import_statements,
     read_imports,
+    resolve_imports,
 )
+from ananke.plexus.graph.rust import MAX_SOURCE_BYTES as RUST_MAX_SOURCE_BYTES
 from ananke.plexus.graph.rust import RUST_SKIP_DIRS, RUST_SUFFIXES, build_rust
+from ananke.plexus.graph.rust import _Crates as RustCrates
+from ananke.plexus.graph.rust import _file_node as _rust_file_node
+from ananke.plexus.graph.rust import _Parsed as RustParsed
+from ananke.plexus.graph.rust import _Parser as RustParser
 
 _SKIP_DIRS = {"node_modules", "site-packages", "__pycache__"}
 _MAX_SOURCE_BYTES = 2_000_000
@@ -86,7 +112,12 @@ def _read_notebook(path: Path) -> tuple[str, list[tuple[int, int]], dict[str, ob
     """
     if path.stat().st_size > _MAX_NOTEBOOK_BYTES:
         raise ValueError("notebook too large")
-    notebook = json.loads(path.read_text(encoding="utf-8"))
+    return _read_notebook_text(path.read_text(encoding="utf-8"))
+
+
+def _read_notebook_text(text: str) -> tuple[str, list[tuple[int, int]], dict[str, object]]:
+    """:func:`_read_notebook` from the notebook file's text."""
+    notebook = json.loads(text)
     cells = notebook["cells"]  # nbformat 3 has worksheets instead, and is reported as a parse error
     info = notebook.get("metadata", {})
     language = info.get("kernelspec", {}).get("language") or info.get("language_info", {}).get(
@@ -709,3 +740,795 @@ def export_graph(repository_root: Path, fmt: str = "json") -> Path:
     out_path = graph_dir / "export.json"
     out_path.write_text(snapshot.model_dump_json(indent=2) + "\n", encoding="utf-8")
     return out_path
+
+
+# ── One file at a time, then one resolve pass: the graph through the shared cache (graph-first.md §1.1) ─────────
+#
+# ``build_graph`` above stays the reference and the fallback. The functions below cut the same work in two: what one
+# file's bytes alone decide (its symbols, and every reference as written) and what needs the whole repository
+# (import targets, call and base targets, data paths, crate roots, source roots). ``build_graph_from`` lists files
+# exactly as ``build_graph`` does, asks ``fetch`` for each file's part (from a cache, or parsed), and joins the parts
+# in ``build_graph``'s order, so the result is the same nodes and edges in the same order.
+
+FileKind = Literal["python", "notebook", "javascript", "rust"]
+FILE_KINDS: tuple[FileKind, ...] = ("python", "notebook", "javascript", "rust")
+
+
+@dataclass
+class FilePart:
+    """One file's share of the graph before resolution. ``references[0]`` is always the ``{"k": "file"}`` record.
+
+    Python and notebooks: ``nodes[0]`` is the file node (without ``module``, ``source_root`` or ``written_*``, which
+    the resolve pass adds), then symbols; ``edges`` are ``owns``; references are ``defs``, ``import``, ``base``,
+    ``call`` and ``data`` records in the order ``build_graph`` meets them. JavaScript and Rust: ``nodes[0]`` is the file
+    node; one ``js`` or ``rust`` record holds the parser's output. A ``skip`` file record means "no node at all".
+    """
+
+    nodes: list[GraphNode] = field(default_factory=list)
+    edges: list[GraphEdge] = field(default_factory=list)
+    references: list[dict[str, Any]] = field(default_factory=list)
+
+
+Fetch = Callable[[str, Path, FileKind, "str | None"], FilePart]
+
+
+def _decode(data: bytes) -> str:
+    """Bytes as ``Path.read_text(encoding="utf-8")`` reads them, universal newlines included."""
+    with io.TextIOWrapper(io.BytesIO(data), encoding="utf-8") as handle:
+        return handle.read()
+
+
+def _file_record(lang: str, **extra: object) -> dict[str, Any]:
+    return {"k": "file", "lang": lang, **extra}
+
+
+def _python_symbols(
+    rel: str, tree: ast.Module, cells: list[tuple[int, int]] | None, nodes: list[GraphNode]
+) -> tuple[list[GraphEdge], list[dict[str, Any]]]:
+    """Symbols, ``owns`` edges and unresolved references of one parsed file, as ``build_graph`` makes them."""
+
+    def where(line: int) -> str:
+        if cells is None:
+            return f"{rel}:{line}"
+        cell, in_cell = cells[line - 1] if 0 < line <= len(cells) else (0, line)
+        return f"{rel}#cell={cell}:{in_cell}"
+
+    file_id = f"file:{rel}"
+    edges: list[GraphEdge] = []
+    defs: dict[str, str] = {}
+    methods: dict[str, dict[str, str]] = {}
+    for item in tree.body:
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            fn_id = f"function:{rel}:{item.name}"
+            nodes.append(
+                GraphNode(
+                    node_id=fn_id,
+                    kind="function",
+                    name=item.name,
+                    path=rel,
+                    metadata=_symbol_meta(item),
+                )
+            )
+            edges.append(
+                GraphEdge(
+                    source=file_id, target=fn_id, kind="owns", source_location=where(item.lineno)
+                )
+            )
+            defs[item.name] = fn_id
+        elif isinstance(item, ast.ClassDef):
+            cls_id = f"class:{rel}:{item.name}"
+            nodes.append(
+                GraphNode(
+                    node_id=cls_id,
+                    kind="class",
+                    name=item.name,
+                    path=rel,
+                    metadata=_symbol_meta(item),
+                )
+            )
+            edges.append(
+                GraphEdge(
+                    source=file_id, target=cls_id, kind="owns", source_location=where(item.lineno)
+                )
+            )
+            defs[item.name] = cls_id
+            methods[item.name] = {}
+            for member in item.body:
+                if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    m_id = f"method:{rel}:{item.name}.{member.name}"
+                    nodes.append(
+                        GraphNode(
+                            node_id=m_id,
+                            kind="method",
+                            name=f"{item.name}.{member.name}",
+                            path=rel,
+                            metadata=_symbol_meta(member),
+                        )
+                    )
+                    edges.append(
+                        GraphEdge(
+                            source=cls_id,
+                            target=m_id,
+                            kind="owns",
+                            source_location=where(member.lineno),
+                        )
+                    )
+                    methods[item.name][member.name] = m_id
+
+    refs: list[dict[str, Any]] = [{"k": "defs", "defs": defs, "methods": methods}]
+    for statement in import_statements(tree):
+        refs.append(
+            {
+                "k": "import",
+                "from": statement.is_from,
+                "module": statement.module,
+                "level": statement.level,
+                "names": [[name, asname] for name, asname in statement.names],
+                "line": statement.line,
+                "top": statement.top,
+                "at": where(statement.line),
+            }
+        )
+
+    scopes: list[tuple[str, ast.AST, str | None]] = []
+    for item in tree.body:
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            scopes.append((f"function:{rel}:{item.name}", item, None))
+        elif isinstance(item, ast.ClassDef):
+            for base in item.bases:
+                chain = attribute_chain(base)
+                if chain:
+                    refs.append(
+                        {
+                            "k": "base",
+                            "src": f"class:{rel}:{item.name}",
+                            "chain": chain,
+                            "at": where(item.lineno),
+                        }
+                    )
+            for member in item.body:
+                if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    scopes.append((f"method:{rel}:{item.name}.{member.name}", member, item.name))
+    top_level: list[tuple[str, ast.AST, str | None]] = [
+        (file_id, item, None)
+        for item in tree.body
+        if not isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    ]
+    call_scopes = scopes + top_level if cells is not None else scopes
+    for caller, body, cls in call_scopes:
+        for call_node in ast.walk(body):
+            if isinstance(call_node, ast.Call):
+                chain = attribute_chain(call_node.func)
+                if chain:
+                    refs.append(
+                        {
+                            "k": "call",
+                            "src": caller,
+                            "chain": chain,
+                            "cls": cls,
+                            "at": where(getattr(call_node, "lineno", 0)),
+                        }
+                    )
+    for caller, body, _ in scopes + top_level:
+        for call_node in ast.walk(body):
+            if not isinstance(call_node, ast.Call):
+                continue
+            for access, raw in _data_access(call_node):
+                refs.append(
+                    {
+                        "k": "data",
+                        "src": caller,
+                        "access": access,
+                        "raw": raw,
+                        "at": where(getattr(call_node, "lineno", 0)),
+                    }
+                )
+    if cells is not None:  # a notebook's symbols cite their cell, as build_graph's last step does
+        for node in nodes:
+            line = node.metadata.get("line")
+            if isinstance(line, int) and 0 < line <= len(cells):
+                end = node.metadata.get("end_line")
+                node.metadata["cell"], node.metadata["line"] = cells[line - 1]
+                if isinstance(end, int) and 0 < end <= len(cells):
+                    node.metadata["end_line"] = cells[end - 1][1]
+    return edges, refs
+
+
+def extract_python(
+    rel: str, data: bytes | None, virtual: str | None = None
+) -> tuple[FilePart, ast.Module | None]:
+    """One Python file's part (and its tree, for the facts extractor). ``data`` is ``None`` when unreadable."""
+    meta: dict[str, object] = {}
+    tree: ast.Module | None = None
+    try:
+        if virtual is not None:
+            source = virtual
+        elif data is None:
+            raise OSError("unreadable")
+        elif len(data) > _MAX_SOURCE_BYTES:
+            raise ValueError("source file too large")
+        else:
+            source = _decode(data)
+        tree = ast.parse(source)
+    except (*_PARSE_FAILURES, OSError):
+        meta["parse_error"] = True
+        node = GraphNode(
+            node_id=f"file:{rel}",
+            kind="file",
+            name=posixpath.basename(rel),
+            path=rel,
+            metadata=meta,
+        )
+        return FilePart([node], [], [_file_record("python", parsed=False)]), None
+    meta["loc"] = source.count("\n") + (0 if source.endswith("\n") or not source else 1)
+    doc = _doc(tree)
+    if doc:
+        meta["doc"] = doc
+    nodes = [
+        GraphNode(
+            node_id=f"file:{rel}",
+            kind="file",
+            name=posixpath.basename(rel),
+            path=rel,
+            metadata=meta,
+        )
+    ]
+    edges, refs = _python_symbols(rel, tree, None, nodes)
+    return FilePart(nodes, edges, [_file_record("python", parsed=True), *refs]), tree
+
+
+def extract_notebook(rel: str, data: bytes | None) -> FilePart:
+    name = posixpath.basename(rel)
+    try:
+        if data is None:
+            raise OSError("unreadable")
+        if len(data) > _MAX_NOTEBOOK_BYTES:
+            raise ValueError("notebook too large")
+        source, line_map, file_meta = _read_notebook_text(_decode(data))
+        tree = _parse_notebook_source(source)
+    except (*_PARSE_FAILURES, KeyError, TypeError, AttributeError, OSError):
+        node = GraphNode(
+            node_id=f"file:{rel}",
+            kind="file",
+            name=name,
+            path=rel,
+            metadata={"notebook": True, "parse_error": True},
+        )
+        return FilePart([node], [], [_file_record("notebook", parsed=False)])
+    file_meta["loc"] = len(line_map)
+    nodes = [GraphNode(node_id=f"file:{rel}", kind="file", name=name, path=rel, metadata=file_meta)]
+    if not line_map:
+        return FilePart(nodes, [], [_file_record("notebook", parsed=False)])
+    edges, refs = _python_symbols(rel, tree, line_map, nodes)
+    return FilePart(nodes, edges, [_file_record("notebook", parsed=True), *refs])
+
+
+def extract_javascript(rel: str, data: bytes | None, virtual: str | None = None) -> FilePart:
+    """As ``build_javascript`` reads one file: oversized and minified files are skipped, broken ones listed."""
+    name = posixpath.basename(rel)
+    error = FilePart(
+        [_js_file_node(rel, name, {"language": _js_language(rel), "parse_error": True})],
+        [],
+        [_file_record("javascript", parsed=False)],
+    )
+    skip = FilePart([], [], [_file_record("javascript", skip=True)])
+    if virtual is not None:
+        text = virtual
+    else:
+        if data is None:
+            return error
+        if len(data) > JS_MAX_SOURCE_BYTES:
+            return skip
+        try:
+            text = _decode(data)
+        except ValueError:
+            return error
+    if is_minified(name, text):
+        return skip
+    try:
+        info = parse_js_file(rel, text)
+    except Exception:  # whatever a file holds, the rest of the repository still gets mapped
+        return error
+    record = {
+        "k": "js",
+        "language": info.language,
+        "loc": info.loc,
+        "refs": [[ref.spec, ref.line] for ref in info.refs],
+        "defs": info.defs,
+        "methods": info.methods,
+        "fields": info.fields,
+        "bindings": {k: [v[0], v[1]] for k, v in info.bindings.items()},
+        "exports": info.exports,
+        "reexports": {k: [v[0], v[1]] for k, v in info.reexports.items()},
+        "stars": info.stars,
+        "calls": [[caller, list(chain), line] for caller, chain, line in info.calls],
+        "bases": [[caller, list(chain), line] for caller, chain, line in info.bases],
+    }
+    nodes = [_js_file_node(rel, name, {"language": info.language, "loc": info.loc}), *info.nodes]
+    return FilePart(nodes, list(info.owns), [_file_record("javascript", parsed=True), record])
+
+
+def extract_rust(rel: str, data: bytes | None) -> FilePart:
+    """As ``build_rust`` reads one file."""
+    name = posixpath.basename(rel)
+    error = FilePart(
+        [_rust_file_node(rel, name, {"language": "rust", "parse_error": True})],
+        [],
+        [_file_record("rust", parsed=False)],
+    )
+    if data is None:
+        return error
+    if len(data) > RUST_MAX_SOURCE_BYTES:
+        return FilePart([], [], [_file_record("rust", skip=True)])
+    try:
+        text = _decode(data)
+    except ValueError:
+        return error
+    try:
+        info = RustParser(rel, text).parse()
+    except Exception:  # whatever a file holds, the rest of the repository still gets mapped
+        return error
+    record = {
+        "k": "rust",
+        "loc": info.loc,
+        "uses": [[list(path), alias, line] for path, alias, line in info.uses],
+        "mods": [[mod, line] for mod, line in info.mods],
+        "calls": [list(call) for call in info.calls],
+        "impls": [list(impl) for impl in info.impls],
+    }
+    nodes = [_rust_file_node(rel, name, {"language": "rust", "loc": info.loc}), *info.nodes]
+    return FilePart(nodes, list(info.owns), [_file_record("rust", parsed=True), record])
+
+
+def extract_file(
+    rel: str, kind: FileKind, data: bytes | None, virtual: str | None = None
+) -> tuple[FilePart, ast.Module | None]:
+    """One file's part, by kind. The tree is returned for Python files, for the facts extractor."""
+    if kind == "python":
+        return extract_python(rel, data, virtual)
+    if kind == "notebook":
+        return extract_notebook(rel, data), None
+    if kind == "javascript":
+        return extract_javascript(rel, data, virtual), None
+    return extract_rust(rel, data), None
+
+
+@dataclass
+class GraphSources:
+    """The files ``build_graph`` reads, listed the way it lists them."""
+
+    generated: WrittenFiles
+    virtual: dict[Path, WrittenFile]
+    python: list[Path]
+    notebooks: list[Path]
+    scripts: list[Path]
+    rust: list[Path]
+
+    def each(self, repository_root: Path) -> list[tuple[str, Path, FileKind, str | None]]:
+        """``(rel, path, kind, virtual text)`` for every file that gets a part, in build order."""
+        out: list[tuple[str, Path, FileKind, str | None]] = []
+        for path in self.python:
+            item = self.virtual.get(path)
+            out.append(
+                (
+                    path.relative_to(repository_root).as_posix(),
+                    path,
+                    "python",
+                    item.text if item else None,
+                )
+            )
+        for path in self.notebooks:
+            out.append((path.relative_to(repository_root).as_posix(), path, "notebook", None))
+        for path in self.scripts:
+            if path.name.endswith(".d.ts") or path.is_symlink():
+                continue
+            item = self.virtual.get(path)
+            out.append(
+                (
+                    path.relative_to(repository_root).as_posix(),
+                    path,
+                    "javascript",
+                    item.text if item else None,
+                )
+            )
+        for path in self.rust:
+            if not path.is_symlink():
+                out.append((path.relative_to(repository_root).as_posix(), path, "rust", None))
+        return out
+
+
+def graph_sources(repository_root: Path, generated: WrittenFiles | None = None) -> GraphSources:
+    repository_root = repository_root.resolve()
+    notebooks = _iter_project_files(repository_root, (".ipynb",))
+    if generated is None:
+        generated = find_written(repository_root, notebooks)
+    virtual = {repository_root / rel: item for rel, item in generated.files.items()}
+    python = sorted(
+        {*_iter_python_files(repository_root), *(p for p in virtual if p.suffix == ".py")}
+    )
+    scripts = sorted(
+        {
+            *_iter_project_files(repository_root, JS_SUFFIXES, JS_SKIP_DIRS),
+            *(p for p in virtual if p.name.endswith(JS_SUFFIXES)),
+        }
+    )
+    rust = _iter_project_files(repository_root, RUST_SUFFIXES, RUST_SKIP_DIRS)
+    return GraphSources(generated, virtual, python, notebooks, scripts, rust)
+
+
+def build_graph_from(
+    repository_root: Path, fetch: Fetch, sources: GraphSources | None = None
+) -> GraphSnapshot:
+    """The graph ``build_graph`` gives, joined from per-file parts that ``fetch`` supplies (cached or parsed)."""
+    repository_root = repository_root.resolve()
+    if sources is None:
+        sources = graph_sources(repository_root)
+    virtual = sources.virtual
+    nodes: list[GraphNode] = []
+    edges: list[GraphEdge] = []
+    index = _module_index(repository_root, sources.python)
+    source_roots = set(index.source_roots())
+    parsed: dict[str, FilePart] = {}
+    for path in sources.python:
+        rel = path.relative_to(repository_root).as_posix()
+        item = virtual.get(path)
+        part = fetch(rel, path, "python", item.text if item else None)
+        meta: dict[str, object] = {"module": _module_name(rel)}
+        if index.root_of(rel) in source_roots:
+            meta["source_root"] = index.root_of(rel)
+        if item is not None:
+            meta["written_by"] = item.notebook
+            meta["written_cell"] = item.cell
+        meta.update(part.nodes[0].metadata)
+        nodes.append(
+            GraphNode(node_id=f"file:{rel}", kind="file", name=path.name, path=rel, metadata=meta)
+        )
+        if part.references[0].get("parsed"):
+            parsed[rel] = part
+    for path in sources.notebooks:
+        rel = path.relative_to(repository_root).as_posix()
+        part = fetch(rel, path, "notebook", None)
+        nodes.append(part.nodes[0])
+        if part.references[0].get("parsed"):
+            parsed[rel] = part
+
+    defs: dict[str, dict[str, str]] = {}
+    methods: dict[str, dict[str, dict[str, str]]] = {}
+    for rel, part in parsed.items():
+        nodes += part.nodes[1:]
+        edges += part.edges
+        record = part.references[1]
+        defs[rel] = dict(record["defs"])
+        methods[rel] = {cls: dict(members) for cls, members in record["methods"].items()}
+
+    imports: dict[str, FileImports] = {}
+    for rel, part in parsed.items():
+        statements = []
+        at: dict[int, str] = {}
+        for ref in part.references:
+            if ref["k"] == "import":
+                statements.append(
+                    ImportStatement(
+                        is_from=ref["from"],
+                        module=ref["module"],
+                        level=ref["level"],
+                        names=tuple((name, asname) for name, asname in ref["names"]),
+                        line=ref["line"],
+                        top=ref["top"],
+                    )
+                )
+                at.setdefault(ref["line"], ref["at"])
+        file_imports = resolve_imports(index, rel, statements)
+        imports[rel] = file_imports
+        written: set[tuple[str, str, int]] = set()
+        for link in file_imports.links:
+            if (link.target, link.file, link.line) in written:
+                continue
+            written.add((link.target, link.file, link.line))
+            edges.append(
+                GraphEdge(
+                    source=f"file:{rel}",
+                    target=link.target,
+                    kind="imports",
+                    origin="ambiguous" if link.ambiguous else "extracted",
+                    confidence=0.5 if link.ambiguous else 1.0,
+                    source_location=at.get(link.line, f"{rel}:{link.line}"),
+                    resolved_target=f"file:{link.file}" if link.file else "",
+                )
+            )
+    symbols = Symbols(index, imports, defs, methods)
+
+    seen: set[tuple[str, str, str]] = set()
+    data_nodes: dict[str, GraphNode] = {}
+
+    def add(source: str, target: str, kind: str, location: str) -> None:
+        key = (source, target, kind)
+        if source != target and key not in seen:
+            seen.add(key)
+            edges.append(
+                GraphEdge(
+                    source=source,
+                    target=target,
+                    kind=kind,
+                    origin="inferred",
+                    confidence=0.8,
+                    source_location=location,
+                )
+            )
+
+    for rel, part in parsed.items():
+        refs = part.references
+        for ref in refs:
+            if ref["k"] == "base":
+                target = symbols.resolve(list(ref["chain"]), rel, None)
+                if target and target.startswith("class:"):
+                    add(ref["src"], target, "inherits", ref["at"])
+        for ref in refs:
+            if ref["k"] == "call":
+                target = symbols.resolve(list(ref["chain"]), rel, ref["cls"])
+                if target:
+                    add(ref["src"], target, "calls", ref["at"])
+        for ref in refs:
+            if ref["k"] != "data":
+                continue
+            data_path = _data_path(ref["raw"], rel, repository_root)
+            if data_path is None:
+                continue
+            data_id = f"data:{data_path}"
+            if data_id not in data_nodes:
+                data_nodes[data_id] = GraphNode(
+                    node_id=data_id,
+                    kind="data",
+                    name=posixpath.basename(data_path),
+                    path=data_path,
+                    metadata={"exists": (repository_root / data_path).is_file()},
+                )
+            add(ref["src"], data_id, ref["access"], ref["at"])
+
+    script_nodes, script_edges = _link_javascript(repository_root, sources, fetch)
+    nodes += script_nodes
+    edges += script_edges
+    rust_nodes, rust_edges = _link_rust(repository_root, sources, fetch)
+    nodes += rust_nodes
+    edges += rust_edges
+
+    nodes += [data_nodes[k] for k in sorted(data_nodes)]
+    for rel, made in sorted(sources.generated.files.items()):
+        if rel.endswith((".py", *JS_SUFFIXES)):
+            edges.append(
+                GraphEdge(
+                    source=f"file:{made.notebook}",
+                    target=f"file:{rel}",
+                    kind="generates",
+                    origin="extracted",
+                )
+            )
+    snapshot_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    return GraphSnapshot(snapshot_id=snapshot_id, nodes=nodes, edges=edges)
+
+
+def _js_parsed(rel: str, record: dict[str, Any], part: FilePart) -> JsParsed:
+    return JsParsed(
+        rel=rel,
+        language=record["language"],
+        loc=record["loc"],
+        refs=[JsImportRef(spec, line) for spec, line in record["refs"]],
+        defs=dict(record["defs"]),
+        methods={k: dict(v) for k, v in record["methods"].items()},
+        fields={k: dict(v) for k, v in record["fields"].items()},
+        nodes=part.nodes[1:],
+        owns=part.edges,
+        bindings={k: (v[0], v[1]) for k, v in record["bindings"].items()},
+        exports=dict(record["exports"]),
+        reexports={k: (v[0], v[1]) for k, v in record["reexports"].items()},
+        stars=list(record["stars"]),
+        calls=[(caller, tuple(chain), line) for caller, chain, line in record["calls"]],
+        bases=[(caller, tuple(chain), line) for caller, chain, line in record["bases"]],
+    )
+
+
+def _link_javascript(
+    repository_root: Path, sources: GraphSources, fetch: Fetch
+) -> tuple[list[GraphNode], list[GraphEdge]]:
+    """``build_javascript``'s second half over cached parts (kept in step with it by the golden tests)."""
+    nodes: list[GraphNode] = []
+    edges: list[GraphEdge] = []
+    parsed: dict[str, JsParsed] = {}
+    for path in sources.scripts:
+        if path.name.endswith(".d.ts") or path.is_symlink():
+            continue
+        rel = path.relative_to(repository_root).as_posix()
+        item = sources.virtual.get(path)
+        part = fetch(rel, path, "javascript", item.text if item else None)
+        head = part.references[0]
+        if head.get("skip"):
+            continue
+        if not head.get("parsed"):
+            nodes.append(part.nodes[0])
+            continue
+        info = _js_parsed(rel, part.references[1], part)
+        parsed[rel] = info
+        nodes.append(part.nodes[0])
+        nodes += info.nodes
+        edges += info.owns
+
+    known = {node.path for node in nodes}
+    resolver = ModuleResolver(repository_root, known)
+    linker = JsLinker(parsed, resolver)
+    for rel, info in parsed.items():
+        source = f"file:{rel}"
+        written: set[tuple[str, str, int]] = set()
+        for ref in info.refs:
+            file = linker.file_of(rel, ref.spec)
+            if file == rel:
+                continue
+            target = f"module:{ref.spec}" if file or ref.spec.startswith(".") else ""
+            target = target or f"module:{external_name(ref.spec)}"
+            if (target, file, ref.line) in written:
+                continue
+            written.add((target, file, ref.line))
+            edges.append(
+                GraphEdge(
+                    source=source,
+                    target=target,
+                    kind="imports",
+                    source_location=f"{rel}:{ref.line}",
+                    resolved_target=f"file:{file}" if file else "",
+                )
+            )
+        seen: set[tuple[str, str, str]] = set()
+        links = [("calls", row) for row in info.calls] + [("inherits", row) for row in info.bases]
+        for kind, (caller, chain, line) in links:
+            resolved = linker.resolve(rel, chain, caller)
+            if resolved is None or resolved == caller or (caller, resolved, kind) in seen:
+                continue
+            seen.add((caller, resolved, kind))
+            edges.append(
+                GraphEdge(
+                    source=caller,
+                    target=resolved,
+                    kind=kind,
+                    origin="inferred",
+                    confidence=0.8,
+                    source_location=f"{rel}:{line}",
+                )
+            )
+    return nodes, edges
+
+
+def _link_rust(
+    repository_root: Path, sources: GraphSources, fetch: Fetch
+) -> tuple[list[GraphNode], list[GraphEdge]]:
+    """``build_rust``'s second half over cached parts (kept in step with it by the golden tests)."""
+    nodes: list[GraphNode] = []
+    edges: list[GraphEdge] = []
+    parsed: dict[str, RustParsed] = {}
+    for path in sources.rust:
+        if path.is_symlink():
+            continue
+        rel = path.relative_to(repository_root).as_posix()
+        part = fetch(rel, path, "rust", None)
+        head = part.references[0]
+        if head.get("skip"):
+            continue
+        nodes.append(part.nodes[0])
+        if not head.get("parsed"):
+            continue
+        record = part.references[1]
+        info = RustParsed(
+            rel=rel,
+            nodes=part.nodes[1:],
+            owns=part.edges,
+            uses=[(list(p), alias, line) for p, alias, line in record["uses"]],
+            mods=[(mod, line) for mod, line in record["mods"]],
+            calls=[(c[0], c[1], c[2], c[3], c[4]) for c in record["calls"]],
+            impls=[(t, trait, line) for t, trait, line in record["impls"]],
+            loc=record["loc"],
+        )
+        parsed[rel] = info
+        nodes += info.nodes
+        edges += info.owns
+
+    crates = RustCrates(repository_root, set(parsed))
+    functions: dict[str, dict[str, str]] = {}
+    methods: dict[str, list[str]] = {}
+    by_method: dict[str, list[str]] = {}
+    types: dict[str, list[str]] = {}
+    for rel, info in parsed.items():
+        for node in info.nodes:
+            if node.kind == "function" and "::" not in node.name:
+                functions.setdefault(rel, {})[node.name] = node.node_id
+            elif node.kind == "method":
+                methods.setdefault(node.name, []).append(node.node_id)
+                by_method.setdefault(node.name.rsplit(".", 1)[-1], []).append(node.node_id)
+            elif node.kind == "class":
+                types.setdefault(node.name.rsplit("::", 1)[-1], []).append(node.node_id)
+
+    for rel, info in parsed.items():
+        source = f"file:{rel}"
+        imported: dict[str, str] = {}
+        modules: dict[str, str] = {}
+        for name, line in info.mods:
+            child = crates.child(rel, name)
+            edges.append(
+                GraphEdge(
+                    source=source,
+                    target=f"module:{name}",
+                    kind="imports",
+                    source_location=f"{rel}:{line}",
+                    resolved_target=f"file:{child}" if child else "",
+                )
+            )
+        for use_path, alias, line in info.uses:
+            file, rest = crates.resolve(rel, use_path)
+            edges.append(
+                GraphEdge(
+                    source=source,
+                    target=f"module:{'::'.join(use_path)}",
+                    kind="imports",
+                    source_location=f"{rel}:{line}",
+                    resolved_target=f"file:{file}" if file else "",
+                )
+            )
+            if file and (not rest or rest == ["self"]) and alias not in {"*", "self"}:
+                modules[alias] = file
+            elif file and len(rest) == 1 and alias != "*":
+                fn = functions.get(file, {}).get(rest[0])
+                if fn:
+                    imported[alias] = fn
+                elif f"class:{file}:{rest[0]}" in set(types.get(rest[0], [])):
+                    imported[alias] = f"class:{file}:{rest[0]}"
+        for type_name, trait, line in info.impls:
+            here = types.get(type_name.rsplit("::", 1)[-1], [])
+            there = [t for t in types.get(trait, []) if t]
+            if len(here) == 1 and len(there) == 1:
+                edges.append(
+                    GraphEdge(
+                        source=here[0],
+                        target=there[0],
+                        kind="implements",
+                        origin="inferred",
+                        confidence=0.8,
+                        source_location=f"{rel}:{line}",
+                    )
+                )
+        seen: set[tuple[str, str]] = set()
+        local = functions.get(rel, {})
+        for caller, form, name, qual, line in info.calls:
+            target: str | None = None
+            confidence = 0.8
+            if form == "free":
+                target = local.get(name) or imported.get(name)
+            elif form == "self" and qual:
+                found = [m for m in methods.get(f"{qual}.{name}", []) if m.split(":", 2)[1] == rel]
+                found = found or methods.get(f"{qual}.{name}", [])
+                target = found[0] if len(found) == 1 else None
+            elif form == "path" and qual:
+                found = methods.get(f"{qual}.{name}", [])
+                if len(found) == 1:
+                    target = found[0]
+                elif not found:
+                    module_file = modules.get(qual)
+                    if module_file is None:
+                        module_file, rest = crates.resolve(rel, [qual])
+                        module_file = module_file if not rest else None
+                    if module_file:
+                        target = functions.get(module_file, {}).get(name)
+            elif form == "dot":
+                found = by_method.get(name, [])
+                if len(found) == 1:
+                    target, confidence = found[0], 0.5
+            if target is None or target == caller or (caller, target) in seen:
+                continue
+            seen.add((caller, target))
+            edges.append(
+                GraphEdge(
+                    source=caller,
+                    target=target,
+                    kind="calls",
+                    origin="inferred",
+                    confidence=confidence,
+                    source_location=f"{rel}:{line}",
+                )
+            )
+    return nodes, edges

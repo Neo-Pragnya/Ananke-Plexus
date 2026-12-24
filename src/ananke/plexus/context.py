@@ -24,7 +24,6 @@ from pathlib import Path
 from typing import Any
 
 from ananke.plexus.graph.models import GraphNode, GraphSnapshot
-from ananke.plexus.graph.service import build_graph
 from ananke.plexus.version import __version__
 
 SERENA_SPEC = "serena-agent==2.1.0"
@@ -309,18 +308,25 @@ def _read_cache(root: Path, name: str) -> Any:
 
 def _write_cache(root: Path, name: str, data: dict[str, Any]) -> None:
     """Save a cache file, in a folder that keeps itself out of Git. A read-only checkout simply goes without."""
+    write_context_file(root, name, json.dumps({**data, "written_by": __version__}))
+
+
+def write_context_file(root: Path, name: str, text: str) -> bool:
+    """Write ``.ananke/context/<name>`` whole (a temporary file, then a rename), in a folder that keeps itself out of
+    Git, never through a link. A read-only checkout simply goes without (``False``)."""
+    from ananke.plexus.graph.fragments import write_atomic
+
     target, marker = _cache_file(root, name), _cache_file(root, ".gitignore")
     if target is None or marker is None:
-        return
+        return False
     try:
         os.makedirs(os.path.dirname(target), exist_ok=True)
         if not os.path.exists(marker):
             with open(marker, "w", encoding="utf-8") as handle:
                 handle.write("*\n")
-        with open(target, "w", encoding="utf-8") as handle:
-            json.dump({**data, "written_by": __version__}, handle)
     except OSError:
-        pass
+        return False
+    return write_atomic(Path(os.path.dirname(target)), name, text.encode("utf-8"))
 
 
 def repo_map(root: Path, *, budget: int = DEFAULT_BUDGET, refresh: bool = False) -> dict[str, Any]:
@@ -349,6 +355,15 @@ def repo_map(root: Path, *, budget: int = DEFAULT_BUDGET, refresh: bool = False)
     return {**result, "cached": False}
 
 
+def build_graph(root: Path) -> GraphSnapshot:
+    """The code graph of ``root`` as ``graph.service.build_graph`` gives it, built through the per-file fragments every
+    worktree of the repository shares (``graph.fragments.build``; today's build when they can't be used). Writes
+    missing fragments, ``.ananke/context/names.txt`` and ``build.json``."""
+    from ananke.plexus.graph.fragments import build
+
+    return build(root)[0]
+
+
 def fresh_graph(root: Path, *, save: bool = True) -> GraphSnapshot:
     """The code graph for the repository as it is now, rebuilt only if its fingerprint changed.
 
@@ -359,10 +374,22 @@ def fresh_graph(root: Path, *, save: bool = True) -> GraphSnapshot:
     saved = _read_cache(root, "graph.json")
     if isinstance(saved, dict) and saved.get("source_state") == state:
         try:
-            return GraphSnapshot.model_validate(saved["graph"])
+            graph = GraphSnapshot.model_validate(saved["graph"])
         except (ValueError, KeyError):
             pass  # a damaged cache is only a slower answer
-    graph = build_graph(root)
+        else:
+            names = _cache_file(root, "names.txt")
+            if save and names is not None and not os.path.exists(names):
+                from ananke.plexus.graph.fragments import names_of
+
+                write_context_file(root, "names.txt", "".join(f"{n}\n" for n in names_of(graph)))
+            return graph
+    if save:
+        graph = build_graph(root)
+    else:
+        from ananke.plexus.graph.fragments import build
+
+        graph, _ = build(root, write=False)
     if save:
         _write_cache(
             root, "graph.json", {"source_state": state, "graph": graph.model_dump(mode="json")}
