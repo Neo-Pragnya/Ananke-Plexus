@@ -6,10 +6,11 @@ client understands).
 What each adapter assumes, and how sure that is. Field names were taken from each client's published hook reference
 as summarised in the build's study notes (fetched 2026-12-23); they were **not** checked against a running client
 here (no network, no clients installed), so every adapter reads several spellings and treats anything it cannot read
-as ``other`` (allowed).
+as ``other`` (allowed). ``context enable --hooks`` says "hook format not verified against a running client" for codex,
+copilot, kiro and cursor.
 
-- ``claude-code``: stdin ``{session_id, cwd, tool_name, tool_input, agent_id?}``; refusal = exit 2 with the reason on
-  stderr. ``agent_id`` (present inside a subagent) is **unverified** here.
+- ``claude-code``: stdin ``{session_id, cwd, tool_name, tool_input, agent_id?}`` (``agent_id`` on a subagent's call);
+  refusal = exit 2 with the reason on stderr. Established.
 - ``codex``: Claude-style ``PreToolUse`` payload; refusal = JSON ``hookSpecificOutput.permissionDecision: "deny"``
   with ``permissionDecisionReason``, exit 0. The input field names and whether the reason reaches the model are
   **unverified**; a shell command may arrive as an argv list.

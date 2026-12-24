@@ -31,8 +31,11 @@ _CHECKOUT_BOARD = (
 def _listing() -> list[tuple[str, int, int]]:
     if not _CHECKOUT_BOARD.is_dir():
         return []
+    # every entry below it (as the Cache tests do), and also size and mtime: writing into an existing board
+    # adds no entry
     return sorted(
-        (p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in _CHECKOUT_BOARD.iterdir()
+        (p.relative_to(_CHECKOUT_BOARD).as_posix(), p.stat().st_size, p.stat().st_mtime_ns)
+        for p in _CHECKOUT_BOARD.rglob("*")
     )
 
 
@@ -348,3 +351,328 @@ def test_without_new_flags_nothing_new_is_written(tmp_path: Path) -> None:
     result = enable(root, clients=["claude-code", "cursor"])
     assert set(result) == {"clients", "changes", "skipped", "local", "dry_run", "enabled"}
     assert set(snapshot(root)) == {"CLAUDE.md", ".cursor/rules/ananke-context.mdc"}
+
+
+# ── F1: the state never keeps earlier content where a commit, an archive or another user can read it ─────────
+
+SECRET = "sk-test-0123456789abcdefSECRETVALUE"
+SECRET_FILES = {
+    ".claude/settings.json": '{\n "env": {"API_TOKEN": "' + SECRET + '"},\n "permissions": {}\n}\n',
+    ".mcp.json": '{"mcpServers": {"other": {"command": "o", "headers": {"Authorization": "Bearer '
+    + SECRET
+    + '"}}}}',
+    ".codex/config.toml": 'model = "x"\n[mcp_servers.other]\ncommand = "o"\nenv = { TOKEN = "'
+    + SECRET
+    + '" }\n',
+}
+
+
+def holding(root: Path, text: str) -> set[str]:
+    """Every file under ``root`` (outside ``.git``) whose bytes contain ``text``."""
+    return {rel for rel, data in snapshot(root).items() if text.encode() in data}
+
+
+def plain_folder(tmp_path: Path) -> Path:
+    root = tmp_path / "plain"
+    root.mkdir()
+    assert context_enable._in_common_dir(root) is False
+    return root
+
+
+def test_state_file_is_private_and_lives_in_the_common_git_dir(tmp_path: Path) -> None:
+    import stat
+
+    root = repo(tmp_path / "r")
+    for rel, text in SECRET_FILES.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    enable(root, clients=["claude-code", "codex"], enforce=True)
+    state = context_enable._state_path(root)
+    assert state.parent == root / ".git" / "ananke"
+    assert stat.S_IMODE(state.stat().st_mode) == 0o600
+    assert stat.S_IMODE(state.parent.stat().st_mode) == 0o700
+    assert not list(state.parent.glob("*.tmp"))  # the temp file was renamed over, not left behind
+
+
+@pytest.mark.parametrize("git", [True, False])
+def test_a_secret_in_a_settings_file_never_lands_anywhere_else_in_the_project(
+    tmp_path: Path, git: bool
+) -> None:
+    root = repo(tmp_path / "r") if git else plain_folder(tmp_path)
+    for rel, text in SECRET_FILES.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    before = holding(root, SECRET)
+    result = enable(root, clients=["claude-code", "codex"], enforce=True)
+    assert (
+        holding(root, SECRET) <= before
+    )  # only the files that held it already (scanning every file outside .git)
+    if git:
+        disable(root)
+        assert holding(root, SECRET) == before
+        assert all((root / rel).read_text(encoding="utf-8") == t for rel, t in SECRET_FILES.items())
+    else:
+        assert context_enable.STRUCTURAL_NOTE in result["notes"]
+
+
+def test_a_secret_in_a_user_level_file_never_reaches_the_project(
+    tmp_path: Path, home: Path
+) -> None:
+    root = repo(tmp_path / "r")
+    user_file = home / ".codex" / "config.toml"
+    user_file.parent.mkdir(parents=True)
+    user_file.write_text(SECRET_FILES[".codex/config.toml"], encoding="utf-8")
+    cursor = home / ".cursor" / "mcp.json"
+    cursor.parent.mkdir(parents=True)
+    cursor.write_text(SECRET_FILES[".mcp.json"], encoding="utf-8")
+    enable(root, clients=["codex", "cursor"], tool_server=True, user=True)
+    assert holding(root, SECRET) == set()
+    assert SECRET in cursor.read_text(encoding="utf-8")
+    disable(root)
+    assert user_file.read_text(encoding="utf-8") == SECRET_FILES[".codex/config.toml"]
+    assert cursor.read_text(encoding="utf-8") == SECRET_FILES[".mcp.json"]
+
+
+def test_outside_git_only_client_files_and_contentless_bookkeeping_are_written(
+    tmp_path: Path,
+) -> None:
+    root = plain_folder(tmp_path)
+    for rel, text in SECRET_FILES.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    before = snapshot(root)
+    result = enable(root, clients=["claude-code", "codex"], hooks=True, tool_server=True)
+    allowed = set(context_enable._allowed_files(root, False))
+    written = {rel for rel, data in snapshot(root).items() if before.get(rel) != data}
+    assert written - allowed == {".ananke/enable.json"}
+    state = json.loads((root / ".ananke" / "enable.json").read_text(encoding="utf-8"))
+    kinds = {r["restore"]["kind"] for r in state["files"].values()}
+    assert "copy" not in kinds and "structural" in kinds
+    assert all("text" not in r["restore"] for r in state["files"].values())
+    assert SECRET not in (root / ".ananke" / "enable.json").read_text(encoding="utf-8")
+    assert context_enable.STRUCTURAL_NOTE in result["notes"]
+    out = disable(root)
+    assert context_enable.STRUCTURAL_NOTE in out["notes"]
+    for rel in SECRET_FILES:
+        text = (root / rel).read_text(encoding="utf-8")
+        assert SECRET in text and "ananke-guard" not in text and "mcp_servers.ananke" not in text
+
+
+def test_an_inserted_block_is_undone_without_keeping_any_earlier_text(tmp_path: Path) -> None:
+    root = plain_folder(tmp_path)
+    (root / "CLAUDE.md").write_text("# Project\n\nOwn words " + SECRET + "\n", encoding="utf-8")
+    (root / ".codex").mkdir()
+    (root / ".codex" / "config.toml").write_text('model = "x"\n', encoding="utf-8")
+    before = snapshot(root)
+    enable(root, clients=["claude-code", "codex"], tool_server=True)
+    state = (root / ".ananke" / "enable.json").read_text(encoding="utf-8")
+    assert SECRET not in state and "Own words" not in state and "model" not in state
+    disable(root)
+    assert {k: v for k, v in snapshot(root).items() if not k.startswith(".ananke/")} == before
+
+
+def test_the_state_is_never_written_through_a_link(tmp_path: Path) -> None:
+    root = repo(tmp_path / "r")
+    elsewhere = tmp_path / "elsewhere.json"
+    elsewhere.write_text("theirs\n", encoding="utf-8")
+    state = context_enable._state_path(root)
+    state.parent.mkdir(mode=0o700)
+    state.symlink_to(elsewhere)
+    enable(root, clients=["claude-code"], hooks=True)
+    assert elsewhere.read_text(encoding="utf-8") == "theirs\n"
+    assert state.is_symlink()
+
+
+# ── F2: disable touches only the closed list of files enable writes ───────────────────────────────────────────
+
+
+def _plant(
+    root: Path, files: dict[str, object], dirs: list[str] | None = None, *, user: bool = False
+) -> None:
+    (root / ".ananke").mkdir(exist_ok=True)
+    (root / ".ananke" / "enable.json").write_text(
+        json.dumps({"version": 2, "user": user, "files": files, "dirs": dirs or []}),
+        encoding="utf-8",
+    )
+
+
+def _remove_record(data: bytes) -> dict[str, object]:
+    import hashlib
+
+    return {
+        "written": hashlib.sha256(data).hexdigest(),
+        "before": None,
+        "restore": {"kind": "remove"},
+    }
+
+
+def test_a_planted_state_naming_other_files_changes_nothing_and_is_reported(tmp_path: Path) -> None:
+    import hashlib
+
+    base = tmp_path / "b"
+    base.mkdir()
+    root = plain_folder(base)
+    outside = base / "outside.txt"
+    victim_text = b"keep me\nananke context map\n"  # carries a mark, so only the list protects it
+    outside.write_bytes(victim_text)
+    (root / "src").mkdir()
+    (root / "src" / "keep.py").write_bytes(victim_text)
+    linked = (
+        root / "linked"
+    )  # inside the project: a link out of it raises PATH_ESCAPE, as disable always has
+    linked.mkdir()
+    (linked / "settings.json").write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "PreToolUse": [{"matcher": "Bash", "hooks": [{"command": "ananke-guard x"}]}]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (root / ".kiro").symlink_to(linked)
+    (linked / "hooks").mkdir()
+    (linked / "hooks" / "ananke-guard.json").write_bytes((linked / "settings.json").read_bytes())
+    (root / "empty").mkdir()
+    planted = {
+        "src/keep.py": _remove_record(victim_text),
+        "../outside.txt": _remove_record(victim_text),
+        str(outside): _remove_record(victim_text),
+        ".kiro/hooks/ananke-guard.json": _remove_record((linked / "settings.json").read_bytes()),
+        "~/.codex/config.toml": _remove_record(
+            b""
+        ),  # a user file, but the state does not say --user
+        "CLAUDE.md": {
+            "written": hashlib.sha256(b"x").hexdigest(),
+            "before": hashlib.sha256(b"").hexdigest(),
+            "restore": {
+                "kind": "copy",
+                "text": "planted",
+            },  # a copy is never honoured outside the common dir
+        },
+    }
+    _plant(root, planted, ["empty", "..", str(base), "linked"])
+    before_root, before_base = snapshot(root), snapshot(base)
+    out = disable(root)
+    before_base.pop("plain/.ananke/enable.json")
+    before_root.pop(".ananke/enable.json")
+    assert snapshot(base) == before_base and snapshot(root) == before_root
+    assert (root / "empty").is_dir() and linked.is_dir()
+    ignored = "\n".join(out["ignored"])
+    for label in (
+        "src/keep.py",
+        "../outside.txt",
+        str(outside),
+        ".kiro/hooks/ananke-guard.json",  # on the list, but reached through a link
+        "~/.codex/config.toml",
+    ):
+        assert f"{label}: {context_enable.IGNORED_NOTE}" in ignored, label
+    for label in ("empty", "..", str(base), "linked"):
+        assert f"{label}: {context_enable.IGNORED_NOTE}" in ignored, label
+
+
+ODD_STATES: list[bytes] = [
+    b"[]",
+    b'{"version": 2, "files": [1, 2], "dirs": {"a": 1}}',
+    b'{"version": 2, "files": {"CLAUDE.md": [[[{"restore": {"kind": "remove"}}]]]}, "dirs": [[["x"]]]}',
+    b'{"version": 2, "files": {"CLAUDE.md": {"written": 5, "restore": {"kind": "splice", "head": -1}}}}',
+    b'{"version": 2, "files": {"CLAUDE.md": {"written": "' + b"0" * 64 + b'", "before": null, '
+    b'"restore": {"kind": "splice", "head": true, "tail": 0, "gap": "x"}}}}',
+    b"[" * 200_000 + b"]" * 200_000,
+    b'{"version": 2, "files": {' + b",".join(b'"f%d": {}' % i for i in range(60_000)) + b"}}",
+    b"\xff\xfe not utf-8",
+    b'{"version": 1, "files": {"CLAUDE.md": {"original": null, "written": "x"}}}',
+]
+
+
+@pytest.mark.parametrize("odd", range(len(ODD_STATES)))
+def test_a_state_of_the_wrong_shape_never_raises_and_changes_nothing(
+    tmp_path: Path, odd: int
+) -> None:
+    root = plain_folder(tmp_path)
+    (root / "CLAUDE.md").write_text("# Mine\n\nananke context map\n", encoding="utf-8")
+    (root / "x").mkdir()
+    (root / ".ananke").mkdir()
+    (root / ".ananke" / "enable.json").write_bytes(ODD_STATES[odd])
+    before = snapshot(root)
+    disable(root)
+    after = snapshot(root)
+    after.pop(".ananke/enable.json", None)
+    before.pop(".ananke/enable.json", None)
+    assert after == before
+    assert (root / "x").is_dir()
+
+
+def test_disable_writes_only_through_the_gate() -> None:
+    """A write, unlink or rmdir added anywhere on the disable path without the gate fails this test."""
+    import ast
+    import inspect
+
+    module = ast.parse(inspect.getsource(context_enable))
+    functions = {n.name: n for n in module.body if isinstance(n, ast.FunctionDef)}
+    forbidden_methods = {"write_text", "write_bytes", "unlink", "rmdir", "rename", "touch", "mkdir", "symlink_to",
+                         "chmod", "hardlink_to"}  # fmt: skip
+    forbidden_modules = {"os", "shutil"}
+
+    def called(node: ast.AST) -> set[str]:
+        names = set()
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Name) and sub.id in functions:
+                names.add(sub.id)
+            if isinstance(sub, ast.Attribute) and sub.attr in functions:
+                names.add(sub.attr)
+        return names
+
+    seen, todo = set(), ["disable"]
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        todo += sorted(called(functions[name]) - seen)
+    assert {"_undo_graph_first", "_finish_undo", "_remove_hook", "_load_state"} <= seen
+    found = []
+    for name in sorted(seen):
+        for sub in ast.walk(functions[name]):
+            if not isinstance(sub, ast.Call):
+                continue
+            func = sub.func
+            if isinstance(func, ast.Name) and func.id == "open":
+                found.append(f"{name}: open()")
+            if isinstance(func, ast.Attribute):
+                owner = func.value.id if isinstance(func.value, ast.Name) else ""
+                if owner in forbidden_modules and func.attr not in (
+                    "fstat",
+                    "read",
+                    "close",
+                    "getuid",
+                    "geteuid",
+                ):
+                    if not (
+                        name == "_load_state" and func.attr == "open"
+                    ):  # the read-only, no-follow open
+                        found.append(f"{name}: {owner}.{func.attr}()")
+                elif (
+                    func.attr in forbidden_methods
+                    and owner not in ("gate",)
+                    and not (
+                        func.attr == "replace" and not owner  # str.replace on an expression
+                    )
+                ):
+                    found.append(f"{name}: .{func.attr}()")
+    assert found == [], found
+
+
+def test_enable_names_each_client_whose_hook_format_is_not_verified(tmp_path: Path) -> None:
+    root = repo(tmp_path / "r")
+    notes = enable(root, clients=["all"], hooks=True)["notes"]
+    unverified = {
+        n.split(":", 1)[0]
+        for n in notes
+        if "hook format not verified against a running client" in n
+    }
+    assert unverified == {"codex", "copilot", "kiro", "cursor"}  # claude-code's is established
+    assert not any(
+        "not verified" in n for n in enable(root, clients=["codex"], tool_server=True)["notes"]
+    )

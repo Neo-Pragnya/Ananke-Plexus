@@ -260,8 +260,20 @@ def _enable_today(
     }
 
 
-def _remove_hook(path: Path, relative: str, changes: list[str], *, dry_run: bool = False) -> None:
+def _remove_hook(
+    path: Path,
+    relative: str,
+    changes: list[str],
+    *,
+    dry_run: bool = False,
+    gate: _Gate | None = None,
+) -> None:
     c = _context()
+    if gate is None:  # called on its own: the root is the folder ``relative`` hangs from
+        root = Path(*path.parts[: len(path.parts) - len(Path(relative).parts)])
+        gate = _Gate(root, False)
+    if not gate.allows(path):
+        return
     settings = c._load_settings(path)
     entries = c._hook_entries(settings)
     kept_entries = []
@@ -288,10 +300,24 @@ def _remove_hook(path: Path, relative: str, changes: list[str], *, dry_run: bool
     if dry_run:
         pass
     elif settings:
-        path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+        gate.put_text(path, json.dumps(settings, indent=2) + "\n")
     else:
-        path.unlink()
+        gate.delete(path)
     changes.append(f"{relative}: removed the hook")
+
+
+def _listed_target(root: Path, relative: str, gate: _Gate, ignored: list[str]) -> Path | None:
+    """Where ``relative`` really is, when the gate allows it; a link to another file is reported, not followed.
+
+    A link out of the repository raises PATH_ESCAPE, as disable always has.
+    """
+    path: Path = root / _context()._inside(root, relative)
+    if not path.exists():
+        return None
+    if not gate.allows(path):
+        ignored.append(f"{relative}: {IGNORED_NOTE}")
+        return None
+    return path
 
 
 def disable(root: Path, *, dry_run: bool = False) -> dict[str, Any]:
@@ -300,15 +326,24 @@ def disable(root: Path, *, dry_run: bool = False) -> dict[str, Any]:
     Graph-first entries (§3.5): a file ``enable`` wrote and nobody changed since is put back byte for byte (or removed
     when ``enable`` created it); otherwise only our guard hooks and ``ananke`` tool-server entries are taken out.
     User-level files are touched only when ``enable --user`` wrote them. ``dry_run`` lists and changes nothing.
+
+    Every write, unlink and rmdir goes through one :class:`_Gate`, which allows only the files of
+    :func:`_allowed_files`; a state entry naming anything else is reported under ``ignored`` and left alone.
     """
     c = _context()
     root = root.resolve()
     changes: list[str] = []
+    ignored: list[str] = []
     state = _load_state(root)
-    _undo_graph_first(root, state, changes, dry_run=dry_run)
+    found = c._git(root, "rev-parse", "--git-path", "info/exclude")
+    exclude = root / found.strip() if found is not None else None
+    gate = _Gate(root, state["user"], extra=(exclude,) if exclude is not None else ())
+    notes = _undo_graph_first(root, state, gate, changes, ignored, dry_run=dry_run)
     places = {v[0]: v[1] for v in c.CLIENTS.values()} | {c.LOCAL_CLAUDE: ""}
     for relative, header in places.items():
-        target = root / c._inside(root, relative)
+        target = _listed_target(root, relative, gate, ignored)
+        if target is None:
+            continue
         current = c._read(target)
         start, end = current.find(c.BLOCK_START), current.find(c.BLOCK_END)
         if start == -1 or end == -1:
@@ -319,28 +354,36 @@ def disable(root: Path, *, dry_run: bool = False) -> dict[str, Any]:
         if dry_run:
             pass
         elif kept and kept != header.strip():
-            target.write_text(kept + "\n", encoding="utf-8")
+            gate.put_text(target, kept + "\n")
         else:
-            target.unlink()
+            gate.delete(target)
         changes.append(f"{relative}: removed the block")
     for relative in (c.SHARED_SETTINGS, c.LOCAL_SETTINGS):
+        settings_path = _listed_target(root, relative, gate, ignored)
+        if settings_path is None:
+            continue
         if dry_run:
-            c._remove_hook(root / c._inside(root, relative), relative, changes, dry_run=True)
+            c._remove_hook(settings_path, relative, changes, dry_run=True, gate=gate)
         else:
-            c._remove_hook(root / c._inside(root, relative), relative, changes)
-    found = c._git(root, "rev-parse", "--git-path", "info/exclude")
-    if found is not None:
-        exclude = root / found.strip()
+            c._remove_hook(settings_path, relative, changes, gate=gate)
+    if exclude is not None:
         text = c._read(exclude)
-        if c.EXCLUDE_START in text:
+        if c.EXCLUDE_START in text and gate.allows(exclude):
             if not dry_run:
-                exclude.write_text(c._remove_exclude_block(text), encoding="utf-8")
+                gate.put_text(exclude, c._remove_exclude_block(text))
             changes.append(".git/info/exclude: removed our lines")
     if not dry_run:
-        _finish_undo(root, state)
-    if dry_run:
-        return {"changes": changes, "enabled": True, "dry_run": True}
-    return {"changes": changes, "enabled": False}
+        _finish_undo(root, state, gate, ignored)
+    result: dict[str, Any] = (
+        {"changes": changes, "enabled": True, "dry_run": True}
+        if dry_run
+        else {"changes": changes, "enabled": False}
+    )
+    if ignored:
+        result["ignored"] = list(dict.fromkeys(ignored))
+    if notes:
+        result["notes"] = notes
+    return result
 
 
 # ── graph-first: guard hooks, tool-server entries, the stronger block (graph-first.md §3.2, §3.5) ────────────
@@ -359,6 +402,13 @@ CODEX_MATCHER = "Bash|exec_command|shell|apply_patch|Edit|Write|.*ananke.*"
 AMAZON_Q_SKIP = "amazon-q: no first-party deny contract confirmed; skipped"
 GIT_HOOKS_LATER = "--git-hooks: the pre-commit and pre-push claim checks arrive with the claims work package; nothing written"
 RESTART_NOTE = "start new sessions to pick this up"
+# What the study note (fetched 2026-12-23) does not establish for each client's hook; claude-code is established.
+UNVERIFIED_HOOKS = {
+    "codex": "hook format not verified against a running client (the field names of the hook input)",
+    "copilot": "hook format not verified against a running client (the keys of a hook entry; toolArgs)",
+    "kiro": "hook format not verified against a running client (the hook input)",
+    "cursor": "hook format not verified against a running client (the fields of the hook input)",
+}
 
 ENFORCE_BLOCK_TEMPLATE = """{start}
 ## Reading this repository
@@ -644,16 +694,262 @@ def _state_path(root: Path) -> Path:
     return common / "ananke" / STATE_NAME.format(worktree=worktree_id(root))
 
 
+STATE_VERSION = 2
+_STATE_MAX_BYTES = 1 << 20
+_RESTORE_KINDS = ("remove", "splice", "copy", "structural")
+# Something only enable writes: a byte-for-byte undo must take out a part that holds one of these.
+_OUR_MARKS = (TOML_START, GUARD_COMMAND, '"ananke"', "ananke context map")
+STRUCTURAL_NOTE = (
+    "no earlier content is kept outside a Git repository: disable takes out only ananke's entries, and a file enable "
+    "rewrote keeps its new layout"
+)
+IGNORED_NOTE = "ignored: not a file enable writes"
+
+
+def _in_common_dir(root: Path) -> bool:
+    """True when the state file lives in ``<common git dir>/ananke/`` (outside every checkout and archive)."""
+    from ananke.plexus.board.store import common_dir
+
+    common = common_dir(root)
+    return common is not None and common.is_dir()
+
+
+def _empty_state() -> dict[str, Any]:
+    return {"version": STATE_VERSION, "user": False, "files": {}, "dirs": [], "trusted": False}
+
+
+def _hex64(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(ch in "0123456789abcdef" for ch in value)
+    )
+
+
+def _clean_record(record: object, trusted: bool) -> dict[str, Any] | None:
+    """A state entry of the expected shape, or None. A copy of earlier text is accepted only from a trusted file."""
+    if not isinstance(record, dict) or not _hex64(record.get("written")):
+        return None
+    before = record.get("before")
+    if before is not None and not _hex64(before):
+        return None
+    restore = record.get("restore")
+    if not isinstance(restore, dict) or restore.get("kind") not in _RESTORE_KINDS:
+        return None
+    kind = restore["kind"]
+    clean: dict[str, Any] = {"kind": kind}
+    if kind == "remove" and before is not None:
+        return None
+    if kind == "splice":
+        head, tail, gap = restore.get("head"), restore.get("tail"), restore.get("gap")
+        if not all(type(n) is int and 0 <= n <= _STATE_MAX_BYTES for n in (head, tail)):
+            return None
+        if not isinstance(gap, str) or len(gap) > 4096 or gap.strip() or before is None:
+            return None
+        clean |= {"head": head, "tail": tail, "gap": gap}
+    if kind == "copy":
+        text = restore.get("text")
+        if not trusted or not isinstance(text, str) or before is None:
+            return None
+        clean["text"] = text
+    return {"written": record["written"], "before": before, "restore": clean}
+
+
 def _load_state(root: Path) -> dict[str, Any]:
+    """What enable recorded for this worktree, never raising: a missing, linked, huge or odd file reads as empty.
+
+    The file may sit inside the project (outside Git) and so be planted: nothing here trusts it beyond its shape,
+    and disable acts only on the files of :func:`_allowed_files`.
+    """
+    import os
+    import stat
+
+    state = _empty_state()
+    path = _state_path(root)
     try:
-        loaded = json.loads(_state_path(root).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"files": {}, "dirs": []}
-    if not isinstance(loaded, dict):
-        return {"files": {}, "dirs": []}
-    loaded.setdefault("files", {})
-    loaded.setdefault("dirs", [])
-    return loaded
+        fd = os.open(
+            path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        )
+    except OSError:
+        return state
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _STATE_MAX_BYTES:
+            return state
+        chunks, size = [], 0
+        while size <= _STATE_MAX_BYTES:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+        if size > _STATE_MAX_BYTES:
+            return state
+        loaded = json.loads(b"".join(chunks).decode("utf-8"))
+    except Exception:  # unreadable, not JSON, too deep (RecursionError), not UTF-8: as if absent
+        return state
+    finally:
+        os.close(fd)
+    if not isinstance(loaded, dict) or loaded.get("version") != STATE_VERSION:
+        return state
+    # a copy of earlier text is honoured only from the common git dir, in a private file of this user
+    trusted = (
+        _in_common_dir(root)
+        and info.st_uid == os.geteuid()
+        and not info.st_mode & (stat.S_IRWXG | stat.S_IRWXO)
+    )
+    state["trusted"] = trusted
+    state["user"] = loaded.get("user") is True
+    files = loaded.get("files")
+    if isinstance(files, dict):
+        for key, record in files.items():
+            if isinstance(key, str) and len(key) <= 4096:
+                clean = _clean_record(record, trusted)
+                state["files"][key] = clean if clean is not None else {"invalid": True}
+    folders = loaded.get("dirs")
+    if isinstance(folders, list):
+        state["dirs"] = [d for d in folders if isinstance(d, str) and len(d) <= 4096]
+    return state
+
+
+def _write_private(target: Path, text: str) -> None:
+    """Write ``target`` as a new 0600 file: a random temp file created exclusively, then renamed over.
+
+    Never through a link, never truncating an existing file; the folder is created 0700 (as the board's is).
+    """
+    import os
+    import secrets
+    import stat
+
+    folder = target.parent
+    with suppress(FileExistsError):
+        os.mkdir(folder, 0o700)
+    info = os.lstat(folder)
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        raise OSError(f"{folder} is not a plain folder")
+    if os.path.islink(target):
+        raise OSError(f"{target} is a symbolic link")
+    temp = folder / f".{target.name}.{secrets.token_hex(8)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(temp, flags, 0o600)
+    try:
+        try:
+            os.write(fd, text.encode("utf-8"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(temp, target)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(temp)
+        raise
+
+
+def _allowed_files(root: Path, user: bool) -> dict[str, Path]:
+    """The closed list of files enable writes for ``root``, by label: the only files disable touches.
+
+    Project files are relative labels; user-level files (``~/...``) are in the list only when ``user`` (the state
+    says enable ran with ``--user``).
+    """
+    c = _context()
+    rels = {project for project, _user in _HOOK_FILES.values()}
+    rels |= {project for project, _user, _key in _SERVER_FILES.values()}
+    rels |= {c.SHARED_SETTINGS, c.LOCAL_SETTINGS, c.LOCAL_CLAUDE}
+    rels |= {relative for relative, _header in c.CLIENTS.values()}
+    allowed = {rel: root / rel for rel in sorted(rels)}
+    if user:
+        home = Path.home()
+        users = {u for _p, u in _HOOK_FILES.values()}
+        users |= {u for _p, u, _k in _SERVER_FILES.values() if u}
+        allowed |= {f"~/{u}": home / u for u in sorted(users)}
+    return allowed
+
+
+def _label_of(root: Path, path: Path) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return "~/" + path.relative_to(Path.home()).as_posix()
+
+
+class _Refused(Exception):
+    """A disable step that would touch something outside the closed list."""
+
+
+class _Gate:
+    """Every write, unlink and rmdir of ``disable`` goes through here, checked against :func:`_allowed_files`."""
+
+    def __init__(self, root: Path, user: bool, extra: tuple[Path, ...] = ()) -> None:
+        import os
+
+        self.root = root
+        self.home = Path.home()
+        self.files = _allowed_files(root, user)
+        self._paths = {os.path.normpath(p) for p in self.files.values()}
+        self._extra = {os.path.normpath(p) for p in extra}
+        self.dirs: set[str] = set()
+        for path in self.files.values():
+            base = root if path.is_relative_to(root) else self.home
+            folder = path.parent
+            while folder != base and folder.is_relative_to(base):
+                self.dirs.add(os.path.normpath(folder))
+                folder = folder.parent
+
+    def _through_link(self, path: Path) -> bool:
+        import os
+
+        for base in (self.root, self.home):
+            if path.is_relative_to(base) and path != base:
+                current = base
+                for part in path.relative_to(base).parts:
+                    current = current / part
+                    if os.path.islink(current):
+                        return True
+                return False
+        return os.path.islink(path)
+
+    def allows(self, path: Path) -> bool:
+        import os
+
+        norm = os.path.normpath(path)
+        return (norm in self._paths or norm in self._extra) and not self._through_link(path)
+
+    def _check(self, path: Path) -> None:
+        if not self.allows(path):
+            raise _Refused(str(path))
+
+    def put_text(self, path: Path, text: str) -> None:
+        self._check(path)
+        path.write_text(text, encoding="utf-8")
+
+    def put_bytes(self, path: Path, data: bytes) -> None:
+        self._check(path)
+        path.write_bytes(data)
+
+    def delete(self, path: Path) -> None:
+        self._check(path)
+        path.unlink()
+
+    def remove_dir(self, folder: Path) -> bool:
+        """Remove an empty folder that is a parent of a listed file, inside root or home, and not a link."""
+        import os
+
+        norm = os.path.normpath(folder)
+        if norm not in self.dirs or os.path.islink(folder) or self._through_link(folder):
+            return False
+        try:
+            folder.rmdir()
+        except OSError:  # not empty, or already gone: keep it
+            return False
+        return True
+
+    def forget_state(self, root: Path) -> None:
+        """Remove this worktree's state file (only that path, never through a link)."""
+        import os
+
+        target = _state_path(root)
+        if os.path.isfile(target) and not os.path.islink(target):
+            target.unlink()
 
 
 class _Plan:
@@ -861,7 +1157,9 @@ def _enable_graph_first(
             path.write_text(text, encoding="utf-8")
         if plan.hidden:
             c._exclude_locally(root, plan.hidden)
-        _record_state(root, originals, [d for d in created if d.exists()])
+        kept_notes = _record_state(root, originals, [d for d in created if d.exists()], user)
+    else:
+        kept_notes = []
     result["changes"] += plan.changes
     result["skipped"] += plan.skipped
     if git_hooks:
@@ -873,112 +1171,212 @@ def _enable_graph_first(
         notes.append("codex: project hooks and .codex/config.toml apply to trusted projects only")
     if "cursor" in chosen and hooks:
         notes.append("cursor: no hook runs before an edit, so claims rely on git hooks there")
+    if hooks:
+        notes += [
+            f"{name}: {UNVERIFIED_HOOKS[name]}" for name in chosen if name in UNVERIFIED_HOOKS
+        ]
+    notes += kept_notes
     result.update({"hooks": hooks, "tool_server": tool_server, "user": user, "notes": notes})
     return result
 
 
-def _record_state(root: Path, originals: dict[Path, bytes | None], created: list[Path]) -> None:
-    """Remember, per file this run changed, its bytes before and a hash of what was written."""
+def _has_mark(data: bytes) -> bool:
+    marks = (*_OUR_MARKS, _context().BLOCK_START)
+    return any(mark.encode("utf-8") in data for mark in marks)
+
+
+def _restore_for(original: bytes | None, after: bytes, private: bool) -> dict[str, Any]:
+    """How disable puts ``original`` back from ``after``, keeping as little of the earlier text as possible.
+
+    ``remove`` (enable created the file) and ``splice`` (enable only inserted: kept are the lengths of the unchanged
+    head and tail and the whitespace enable dropped between them) hold no earlier content. Only when enable rewrote
+    the file is the earlier text kept (``copy``), and only in the private state file in the common git dir;
+    elsewhere the undo is ``structural``.
+    """
+    if original is None:
+        return {"kind": "remove"}
+    limit = min(len(original), len(after))
+    head = 0
+    while head < limit and original[head] == after[head]:
+        head += 1
+    tail = 0
+    while tail < limit - head and original[-1 - tail] == after[-1 - tail]:
+        tail += 1
+    gap = original[head : len(original) - tail]
+    if not gap.strip():
+        return {"kind": "splice", "head": head, "tail": tail, "gap": gap.decode("ascii")}
+    if private:
+        with suppress(UnicodeDecodeError):
+            return {"kind": "copy", "text": original.decode("utf-8")}
+    return {"kind": "structural"}
+
+
+def _original_from(record: dict[str, Any], current: bytes) -> tuple[bool, bytes | None]:
+    """(ok, the bytes before enable) rebuilt from ``current`` and a clean record; ok is False when it cannot be."""
+    if record.get("invalid") or _sha(current) != record["written"]:
+        return False, None
+    restore = record["restore"]
+    kind = restore["kind"]
+    if kind == "remove":
+        return _has_mark(current), None
+    if kind == "splice":
+        head, tail = restore["head"], restore["tail"]
+        if head + tail > len(current) or not _has_mark(current[head : len(current) - tail]):
+            return False, None
+        rebuilt = current[:head] + restore["gap"].encode("ascii") + current[len(current) - tail :]
+    elif kind == "copy":
+        rebuilt = restore["text"].encode("utf-8")
+    else:
+        return False, None
+    return _sha(rebuilt) == record["before"], rebuilt
+
+
+def _record_state(
+    root: Path, originals: dict[Path, bytes | None], created: list[Path], user: bool
+) -> list[str]:
+    """Remember, per file this run changed, how to put it back; returns notes for the output.
+
+    Never a copy of earlier content in the project or anywhere another user can read it: see :func:`_restore_for`.
+    """
+    private = _in_common_dir(root)
     state = _load_state(root)
+    state["user"] = state["user"] or user
+    labels = {path: label for label, path in _allowed_files(root, state["user"]).items()}
+    files: dict[str, Any] = {k: v for k, v in state["files"].items() if not v.get("invalid")}
+    structural = False
     for path, before in originals.items():
         after = _read_bytes(path)
-        if after == before:
+        label = labels.get(path)
+        if after == before or after is None or label is None:
             continue
-        key = str(path)
-        record = state["files"].get(key)
-        original = (
-            record["original"] if record else (None if before is None else before.decode("utf-8"))
-        )
-        state["files"][key] = {"original": original, "written": _sha(after)}
-    state["dirs"] = sorted({*state["dirs"], *(str(d) for d in created)})
-    if not state["files"] and not state["dirs"]:
-        return
-    target = _state_path(root)
-    if target.parent.is_symlink() or target.is_symlink():
-        return  # never write through a link (as the board refuses to)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(state, indent=1) + "\n", encoding="utf-8")
+        original: bytes | None = before
+        known = files.get(label)
+        if known is not None and before is not None:
+            ok, rebuilt = _original_from(known, before)
+            if ok:
+                original = (
+                    rebuilt  # a second enable: still undo to the file as it was before the first
+                )
+        restore = _restore_for(original, after, private)
+        structural |= restore["kind"] == "structural"
+        files[label] = {
+            "written": _sha(after),
+            "before": None if restore["kind"] == "structural" else _sha(original),
+            "restore": restore,
+        }
+    folders = {*state["dirs"], *(_label_of(root, d) for d in created)}
+    if not files and not folders:
+        return []
+    record = {
+        "version": STATE_VERSION,
+        "user": state["user"],
+        "files": files,
+        "dirs": sorted(folders),
+    }
+    with suppress(
+        OSError
+    ):  # never through a link, never over a file of someone else: then nothing is kept
+        _write_private(_state_path(root), json.dumps(record, indent=1) + "\n")
+    return [STRUCTURAL_NOTE] if structural else []
 
 
-def _structural_files(root: Path, state: dict[str, Any]) -> list[tuple[Path, str]]:
-    """Every file graph-first entries may live in, with its client: the project's, and user files enable wrote."""
+def _structural_files(gate: _Gate) -> list[tuple[Path, str, str | None]]:
+    """Every listed file graph-first entries may live in: (path, client, the key of its servers or None)."""
     c = _context()
-    home = Path.home()
-    found: list[tuple[Path, str]] = []
+    found: list[tuple[Path, str, str | None]] = []
     for name, (project_rel, user_rel) in _HOOK_FILES.items():
-        found.append((root / project_rel, name))
+        rels = [project_rel, f"~/{user_rel}"]
         if name == "claude-code":
-            found.append((root / c.LOCAL_SETTINGS, name))
-        if str(home / user_rel) in state["files"]:
-            found.append((home / user_rel, name))
-    for name, (project_rel, user_server, _key) in _SERVER_FILES.items():
-        found.append((root / project_rel, name))
-        if user_server is not None and str(home / user_server) in state["files"]:
-            found.append((home / user_server, name))
+            rels.append(c.LOCAL_SETTINGS)
+        found += [(gate.files[r], name, None) for r in rels if r in gate.files]
+    for name, (project_rel, user_server, key) in _SERVER_FILES.items():
+        rels = [project_rel] + ([f"~/{user_server}"] if user_server else [])
+        found += [(gate.files[r], name, key) for r in rels if r in gate.files]
     return found
 
 
 def _undo_graph_first(
-    root: Path, state: dict[str, Any], changes: list[str], *, dry_run: bool
-) -> None:
-    plan = _Plan(root, False)
-    done: set[str] = set()
-    for key, record in state["files"].items():
-        path = Path(key)
+    root: Path,
+    state: dict[str, Any],
+    gate: _Gate,
+    changes: list[str],
+    ignored: list[str],
+    *,
+    dry_run: bool,
+) -> list[str]:
+    """Put back the files enable wrote, byte for byte where the state allows it, else take out only our entries.
+
+    Returns notes. Every change goes through ``gate``; a state entry naming another file is reported and skipped.
+    """
+    notes: list[str] = []
+    done: set[Path] = set()
+    for label, record in state["files"].items():
+        path = gate.files.get(label)
+        if path is None or not gate.allows(path):
+            ignored.append(f"{label}: {IGNORED_NOTE}")
+            continue
+        if record.get("invalid") or record["restore"]["kind"] == "structural":
+            if STRUCTURAL_NOTE not in notes and not record.get("invalid"):
+                notes.append(STRUCTURAL_NOTE)
+            continue
         current = _read_bytes(path)
-        if current is None or _sha(current) != record.get("written"):
+        if current is None:
+            continue
+        ok, original = _original_from(record, current)
+        if not ok:
             continue  # changed since enable: only our entries come out, below
-        done.add(key)
-        original = record.get("original")
+        done.add(path)
         if not dry_run:
             if original is None:
-                path.unlink()
+                gate.delete(path)
             else:
-                path.write_bytes(original.encode("utf-8"))
-        changes.append(f"{plan.label(path)}: put back as it was before enable")
-    servers = {project_rel: key for project_rel, _u, key in _SERVER_FILES.values()}
-    servers |= {user_rel: key for _p, user_rel, key in _SERVER_FILES.values() if user_rel}
-    for path, name in _structural_files(root, state):
-        if str(path) in done or not path.is_file():
+                gate.put_bytes(path, original)
+        changes.append(f"{label}: put back as it was before enable")
+    for path, name, key in _structural_files(gate):
+        if path in done or not path.is_file() or not gate.allows(path):
             continue
-        label = plan.label(path)
-        rel = label.removeprefix("~/")
+        label = _label_of(root, path)
         if path.suffix == ".toml":
             text = _context()._read(path)
             new = _remove_toml_server(text)
             if new != text:
                 if not dry_run:
-                    path.write_text(new, encoding="utf-8") if new.strip() else path.unlink()
+                    if new.strip():
+                        gate.put_text(path, new)
+                    else:
+                        gate.delete(path)
                 changes.append(f"{label}: removed the ananke tool server")
             continue
         data = _read_json_or_none(path)
         if data is None:
             continue  # an unreadable file is left alone, as everywhere here
-        removed = (
-            _remove_server(data, servers[rel]) if rel in servers else _remove_hooks(name, data)
-        )
+        removed = _remove_server(data, key) if key else _remove_hooks(name, data)
         if not removed:
             continue
         if not dry_run:
             if _empty(data, name):
-                path.unlink()
+                gate.delete(path)
             else:
-                path.write_text(_dump(data), encoding="utf-8")
-        what = (
-            "removed the ananke tool server"
-            if rel in servers
-            else f"removed the {GUARD_COMMAND} hook"
-        )
+                gate.put_text(path, _dump(data))
+        what = "removed the ananke tool server" if key else f"removed the {GUARD_COMMAND} hook"
         changes.append(f"{label}: {what}")
+    return notes
 
 
-def _finish_undo(root: Path, state: dict[str, Any]) -> None:
-    """Remove the state file and the folders enable created, when they are empty now."""
-    target = _state_path(root)
-    if target.is_file():
-        target.unlink()
-    for folder in sorted(
-        (Path(d) for d in state["dirs"]), key=lambda p: len(p.parts), reverse=True
-    ):
-        with suppress(OSError):  # not empty, or already gone: keep it
-            folder.rmdir()
+def _finish_undo(root: Path, state: dict[str, Any], gate: _Gate, ignored: list[str]) -> None:
+    """Remove the state file and the folders enable created, when they are empty now and on the list."""
+    gate.forget_state(root)
+    folders = []
+    for label in state["dirs"]:
+        folder = Path.home() / label[2:] if label.startswith("~/") else root / label
+        if label.startswith(("/", "..")) or ".." in Path(label).parts:
+            ignored.append(f"{label}: {IGNORED_NOTE}")
+            continue
+        folders.append((label, folder))
+    for label, folder in sorted(folders, key=lambda f: len(f[1].parts), reverse=True):
+        import os
+
+        if os.path.normpath(folder) not in gate.dirs:
+            ignored.append(f"{label}: {IGNORED_NOTE}")
+            continue
+        gate.remove_dir(folder)
