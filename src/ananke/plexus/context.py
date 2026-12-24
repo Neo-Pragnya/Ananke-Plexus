@@ -334,6 +334,7 @@ def repo_map(root: Path, *, budget: int = DEFAULT_BUDGET, refresh: bool = False)
     if not 200 <= budget <= MAX_BUDGET:
         raise ContextError("INVALID_REQUEST", f"budget must be 200 to {MAX_BUDGET}, not {budget}")
     root = root.resolve()
+    ensure_names(root)
     state = source_state(root)
     name = f"map-{budget}.json"
     if not refresh:
@@ -372,6 +373,30 @@ def _may_match(root: Path, name: str, state: str) -> bool:
     return found is None or found.group(1).decode() == state
 
 
+def ensure_names(root: Path) -> None:
+    """Leave ``.ananke/context/names.txt``, the code names the guard tells from plain text (graph-first.md §3.1).
+
+    Every command that builds or loads the graph ends with that file in place: :func:`fresh_graph` (saving) writes
+    it on a build and on a kept graph; a command that builds the graph another way (the map's analysis, which
+    writes nothing) calls this first, so its own build then loads the graph kept here.
+    """
+    target = _cache_file(root, "names.txt")
+    if target is not None and not os.path.exists(target):
+        fresh_graph(root)
+
+
+def _names_from_kept(root: Path, graph: GraphSnapshot) -> None:
+    """names.txt for a graph served from graph.json, with the same names (constants too) a build writes."""
+    target = _cache_file(root, "names.txt")
+    if target is None or os.path.exists(target):
+        return
+    from ananke.plexus.graph.fragments import names_of
+    from ananke.plexus.graph.service import scan_constants
+
+    names = names_of(graph, scan_constants(root))
+    write_context_file(root, "names.txt", "".join(f"{n}\n" for n in names))
+
+
 def build_graph(root: Path) -> GraphSnapshot:
     """The code graph of ``root`` as ``graph.service.build_graph`` gives it, built through the per-file fragments every
     worktree of the repository shares (``graph.fragments.build``; today's build when they can't be used). Writes
@@ -395,11 +420,8 @@ def fresh_graph(root: Path, *, save: bool = True) -> GraphSnapshot:
         except (ValueError, KeyError):
             pass  # a damaged cache is only a slower answer
         else:
-            names = _cache_file(root, "names.txt")
-            if save and names is not None and not os.path.exists(names):
-                from ananke.plexus.graph.fragments import names_of
-
-                write_context_file(root, "names.txt", "".join(f"{n}\n" for n in names_of(graph)))
+            if save:
+                _names_from_kept(root, graph)
             return graph
     if save:
         graph = build_graph(root)

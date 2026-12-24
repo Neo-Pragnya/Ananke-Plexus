@@ -73,7 +73,7 @@ def synthetic_events(root: Path, n: int, seed: int = 7) -> list[tuple[str, dict[
         cases: list[tuple[str, dict[str, object], str]] = [
             ("claude-code", {"tool_name": "Read", "tool_input": {"file_path": big, "offset": line, "limit": 40}}, "ranged"),
             ("claude-code", {"tool_name": "Bash", "tool_input": {"command": f"sed -n {line},{line + 30}p pkg/big.py"}}, "ranged"),
-            ("claude-code", {"tool_name": "Bash", "tool_input": {"command": f"head -n {line} {big}"}}, "ranged"),
+            ("claude-code", {"tool_name": "Bash", "tool_input": {"command": f"head -n {line % 200 + 1} {big}"}}, "ranged"),
             ("claude-code", {"tool_name": "Bash", "tool_input": {"command": f"cd {root} && tail -20 pkg/big.py"}}, "ranged"),
             ("copilot", {"toolName": "view", "toolArgs": {"path": big, "view_range": [line, line + 9]}}, "ranged"),
             ("claude-code", {"tool_name": "Grep", "tool_input": {"pattern": word}}, "text"),

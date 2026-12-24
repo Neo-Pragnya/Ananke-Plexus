@@ -22,6 +22,9 @@ class Settings:
     source_suffixes: tuple[str, ...] = DEFAULT_SUFFIXES
     claim_lease: str = "4h"
     exempt: tuple[str, ...] = ()
+    explicit: bool = (
+        False  # ``enforce`` is named (with a valid mode) in pyproject.toml or .ananke/config.toml
+    )
 
 
 def _table(path: Path, keys: tuple[str, ...]) -> dict[str, Any]:
@@ -72,4 +75,5 @@ def load(root: Path) -> Settings:
         else base.source_suffixes,
         claim_lease=lease if isinstance(lease, str) and lease else base.claim_lease,
         exempt=exempt if exempt is not None else base.exempt,
+        explicit=enforce in MODES,
     )

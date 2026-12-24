@@ -378,53 +378,75 @@ def check_change(
     now: float | None = None,
 ) -> dict[str, Any]:
     """The real change (staged files; ``base...HEAD`` plus uncommitted; or everything uncommitted) against the
-    task's claim (default: the task bound to this worktree). ``ok`` is false when a changed file is outside it."""
+    claims, by the one rule of :func:`ananke.plexus.guard.claims.judge`: a file another task holds is outside for
+    everyone; with a task (default: the one bound to this worktree) so is every file it does not claim. ``ok`` is
+    false when a changed file is outside. No board means no claims; a board that can't be read raises."""
+    from ananke.plexus.guard.claims import judge
+
     root = worktree_root(project)
     if task is not None:
         check_task_id(task)
-    none: dict[str, Any] = {
-        "ok": True,
-        "claim": False,
-        "task": None,
-        "checked": 0,
-        "outside": [],
-        "text": "no claim for this worktree",
-    }
     board = _open(root, create=False)
     if board is None:
         if task is not None:
             raise WorkError("NO_SUCH_TASK", f"no task {task} on the board")
-        return none
-    with board:
-        row = board.task(task) if task is not None else board.task_for_worktree(str(root))
-        if row is None:
-            if task is not None:
+        return {
+            "ok": True,
+            "claim": False,
+            "task": None,
+            "checked": 0,
+            "outside": [],
+            "text": "no claim for this worktree",
+        }
+    try:
+        with board:
+            if task is not None and board.task(task) is None:
                 raise WorkError("NO_SUCH_TASK", f"no task {task} on the board")
-            return none
-        mine = str(row["task_id"])
-        if staged:
-            changed = _staged(root)
-        elif base:
-            changed = _against(root, base)
+            if staged:
+                changed = _staged(root)
+            elif base:
+                changed = _against(root, base)
+            else:
+                changed = _uncommitted(root)
+            paths = sorted(set(changed))
+            leaving = [p for p in paths if _leaves(root, p)]
+            verdict = judge(
+                board,
+                [p for p in paths if p not in leaving],
+                worktree=None if task is not None else str(root),
+                task=task,
+                now=now,
+            )
+    except sqlite3.DatabaseError as exc:
+        raise WorkError("BOARD_UNREADABLE", f"the board can't be read: {exc}") from exc
+    mine = verdict.task
+    outside: list[dict[str, Any]] = [{"path": p, "holder": None, "reason": LEAVES} for p in leaving]
+    for finding in verdict.findings:
+        holder = finding.holder
+        if holder is None:
+            outside.append({"path": finding.path, "holder": None, "reason": "free"})
         else:
-            changed = _uncommitted(root)
-        owned = {c.path for c in board.claims(task_id=mine, now=now)}
-        outside: list[dict[str, Any]] = []
-        for path in sorted(set(changed)):
-            if _leaves(root, path):
-                outside.append({"path": path, "holder": None, "reason": LEAVES})
-            elif path not in owned:
-                holder = board.holder(path, now=now)
-                theirs = holder.task_id if holder is not None and holder.task_id != mine else None
-                reason = f"held by {theirs}" if theirs else "free"
-                outside.append({"path": path, "holder": theirs, "reason": reason})
+            outside.append(
+                {
+                    "path": finding.path,
+                    "holder": holder.task_id,
+                    "reason": f"held by {holder.task_id}",
+                    "until": holder.lease_until,
+                }
+            )
+    outside.sort(key=lambda o: o["path"])
     kind = "staged files" if staged else "changed files"
-    if not outside:
-        text = f"all {len(set(changed))} {kind} are in {mine}'s claim"
+    undo = "unstage them" if staged else "take them out of the change"
+    if (
+        mine is None
+    ):  # no task: only files another task holds count; free and odd paths are not this check's
+        outside = [o for o in outside if o["holder"] is not None]
+        text = _no_task_text(root, outside, len(paths), kind, undo)
+    elif not outside:
+        text = f"all {len(paths)} {kind} are in {mine}'s claim"
     else:
         listed = ", ".join(f"{_show(o['path'])} ({o['reason']})" for o in outside)
         free = [o["path"] for o in outside if o["reason"] == "free"]
-        undo = "unstage them" if staged else "take them out of the change"
         if free:
             adds = " ".join(f"--add {_show(p)}" for p in free)
             advice = f"Claim them (ananke work claim {mine} {adds}) or {undo}."
@@ -433,12 +455,31 @@ def check_change(
         text = f"ananke: these {kind} are outside {mine}'s claim: {listed}. {advice}"
     return {
         "ok": not outside,
-        "claim": True,
+        "claim": mine is not None,
         "task": mine,
-        "checked": len(set(changed)),
+        "checked": len(paths),
         "outside": outside,
         "text": text,
     }
+
+
+def _no_task_text(
+    root: Path, held: list[dict[str, Any]], checked: int, kind: str, undo: str
+) -> str:
+    """A worktree without a task: free files are its own business; files another task holds are not."""
+    from ananke.plexus.guard.claims import ways_out
+
+    if not held:
+        return (
+            f"no claim for this worktree; none of the {checked} {kind} is claimed by another task"
+        )
+    listed = ", ".join(
+        f"{_show(o['path'])} (held by {o['holder']} until {_clock(o['until'])})" for o in held
+    )
+    return (
+        f"ananke: these {kind} are claimed by another task: {listed}. "
+        f"{ways_out(held[0]['holder'], str(root))} Or {undo}."
+    )
 
 
 def _push_base(root: Path) -> str | None:
