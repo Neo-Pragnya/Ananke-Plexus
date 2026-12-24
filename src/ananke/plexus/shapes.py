@@ -215,12 +215,108 @@ def _write_row(w: dict[str, Any]) -> str:
     return f"{w['path']}:{w['line']} {w['symbol'] or '(module level)'}  {w['kind']}  {w['value']}"
 
 
+_HOWS = ("call", "read", "write", "delete", "getattr")
+_NAMED = frozenset({"getattr", "setattr", "hasattr", "delattr"})
+
+
+def _use(node: ast.AST, parent: ast.AST | None, short: str) -> tuple[str, str] | None:
+    """(how, as written) when ``node`` uses attribute ``short``: ``x.short``, or ``getattr(x, "short")`` and kin."""
+    if isinstance(node, ast.Attribute) and node.attr == short:
+        owner = ast.unparse(node.value)
+        if not isinstance(
+            node.value, (ast.Name, ast.Attribute, ast.Call, ast.Subscript, ast.Constant)
+        ):
+            owner = f"({owner})"
+        owner = owner if len(owner) <= 40 else owner[:37] + "..."
+        if isinstance(parent, ast.Call) and parent.func is node:
+            return "call", f"{owner}.{short}()"
+        how = {ast.Store: "write", ast.Del: "delete"}.get(type(node.ctx), "read")
+        return how, f"{owner}.{short}" + (" = …" if how == "write" else "")
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _NAMED
+            and len(node.args) > 1 and isinstance(node.args[1], ast.Constant) and node.args[1].value == short):  # fmt: skip
+        return "getattr", ast.unparse(node)[:60]
+    return None
+
+
+def _counts(rows: list[tuple[int, str, str, str]]) -> str:
+    def word(how: str, n: int) -> str:
+        return f"{n} getattr/setattr" if how == "getattr" else _s(n, how)
+
+    return ", ".join(word(h, n) for h in _HOWS if (n := sum(r[1] == h for r in rows)))
+
+
+def attribute_uses(
+    root: Path, name: str, *, path: str | None = None, outside: str | None = None
+) -> dict[str, Any]:
+    """``attribute .NAME`` / ``callers .NAME``: every use of attribute or method NAME on any object (reads, writes,
+    calls, deletes, ``getattr`` with the name as a literal), grouped by file, with a count line. Receivers are
+    not resolved, so no class is chosen silently; a file with conflict markers is read on its "ours" side."""
+    root, rel, parts = _start(root, path, name.lstrip("."), "an attribute name")
+    short = parts[-1]
+    if rel and not rel.endswith(".py"):
+        return _python_only(root, rel, "attributes")
+    files, other = _files(root, [short], rel)
+    if outside:
+        files = [f for f in files if not (f == outside or f.startswith(outside.rstrip("/") + "/"))]
+    found: dict[str, list[tuple[int, str, str, str]]] = {}
+    for each in files:
+        for _rel, tree, where in lookup._trees(root, each)[:1]:
+            for node, symbol, _cls, parent in lookup.walk_named(tree):
+                use = _use(node, parent, short)
+                if use:
+                    line = where[node.lineno - 1] if where else node.lineno
+                    found.setdefault(each, []).append(
+                        (line, use[0], use[1], symbol or "(module level)")
+                    )
+    looked = f"looked at: {_s(len(files), 'Python file')} whose text has the word {short}"
+    tail = (
+        [f"{_s(other, 'non-Python file')} mention{'s' if other == 1 else ''} {short} (not read)"]
+        if other
+        else []
+    )
+    every = [r for rows in found.values() for r in rows]
+    if not every:
+        return _done(
+            root, [f"no use of .{short} found ({looked})", *tail], [], {"found": False, "uses": 0}
+        )
+    lines = [f".{short}: {_s(len(every), 'use')} in {_s(len(found), 'file')} ({_counts(every)}), on any object: "
+             f"receiver types are not checked ({looked})"]  # fmt: skip
+    shown, limit = 0, MAX_ROWS * 2
+    later: list[str] = []
+    for each, rows in sorted(found.items()):
+        room = max(0, limit - shown)
+        if not room:
+            later.append(f"{each} ({len(rows)})")
+            continue
+        lines.append(f"{each} ({len(rows)}: {_counts(rows)})")
+        lines += [
+            f"  {n} {how} {written}  {symbol}" for n, how, written, symbol in sorted(rows)[:room]
+        ]
+        shown += min(room, len(rows))
+        if len(rows) > room:
+            lines.append(f"  ... and {len(rows) - room} more here: narrow with --path {each}")
+    if later:
+        more = ", ".join(later[:MAX_ROWS]) + (
+            f", ... and {len(later) - MAX_ROWS} more" if len(later) > MAX_ROWS else ""
+        )
+        lines.append(f"{_s(len(later), 'more file')} past the row limit (uses each): {more}")
+    return _done(
+        root,
+        lines + tail,
+        sorted(found),
+        {"found": True, "uses": len(every), "files": sorted(found)},
+    )
+
+
 def attribute(
     root: Path, name: str, *, cls: str | None = None, path: str | None = None
 ) -> dict[str, Any]:
     """``context attribute NAME [--class C] [--path FILE]``: where the attribute is assigned, with the value as
     written, the default when there is exactly one (class body, dataclass field or ``__init__``), then its reads
-    inside and outside the defining class. Several classes and no ``--class``: listed with how to narrow."""
+    inside and outside the defining class. Several classes and no ``--class``: listed with how to narrow.
+    ``.NAME`` is :func:`attribute_uses`."""
+    if name.startswith("."):
+        return attribute_uses(root, name, path=path)
     root, rel, parts = _start(root, path, name, "an attribute name")
     short = parts[-1]
     if len(parts) == 2 and parts[0] not in ("self", "cls"):
@@ -248,7 +344,8 @@ def attribute(
         lines = [f"no assignment of {short} found ({looked})"]
         if reads:
             lines.append(
-                f"{_s(len(reads), 'read')} of {short} found, e.g. {reads[0]['path']}:{reads[0]['line']}"
+                f"{_s(len(reads), 'read')} of {short} found, e.g. {reads[0]['path']}:{reads[0]['line']}; "
+                f"every use on any object, by file: ananke context attribute .{short}"
             )
         return _done(root, lines + tail, paths, {"found": False, "writes": [], "default": None})
     if cls and cls not in owners:

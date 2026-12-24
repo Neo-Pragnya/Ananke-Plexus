@@ -101,7 +101,7 @@ _GIT_GREP_ARGS = (
 _ANANKE_VALUED = frozenset(
     {
         "--project", "--target", "--ran", "--wanted", "--fallback", "--expect", "--path", "--budget",
-        "--seed", "--depth", "-o", "--out", "--by", "--since", "--top", "--rev",
+        "--seed", "--depth", "-o", "--out", "--by", "--since", "--top", "--rev", "--against",
     }
 )  # fmt: skip
 _HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
@@ -496,7 +496,8 @@ def _ananke_args(args: list[str]) -> tuple[str | None, list[str], str | None, bo
         else:
             positional.append(arg)
             i += 1
-    return values.get("--project"), positional, values.get("--target"), "--rev" in values
+    other = "--rev" in values or "--against" in values  # another commit's file, not the one on disk
+    return values.get("--project"), positional, values.get("--target"), other
 
 
 def _git_sub(words: list[str], base: str | None) -> tuple[str | None, str, list[str]] | None:

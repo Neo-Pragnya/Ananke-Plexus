@@ -74,15 +74,16 @@ TOOL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
     ),
     "ananke.context.outline": (
         "What's in a file, far cheaper than reading it.",
-        _obj({"path": _S}, ["path"]),
+        _obj({"path": _S, "rev": _S, "against": _S}, ["path"]),
     ),
     "ananke.context.symbol": (
-        "One function, method or class with its source.",
-        _obj({"name": _S, "path": _S}, ["name"]),
+        "One function, method or class with its source; rev: at a commit, against: compared with another.",
+        _obj({"name": _S, "path": _S, "rev": _S, "against": _S}, ["name"]),
     ),
     "ananke.context.callers": (
-        "What calls a symbol, and text matches not resolved; with: only calls passing KW or KW=VALUE.",
-        _obj({"name": _S, "path": _S, "with": _S}, ["name"]),
+        "What calls a symbol, and text matches not resolved; with: only calls passing KW or KW=VALUE; .NAME: "
+        "every use of an attribute.",
+        _obj({"name": _S, "path": _S, "with": _S, "rev": _S, "against": _S}, ["name"]),
     ),
     "ananke.context.literal": (
         "Code that raises, compares, passes or registers a string (error reason, event type).",
@@ -91,13 +92,14 @@ TOOL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
                 "text": _S,
                 "path": _S,
                 "match": {"type": "string", "enum": ["exact", "prefix", "contains"]},
+                "rev": _S,
             },
             ["text"],
         ),
     ),
     "ananke.context.constant": (
         "An upper-case constant: definition, members, users; candidates it lacks.",
-        _obj({"name": _S, "path": _S, "candidates": {"type": "boolean"}}, ["name"]),
+        _obj({"name": _S, "path": _S, "candidates": {"type": "boolean"}, "rev": _S}, ["name"]),
     ),
     "ananke.context.table": (
         "Code that reads and writes a SQL table, with evidence; mode writes or reads keeps one kind.",
@@ -107,17 +109,18 @@ TOOL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
                 "mode": {"type": "string", "enum": ["both", "writes", "reads"]},
                 "verb": _S,
                 "column": _S,
+                "rev": _S,
             },
             ["name"],
         ),
     ),
     "ananke.context.attribute": (
         "Where an attribute gets its value: assignments, the default, reads; class narrows.",
-        _obj({"name": _S, "class": _S, "path": _S}, ["name"]),
+        _obj({"name": _S, "class": _S, "path": _S, "rev": _S}, ["name"]),
     ),
     "ananke.context.handlers": (
         "Which except clauses catch an exception and what each does; broad adds bare except.",
-        _obj({"exception": _S, "path": _S, "broad": {"type": "boolean"}}, ["exception"]),
+        _obj({"exception": _S, "path": _S, "broad": {"type": "boolean"}, "rev": _S}, ["exception"]),
     ),
     "ananke.context.config": (
         "Code that reads a config key or environment variable.",
@@ -125,7 +128,10 @@ TOOL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
     ),
     "ananke.context.tests": (
         "Tests that reach a symbol or file, nearest first.",
-        _obj({"target": _S, "depth": {"type": "integer", "default": 2}}, ["target"]),
+        _obj(
+            {"target": _S, "depth": {"type": "integer", "default": 2}, "path": _S, "rev": _S},
+            ["target"],
+        ),
     ),
     "ananke.context.ask": (
         "The code a question is about, within a token budget; ranked from seeds when given.",

@@ -26,12 +26,14 @@ from ananke.plexus.context import (
     _git,
     _inside,
     estimate_tokens,
+    source_text,
 )
 
 if TYPE_CHECKING:
     from ananke.plexus.graph.models import GraphSnapshot
 
 _REV = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./~^@{}-]*")
+_MAX_REV = 200  # longer is not a name a person or an agent types
 _MAX_FILES = 40  # files at a commit that a symbol is looked for in
 
 
@@ -325,7 +327,7 @@ def conflicted_files(
         ):
             continue
         try:
-            text = (root / node.path).read_text(encoding="utf-8", errors="replace")
+            text = source_text(root, node.path)
         except OSError:
             continue
         found = conflicted(text, node.path)
@@ -338,18 +340,23 @@ def conflicted_files(
 
 
 def commit_of(root: Path, rev: str) -> str:
-    """The commit ``rev`` names. Only a plain commit-ish is taken (never an option, a range or a path)."""
-    if not _REV.fullmatch(rev) or ".." in rev:
+    """The commit ``rev`` names. Only a plain commit-ish is taken (never an option, a range or a path); a refusal
+    echoes at most the first 40 characters of what was given, and nothing of a malformed one."""
+    if len(rev) > _MAX_REV or not _REV.fullmatch(rev) or ".." in rev:
         raise ContextError(
             "INVALID_REQUEST",
-            f"{rev!r} isn't a plain commit-ish: try HEAD, MERGE_HEAD, main or a commit id",
+            "--rev takes a plain commit-ish (HEAD, MERGE_HEAD, main, v1, a commit id, HEAD~1): not an option, "
+            "a range, a path or a space",
         )
     sha = (
         _git(root, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{commit}}")
         or ""
     ).strip()
     if not re.fullmatch(r"[0-9a-f]{40,64}", sha):
-        raise ContextError("NOT_FOUND", f"{rev} isn't a commit in this repository")
+        shown = rev if len(rev) <= 40 else rev[:40] + "..."
+        raise ContextError(
+            "NOT_FOUND", f"{shown} names no commit in this repository (unknown or ambiguous)"
+        )
     return sha
 
 

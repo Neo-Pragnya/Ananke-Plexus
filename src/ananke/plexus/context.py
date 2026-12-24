@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import subprocess
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -118,6 +119,8 @@ MAX_BODY_LINES = 400
 MAX_BODIES = 3
 MAX_MENTIONS = 12
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
+# the commit a question is being answered at (``--rev``, a ``revs.Tree``); None: the working tree
+REV_TREE: ContextVar[Any] = ContextVar("ananke_rev_tree", default=None)
 
 
 class ContextError(ValueError):
@@ -133,6 +136,11 @@ def estimate_tokens(text: str) -> int:
 
 
 def _git(root: Path, *args: str) -> str | None:
+    tree = REV_TREE.get()
+    if (
+        tree is not None and args and args[0] == "grep"
+    ):  # at a revision: search its tree, not the files on disk
+        return tree.grep(args[1:])  # type: ignore[no-any-return]
     try:
         done = subprocess.run(  # noqa: S603 - fixed argv
             ["git", "-C", str(root), *args],  # noqa: S607 - git from PATH, like the rest of the harness
@@ -411,6 +419,9 @@ def fresh_graph(root: Path, *, save: bool = True) -> GraphSnapshot:
 
     ``save=False`` reads a kept graph but never writes one, for callers that promise to write nothing.
     """
+    tree = REV_TREE.get()
+    if tree is not None:
+        return tree.graph()  # type: ignore[no-any-return]
     root = root.resolve()
     state = source_state(root)
     saved = _read_cache(root, "graph.json") if _may_match(root, "graph.json", state) else None
@@ -617,13 +628,24 @@ def symbol(
     return {"name": name, "matches": len(found) + len(split), "text": "\n\n".join(parts) + "\n"}
 
 
+def source_text(root: Path, rel: str) -> str:
+    """The text of ``rel`` as a question reads it: on disk, or at the revision asked about (``--rev``).
+    Raises OSError when there is no such file."""
+    tree = REV_TREE.get()
+    if tree is None:
+        return (root / rel).read_text(encoding="utf-8", errors="replace")
+    data = tree.read(rel)
+    if data is None:
+        raise FileNotFoundError(rel)
+    return str(data.decode("utf-8", "replace"))
+
+
 def _source_of(root: Path, rel: str, start: int, end: int) -> str:
-    source = root / rel
-    lines = (
-        source.read_text(encoding="utf-8", errors="replace")
-        if source.is_file()
-        else (written_text(root, rel) or "")
-    ).splitlines()
+    try:
+        text = source_text(root, rel)
+    except OSError:
+        text = written_text(root, rel) or "" if REV_TREE.get() is None else ""
+    lines = text.splitlines()
     body = lines[start - 1 : min(end, start - 1 + MAX_BODY_LINES)]
     cut = (
         f"\n... cut at {MAX_BODY_LINES} lines of {end - start + 1}"
@@ -731,9 +753,22 @@ def _callers_elsewhere(
     inner = lookup.nested(root, name, rel, graph)
     if not inner:
         defined = sorted({n.path for n in _matches(graph, name, None)}) if rel else []
+        from ananke.plexus import reach
+
+        if (
+            defined and "." not in name
+        ):  # FILE may bind NAME to a module (a test helper), not to the namesake
+            bound = reach.import_uses(root, graph, name, rel, outside=away, limit=MAX_MENTIONS)
+            stems = {n.path[:-3].removesuffix("/__init__").replace("/", ".") for n in graph.nodes
+                     if n.kind == "file" and n.path.endswith(".py")}  # fmt: skip
+            groups = (bound or {}).get("outside_project", [])
+            modules = [g for g in groups if any(s == g or s.endswith("." + g) for s in stems)]
+            if bound is not None and modules:
+                kinds = {n.path: n.kind for n in _matches(graph, name, None)}
+                also = "; ".join(f"also a {k} {name} in {p}" for p, k in sorted(kinds.items()))
+                return {**bound, "text": f"{bound['text']}({also}, which {rel} does not bind)\n"}
         if defined:
             return _uses_in(root, graph, name, rel or "", defined)
-        from ananke.plexus import reach
 
         bound = reach.import_uses(root, graph, name, rel, outside=away, limit=MAX_MENTIONS)
         if bound is not None:  # a name from outside the project, a builtin, or a module
@@ -862,7 +897,17 @@ def callers(
     root = root.resolve()
     rel = _inside(root, path) if path else None
     away = _inside(root, outside) if outside else None
+    if name.startswith("."):  # every use of an attribute or method on any object
+        from ananke.plexus.shapes import attribute_uses
+
+        return attribute_uses(root, name, path=rel, outside=away)
     graph = fresh_graph(root)
+    if "/" in name or name.endswith(".py"):  # a module by its path: the lines that import it
+        from ananke.plexus.reach import module_imports
+
+        return _say_outside(
+            module_imports(root, graph, _inside(root, name), rel, outside=away), away
+        )
     found = _matches(graph, name, rel)
     if not found:
         answer = _callers_elsewhere(root, graph, name, rel, away)
@@ -945,6 +990,18 @@ def callers(
     hidden = max(0, len(possible) - MAX_MENTIONS) + max(0, len(other) - room)
     if hidden:
         rows.append(f"... and {hidden} more: git grep -n -w {short}")
+    module_files = sorted(
+        n.path
+        for n in graph.nodes
+        if n.kind == "file" and "." not in name
+        and (f"/{n.path}").endswith((f"/{short}.py", f"/{short}/__init__.py"))
+    )  # fmt: skip
+    if module_files:  # a test helper module of the same name: its import lines are another question
+        what = (
+            "a project module" if len(module_files) == 1 else f"{len(module_files)} project modules"
+        )
+        rows.append(f"{short} is also the name of {what}: {', '.join(module_files[:4])}; the lines importing one: "
+                    f"ananke context callers {module_files[0]}")  # fmt: skip
     return _say_outside(
         {
             "name": name,

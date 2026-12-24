@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import date
 from pathlib import Path
+from typing import Any, Literal
 
 import typer
 
@@ -55,8 +56,21 @@ _JSON = typer.Option(False, "--json")
 _REV = typer.Option(
     None,
     "--rev",
-    help="As it is at this commit (HEAD, MERGE_HEAD, a branch or commit id); read-only, nothing checked out",
+    help="As it is at this commit (HEAD, MERGE_HEAD, a branch, tag or commit id); read-only, nothing checked out",
 )
+_AGAINST = typer.Option(
+    None,
+    "--against",
+    help="Also at this commit: the rows only at --rev (or the working tree), only here, and in both",
+)
+
+
+def _at(project: Path, command: str, subject: str, rev: str | None, against: str | None,
+        run: Any, *, own_rev: bool = False) -> dict[str, object]:  # fmt: skip
+    """The command at ``--rev`` (and ``--against``) through ``revs.answer``; the working tree without them."""
+    from ananke.plexus.revs import answer
+
+    return answer(project, command, subject, rev, against, run, own_rev=own_rev)
 
 
 @context_app.command("outline")
@@ -65,6 +79,7 @@ def outline(
     project: Path = _PROJECT,
     signatures: bool = typer.Option(False, "--signatures", help="Add each function's signature"),
     rev: str | None = _REV,
+    against: str | None = _AGAINST,
     as_json: bool = _JSON,
 ) -> None:
     """What's in a file, for a fraction of the cost of reading it. Always current.
@@ -74,7 +89,9 @@ def outline(
     from ananke.plexus.context import outline as run
 
     try:
-        _text(run(project, path, signatures=signatures, rev=rev), as_json)
+        result = _at(project, "outline", f"outline {path}", rev, against,
+                     lambda w: run(project, path, signatures=signatures, rev=w), own_rev=True)  # fmt: skip
+        _text(result, as_json)
     except ContextError as exc:
         raise _fail(exc) from exc
 
@@ -85,6 +102,7 @@ def symbol(
     project: Path = _PROJECT,
     path: str | None = typer.Option(None, "--path", help="Only in this file"),
     rev: str | None = _REV,
+    against: str | None = _AGAINST,
     as_json: bool = _JSON,
 ) -> None:
     """One function, method or class with its source. Always current.
@@ -94,7 +112,9 @@ def symbol(
     from ananke.plexus.context import symbol as run
 
     try:
-        _text(run(project, name, path=path, rev=rev), as_json)
+        result = _at(project, "symbol", f"symbol {name}", rev, against,
+                     lambda w: run(project, name, path=path, rev=w), own_rev=True)  # fmt: skip
+        _text(result, as_json)
     except ContextError as exc:
         raise _fail(exc) from exc
 
@@ -110,9 +130,13 @@ def callers(
     with_: str | None = typer.Option(
         None, "--with", help="Only the calls passing this keyword: KW or KW=VALUE (a literal)"
     ),
+    rev: str | None = _REV,
+    against: str | None = _AGAINST,
     as_json: bool = _JSON,
 ) -> None:
-    """What calls or inherits from a symbol, and text matches the graph couldn't resolve. Always current."""
+    """What calls or inherits from a symbol, and text matches the graph couldn't resolve. Always current.
+
+    ``.NAME`` (a leading dot): every use of that attribute or method on any object, grouped by file."""
     from ananke.plexus.context import ContextError
     from ananke.plexus.context import callers as run
 
@@ -120,9 +144,13 @@ def callers(
         if with_ is not None:
             from ananke.plexus.shapes import keyword_calls
 
-            _answer(keyword_calls(project, name, with_, path=path, outside=outside), as_json)
+            result = _at(project, "callers", f"callers {name}", rev, against,
+                         lambda _w: keyword_calls(project, name, with_, path=path, outside=outside))  # fmt: skip
+            _answer(result, as_json)
             return
-        _text(run(project, name, path=path, outside=outside), as_json)
+        result = _at(project, "callers", f"callers {name}", rev, against,
+                     lambda _w: run(project, name, path=path, outside=outside))  # fmt: skip
+        _text(result, as_json)
     except ContextError as exc:
         raise _fail(exc) from exc
 
@@ -378,6 +406,7 @@ def literal(
     path: str | None = typer.Option(None, "--path", help="Only in this file or folder"),
     exact: bool = typer.Option(False, "--exact", help="The whole string, not a part of it"),
     prefix: bool = typer.Option(False, "--prefix", help="Strings that start with TEXT"),
+    rev: str | None = _REV,
     as_json: bool = _JSON,
 ) -> None:
     """Code that raises, compares, passes or registers a string, such as an error reason or an event type."""
@@ -388,9 +417,11 @@ def literal(
         typer.echo("error: use --exact or --prefix, not both (INVALID_REQUEST)", err=True)
         raise typer.Exit(2)
     try:
-        result = run(
-            project, text, path=path, match="exact" if exact else "prefix" if prefix else "contains"
+        match: Literal["exact", "prefix", "contains"] = (
+            "exact" if exact else "prefix" if prefix else "contains"
         )
+        result = _at(project, "literal", f"literal {text}", rev, None,
+                     lambda _w: run(project, text, path=path, match=match))  # fmt: skip
     except ContextError as exc:
         raise _fail(exc) from exc
     _answer(result, as_json)
@@ -404,6 +435,7 @@ def constant(
     candidates: bool = typer.Option(
         False, "--candidates", help="Also strings of the same shape in this package that it lacks"
     ),
+    rev: str | None = _REV,
     as_json: bool = _JSON,
 ) -> None:
     """Where an upper-case constant is defined, its members and who uses it."""
@@ -411,7 +443,8 @@ def constant(
     from ananke.plexus.questions import constant as run
 
     try:
-        result = run(project, name, path=path, candidates=candidates)
+        result = _at(project, "constant", f"constant {name}", rev, None,
+                     lambda _w: run(project, name, path=path, candidates=candidates))  # fmt: skip
     except ContextError as exc:
         raise _fail(exc) from exc
     _answer(result, as_json)
@@ -427,6 +460,7 @@ def table(
         None, "--verb", help="Only statements of this verb (UPDATE, ...)"
     ),
     column: str | None = typer.Option(None, "--column", help="Only statements naming this column"),
+    rev: str | None = _REV,
     as_json: bool = _JSON,
 ) -> None:
     """Code that reads and writes a SQL table, with the evidence."""
@@ -437,13 +471,11 @@ def table(
         typer.echo("error: use --writes or --reads, not both (INVALID_REQUEST)", err=True)
         raise typer.Exit(2)
     try:
-        result = run(
-            project,
-            name,
-            mode="writes" if writes else "reads" if reads else "both",
-            verb=verb,
-            column=column,
+        mode: Literal["both", "writes", "reads"] = (
+            "writes" if writes else "reads" if reads else "both"
         )
+        result = _at(project, "table", f"table {name}", rev, None,
+                     lambda _w: run(project, name, mode=mode, verb=verb, column=column))  # fmt: skip
     except ContextError as exc:
         raise _fail(exc) from exc
     _answer(result, as_json)
@@ -457,14 +489,18 @@ def attribute(
     path: str | None = typer.Option(
         None, "--path", help="Only in this file (and its module level)"
     ),
+    rev: str | None = _REV,
     as_json: bool = _JSON,
 ) -> None:
-    """Where an attribute gets its value: assignments with the value, the default, then its reads."""
+    """Where an attribute gets its value: assignments with the value, the default, then its reads.
+
+    ``.NAME`` (a leading dot): every use of that attribute or method on any object, grouped by file."""
     from ananke.plexus.context import ContextError
     from ananke.plexus.shapes import attribute as run
 
     try:
-        result = run(project, name, cls=cls, path=path)
+        result = _at(project, "attribute", f"attribute {name}", rev, None,
+                     lambda _w: run(project, name, cls=cls, path=path))  # fmt: skip
     except ContextError as exc:
         raise _fail(exc) from exc
     _answer(result, as_json)
@@ -476,6 +512,7 @@ def handlers(
     project: Path = _PROJECT,
     path: str | None = typer.Option(None, "--path", help="Only in this file"),
     broad: bool = typer.Option(False, "--broad", help="Also list bare except and except Exception"),
+    rev: str | None = _REV,
     as_json: bool = _JSON,
 ) -> None:
     """Which except clauses catch an exception, and what each does with it."""
@@ -483,7 +520,8 @@ def handlers(
     from ananke.plexus.shapes import handlers as run
 
     try:
-        result = run(project, exception, path=path, broad=broad)
+        result = _at(project, "handlers", f"handlers {exception}", rev, None,
+                     lambda _w: run(project, exception, path=path, broad=broad))  # fmt: skip
     except ContextError as exc:
         raise _fail(exc) from exc
     _answer(result, as_json)
@@ -508,6 +546,7 @@ def tests(
     project: Path = _PROJECT,
     depth: int = typer.Option(2, "--depth", help="Most calls or imports between test and target"),
     path: str | None = typer.Option(None, "--path", help="Only the symbol defined in this file"),
+    rev: str | None = _REV,
     as_json: bool = _JSON,
 ) -> None:
     """Tests and fixtures that reach a symbol or file, nearest first, with the fixtures in force."""
@@ -515,7 +554,8 @@ def tests(
     from ananke.plexus.questions import tests as run
 
     try:
-        result = run(project, target, depth=depth, path=path)
+        result = _at(project, "tests", f"tests {target}", rev, None,
+                     lambda _w: run(project, target, depth=depth, path=path))  # fmt: skip
     except ContextError as exc:
         raise _fail(exc) from exc
     _answer(result, as_json)

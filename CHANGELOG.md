@@ -36,6 +36,16 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
     evidence. Use rows from a file with conflict markers say their side (`[ours]`, `[theirs]`, `[outside the
     conflict]`). All also on the tool server; `attribute` and `handlers` count as graph calls in the ledger.
   - Each exits 1 when it finds nothing, ends with its cost line, and takes words instead of a name.
+  - **Other revisions** (P15): `--rev REV` on `callers`, `literal`, `constant`, `table`, `attribute`, `handlers` and
+    `tests` (as on `outline` and `symbol`): the answer from that commit's tree, read from git's object store through
+    the shared fragment cache (an unchanged blob is not parsed again), first line `at REV (commit), not the working
+    tree`; nothing is checked out or written into the work tree or the index. `--against B` on `outline`, `symbol`
+    and `callers`: the rows only at one side, only at the other, and in both (a short diff for a changed body). A
+    REV that is not a plain commit-ish is refused without being echoed. Tools: `rev`, `against`, and `path` on
+    `ananke.context.tests`.
+  - `callers .NAME` / `attribute .NAME` (P15): every use of an attribute or method on any object, grouped by file
+    with a count line. `callers PATH.py`: the import lines of a module file in every form, test helpers under the
+    tests folder included; a namesake function no longer hides the module a test file imports.
 - **Ranking.** `context ask` ranks with BM25 over names, docstrings, paths, bodies (code names and quoted strings
   included) and facts, constants included, then a personalized PageRank from the best candidates and `--seed
   FILE|SYMBOL` for questions in plain words or with seeds. `context map --rank [--seed ...]` orders files and

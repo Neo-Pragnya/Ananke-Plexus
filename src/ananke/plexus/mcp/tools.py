@@ -52,6 +52,36 @@ def _feature_dir(repository_root: Path, args: dict[str, object]) -> Path | dict[
 
 
 def _context_tool(root: Path, name: str, args: dict[str, object]) -> dict[str, object]:
+    """A context tool; with ``rev`` (and ``against``) answered at that commit, as ``--rev``/``--against`` do."""
+    from ananke.plexus.context import ContextError
+    from ananke.plexus.revs import answer
+
+    rev, against = _opt(args, "rev"), _opt(args, "against")
+    if (rev is None and against is None) or name in ("map", "ask", "miss", "usage", "config"):
+        return _working_tree_tool(root, name, args)
+    own = name in ("outline", "symbol")
+
+    def run(which: str | None) -> dict[str, object]:
+        out = _working_tree_tool(root, name, {**args, "rev": which} if own else args, raw=True)
+        details = out.get("details")
+        if not out.get("ok") or not isinstance(details, dict):
+            raise ContextError("INVALID_REQUEST", str(out.get("summary", "")))
+        return {"text": details.get("text", ""), "found": details.get("found", True)}
+
+    what = next(
+        (str(args[k]) for k in ("name", "path", "text", "target", "exception") if args.get(k)), ""
+    )
+    try:
+        result = answer(root, name, f"{name} {what}", rev, against, run, own_rev=own)
+    except ContextError as exc:
+        return {"ok": False, "summary": exc.message, "details": {"code": exc.code}}
+    details = {"text": str(result["text"]), "found": bool(result.get("found", True))}
+    return {"ok": True, "summary": "context", "details": details}
+
+
+def _working_tree_tool(
+    root: Path, name: str, args: dict[str, object], *, raw: bool = False
+) -> dict[str, object]:
     from ananke.plexus.context import ContextError, callers, outline, repo_map, symbol
 
     path = str(args["path"]) if args.get("path") else None
@@ -60,9 +90,11 @@ def _context_tool(root: Path, name: str, args: dict[str, object]) -> dict[str, o
             budget = args.get("budget")
             text = str(repo_map(root, budget=budget if isinstance(budget, int) else 1500)["map"])
         elif name == "outline":
-            text = str(outline(root, str(args.get("path", "")))["text"])
+            text = str(outline(root, str(args.get("path", "")), rev=_opt(args, "rev"))["text"])
         elif name == "symbol":
-            text = str(symbol(root, str(args.get("name", "")), path=path)["text"])
+            text = str(
+                symbol(root, str(args.get("name", "")), path=path, rev=_opt(args, "rev"))["text"]
+            )
         elif name == "callers" and args.get("with"):
             return _question_tool(root, name, args, path)
         elif name == "callers":
@@ -100,6 +132,8 @@ def _context_tool(root: Path, name: str, args: dict[str, object]) -> dict[str, o
         else:
             return {"ok": False, "summary": f"unknown context tool {name}", "details": {}}
     except ContextError as exc:
+        if raw:
+            raise
         return {"ok": False, "summary": exc.message, "details": {"code": exc.code}}
     return {"ok": True, "summary": "context", "details": {"text": text}}
 
@@ -148,7 +182,10 @@ def _question_tool(
     else:
         depth = args.get("depth")
         result = questions.tests(
-            root, str(args.get("target", "")), depth=depth if isinstance(depth, int) else 2
+            root,
+            str(args.get("target", "")),
+            depth=depth if isinstance(depth, int) else 2,
+            path=path,
         )
     return {
         "ok": True,

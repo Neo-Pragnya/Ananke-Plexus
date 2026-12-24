@@ -196,6 +196,10 @@ statuses: **0** done, **1** an outcome a script must detect (named per command),
 | `context config KEY [--json]` | code that reads the config key or environment variable, then the code that calls those readers | nothing found |
 | `context tests NAME\|FILE [--path FILE] [--depth 2] [--json]` | test functions and fixtures that reach the symbol or file through resolved calls, a fixture they request or a helper, or by-name uses in test files, nearest first, with `depth`, the chain and the fixtures in force (below) | no test reaches it |
 | `context outline FILE [--rev REV]`, `context symbol NAME [--path P] [--rev REV]` | as before; with `--rev`, the file or symbol as it is at that commit (below); a Python file holding merge conflict markers gives each side (below) | — (not found: exit 2, as before) |
+| any of `outline symbol callers literal constant table attribute handlers tests` with `--rev REV` | the same answer from that commit's tree, first line `at REV (commit), not the working tree` (below) | as without `--rev` |
+| `context outline\|symbol\|callers … [--rev A] --against B` | the rows only at A (or the working tree), only at B, and in both; `symbol` shows a short diff of a body that differs (below) | — |
+| `context callers .NAME`, `context attribute .NAME [--path FILE]` | every use of attribute or method NAME on any object (read, write, call, delete, `getattr` with the name), grouped by file, with a count line (below) | no use found |
+| `context callers PATH.py [--path FILE]` | the import lines that bind that module file, in every form (`import helper`, `from helper import x`, `from tests import helper`, `from . import helper`), and the uses through them (below) | — (not a module: exit 2) |
 | `context ask QUESTION [--seed NAME\|FILE]... [--budget N] [--json]` | the best matching symbols with their source, then what calls them and what they call, within the budget (below) | no candidate |
 | `context map [--rank] [--seed ...] [--budget N]` | as before; with `--rank`, files and symbols ordered by PageRank (from the seeds, else global), and Rust crates listed | — |
 
@@ -234,6 +238,49 @@ path reaches git), resolved with `git rev-parse --verify --end-of-options REV^{c
 `--path`, `symbol` looks in the files at that commit that mention the name (`git grep -l -w`, at most 40). A path or
 name missing at that commit is `NOT_FOUND` (`no symbol named X at REV (commit)`, `P isn't a file at REV`). Python
 files only.
+
+**Other revisions: `--rev REV` on every reading command, `--against B`** (0.4.0, P15). `callers`, `literal`,
+`constant`, `table`, `attribute`, `handlers` and `tests` take `--rev REV` too, and so do their tools (`rev`). The
+answer comes from that commit's tree, never from the work tree: the files are listed with `git ls-tree -r` and read
+with one `git cat-file --batch`; each Python file's fragment comes from the shared cache by its blob id (the key a
+working-tree file with the same bytes has, so an unchanged file is never parsed again) or is parsed from the blob and
+kept there; the graph and the facts are joined in memory. `git grep` runs over the commit's tree. Nothing is checked
+out, no worktree or temporary file is made, and nothing is written into the work tree or the index (the only writes
+are new fragments in the shared cache in the git folder). The first line says where the answer comes from: `at REV
+(commit), not the working tree (Python files only at a revision):`. A refusal says it too (`… (at REV (commit), not
+the working tree)`), so "not found" is never read as the working tree's. REV is refused before git sees it when it is
+not a plain commit-ish or longer than 200 characters (`INVALID_REQUEST`, the form only, nothing echoed); an unknown or
+ambiguous one is `NOT_FOUND` with at most its first 40 characters. `outline` and `symbol` keep their own first line
+(`FILE at REV (commit)`, `… (at REV, commit)`).
+
+`--against B` (on `outline`, `symbol` and `callers`, and their tools' `against`) answers twice, at `--rev A` (or the
+working tree without it) and at B, and splits the rows: `only at A (n):`, `only at B (n):`, `in both (n):`. Rows are
+compared without their line numbers (`path` plus the rest of the row; for `outline`, kind and name), so a moved
+function is still "in both". `symbol` compares each definition's source: `same source`, or `differs (- B, + A):`
+with a unified diff of the body (40 lines at most). A name or file missing on one side is said on the first lines
+(`(B (commit): no symbol named …)`), and that side has no rows. When either answer was cut at its row limit the
+answer says that rows past it are not compared.
+
+**Every use of an attribute or method, on any object** (0.4.0, P15). `callers .NAME` and `attribute .NAME` (a
+leading dot) read the Python files whose text has the word (at most 200, a conflicted file on its "ours" side) and
+list each `x.NAME`: `call` (`x.NAME()`), `read`, `write` (`x.NAME = …`, augmented too), `delete`, and `getattr`
+(`getattr`/`setattr`/`hasattr`/`delattr` with the name as a literal), with the receiver as written and the enclosing
+symbol. The first line counts them: `.link: 14 uses in 5 files (6 calls, 6 reads, 2 writes), on any object:
+receiver types are not checked (looked at: N Python files whose text has the word link)`; then one heading per file
+with its count (`path (4: 2 reads, 2 writes)`) and its rows, 40 rows in all; files past that are listed with their
+counts on one line. No class is chosen: a use through any receiver is listed. `--outside` (on `callers`) leaves out
+a file or folder. `attribute NAME` with no assignment found now names this form (`every use on any object, by file:
+ananke context attribute .NAME`).
+
+**The import lines of a module, by its path** (0.4.0, P15). `callers tests/helper.py` lists the lines that import
+that module file and the uses through them. A dotted name binds the file when its parts are the file's last path
+parts and the importing file lies under the folder left over: `import helper` and `from helper import x` from a test
+in `tests/` (the folder a test runner puts on the path), `from tests import helper`, `from . import helper`, or
+`pkg.mod` under a source folder. Another module with the same short name elsewhere is not this one. The first line
+names the forms found and how many files import it. `callers NAME --path FILE`, when FILE binds NAME to a project
+module (a test helper) and a function or class of that name exists elsewhere, answers for the module and names the
+namesake (`also a function NAME in P, which FILE does not bind`); `callers NAME` ends with `NAME is also the name of
+a project module: P; the lines importing one: ananke context callers P`.
 
 **Attributes and module objects** (from the source, at question time; not graph edges). `symbol`/`callers` of a
 name that is not a function, class or module-level name (`_cache`, `self._cache`, `Class.attr`, `mod.attr`) list
@@ -763,7 +810,9 @@ uses the same rule, which fixes hooks installed from a linked worktree that git 
 Read-only: `ananke.context.literal`, `.constant`, `.table` (`verb`, `column`), `.config`, `.tests`, `.attribute`
 (`name`, `class`, `path`), `.handlers` (`exception`, `path`, `broad`), `.ask`, `.miss`, `.usage`, and `with` on the
 existing `.callers`;
-`ananke.work.plan`, `.list`, `.check`. Mutation (only with `serve-mcp --allow-mutations`): `ananke.work.claim`,
+`ananke.work.plan`, `.list`, `.check`. `rev` on `.outline`, `.symbol`, `.callers`, `.literal`, `.constant`, `.table`,
+`.attribute`, `.handlers` and `.tests`; `against` on `.outline`, `.symbol` and `.callers`; `path` on `.tests` (0.4.0,
+P15). Mutation (only with `serve-mcp --allow-mutations`): `ananke.work.claim`,
 `.release`, `.handover`. Existing tools unchanged. Both the JSON-RPC server and the older action protocol list and
 gate them. `ananke.work.plan` takes `tasks` as JSON text or a file inside the project and never writes the board.
 
@@ -876,8 +925,17 @@ this page on commit `af1a7c1` at load 16; the others on commits `4e0dd5f` (cache
   (`"mode=" + m + "&x"` asked as `mode=ro`) or held in a variable first is a text mention only.
 - Merge conflicts: only Python files are read side by side, and only the two sides (the base of a diff3 region is
   shown as lines, not parsed); `ask`, `literal` and the other facts commands do not read a conflicted file's sides.
-  `--rev` is for `outline` and `symbol` (Python files), not `callers` or the facts commands, and not in the tool
-  server.
+- At a revision (`--rev`, P15): Python files only (JavaScript, TypeScript, Rust and notebooks are not read, and
+  `%%writefile` files are not made); the import roots come from the folders' marker files on disk, not at the
+  commit; ORM models and migrations are not read for `table` (said in the answer); `config`, `ask` and `map` take
+  no `--rev`. `--against` is on `outline`, `symbol` and `callers` only, compares rows without line numbers, and
+  does not compare rows past an answer's row limit. A graph at a commit is joined again for each question (its
+  fragments are cached by blob, the joined graph is not).
+- `callers .NAME` / `attribute .NAME`: receivers are not resolved (a use through any object is listed), at most
+  200 files, `getattr` only with the name as a literal; the 40-row limit cuts long answers (files past it keep their
+  counts).
+- Module imports by path: `importlib`, `__import__`, star imports and `sys.path` edits are not followed; a bare name
+  is taken to bind the file only from files under the module's folder.
 - Attribute sites come from the source of the files that mention the name after a dot, in an import or in
   `getattr`/`setattr` (at most 200 files), not from the graph: `map`, `whatif` and `ask` do not see them; an
   attribute set through `**kwargs`, `vars()`, `__dict__` or a dynamic name is not found; a local variable shadowing

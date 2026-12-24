@@ -137,9 +137,9 @@ def fixture_label(fixture: Fixture | None, name: str) -> str:
 # ── calls to names the project does not define ───────────────────────────────────────────────────
 
 
-def _project_module(graph: GraphSnapshot, dotted: str) -> bool:
-    """Whether a leading part of ``dotted`` is a module file of the project at an import root: ``a/b.py`` is
-    ``a.b`` when ``a/`` is not itself inside a package (a nested ``pkg/x/json.py`` is ``pkg.x.json``, not ``json``)."""
+def _project_module(graph: GraphSnapshot, dotted: str) -> str:
+    """The module file of the project that a leading part of ``dotted`` names at an import root, else "": ``a/b.py``
+    is ``a.b`` when ``a/`` is not itself inside a package (a nested ``pkg/x/json.py`` is ``pkg.x.json``, not ``json``)."""
     files = [n.path for n in graph.nodes if n.kind == "file" and n.path.endswith(".py")]
     packages = {p[: -len("/__init__.py")] for p in files if p.endswith("/__init__.py")}
     parts = dotted.split(".")
@@ -150,8 +150,8 @@ def _project_module(graph: GraphSnapshot, dotted: str) -> bool:
             if stem == tail or (
                 stem.endswith("/" + tail) and stem[: -len(tail) - 1] not in packages
             ):
-                return True
-    return False
+                return path
+    return ""
 
 
 def _group(full: str, query: str) -> str:
@@ -218,6 +218,77 @@ def _file_uses(rel: str, tree: ast.Module, query: str) -> list[tuple[str, int, s
     return sorted(set(rows))
 
 
+def _uses_by_group(
+    root: Path, files: list[str], name: str
+) -> dict[str, list[tuple[str, int, str, str, str]]]:
+    """Import lines and uses of ``name`` in these files, by the dotted name they bind: (path, line, symbol, how, as
+    written) each, lines as on disk (a file with conflict markers is read on its "ours" side)."""
+    found: dict[str, list[tuple[str, int, str, str, str]]] = {}
+    for each in files[:MAX_FILES]:
+        for path, tree, where in _trees(root, each)[:1]:
+            for full, line, symbol, how, written in _file_uses(path, tree, name):
+                on_disk = where[line - 1] if where else line
+                found.setdefault(full, []).append((path, on_disk, symbol, how, written))
+    return found
+
+
+def module_imports(root: Path, graph: GraphSnapshot, module: str, rel: str | None, *, outside: str | None = None,
+                   limit: int = 12) -> dict[str, Any]:  # fmt: skip
+    """``callers tests/helper.py``: the import lines that bind this module file and the uses through them, in every
+    form a sibling or a package uses (``import helper``, ``from helper import x``, ``from tests import helper``,
+    ``from . import helper``). A name binds the file when its parts are the file's last path parts and the importing
+    file lies under the folder left over (the import root a test runner or a source layout puts on the path)."""
+    from ananke.plexus.context import ContextError
+
+    paths = {n.path for n in graph.nodes if n.kind == "file"}
+    if module not in paths or not module.endswith(".py"):
+        raise ContextError(
+            "NOT_FOUND",
+            f"{module} is not a Python module of this project (looked at: the graph's files)",
+        )
+    parts = module[:-3].removesuffix("/__init__").split("/")
+    names = {".".join(parts[cut:]): "/".join(parts[:cut]) for cut in range(len(parts))}
+    files = (
+        [rel]
+        if rel
+        else sorted(
+            (
+                _git(root, "grep", "-l", "-w", "-I", "--untracked", "-e", parts[-1], "--", "*.py")
+                or ""
+            ).splitlines()
+        )
+    )
+    if outside:
+        files = [f for f in files if not (f == outside or f.startswith(outside.rstrip("/") + "/"))]
+    sites = [
+        (full, site)
+        for full, group in _uses_by_group(root, files, parts[-1]).items()
+        if full in names
+        for site in group
+        if not names[full] or site[0].startswith(names[full] + "/")
+    ]
+    bound = sorted({full for full, _ in sites})
+    importers = {s[0] for _, s in sites if s[3] == "imported"}
+    lines = [f"{module} is a module of this project, imported as {', '.join(bound) or 'nothing found'}; its import "
+             f"lines and uses, resolved by import binding (imported in {_s_files(len(importers))}):"]  # fmt: skip
+    for how in ("imported", "called", "used"):
+        group = sorted({s for _, s in sites if s[3] == how})
+        if group:
+            lines.append(f"{how} at ({len(group)}):")
+            lines += [f"{p}:{n} {s or '(module level)'}  {w}" for p, n, s, _h, w in group[:limit]]
+            if len(group) > limit:
+                lines.append(f"... and {len(group) - limit} more")
+    read = min(len(files), MAX_FILES)
+    lines.append(f"(looked at: imports and uses in {rel or _s_files(read) + ' that mention ' + parts[-1]}, as "
+                 f"{', '.join(sorted(names))}; importlib and sys.path edits are not followed)")  # fmt: skip
+    return {"name": module, "resolved": 0, "source_uses": len(sites), "other_mentions": 0, "possible_calls": 0,
+            "found": bool(sites), "outside_applied": True, "text": "\n".join(lines) + "\n"}  # fmt: skip
+
+
+def _s_files(n: int) -> str:
+    return f"{n} Python file{'' if n == 1 else 's'}"
+
+
 def import_uses(root: Path, graph: GraphSnapshot, name: str, rel: str | None, *, outside: str | None = None,
                 limit: int = 12) -> dict[str, Any] | None:  # fmt: skip
     """``callers NAME [--path FILE]`` for a name bound by an import (or a builtin): import lines, calls and other
@@ -239,12 +310,7 @@ def import_uses(root: Path, graph: GraphSnapshot, name: str, rel: str | None, *,
         )
         return {"name": name, "resolved": 0, "source_uses": 0, "other_mentions": 0, "possible_calls": 0,
                 "text": text}  # fmt: skip
-    found: dict[str, list[tuple[str, int, str, str, str]]] = {}
-    for each in files[:MAX_FILES]:
-        for path, tree, where in _trees(root, each)[:1]:
-            for full, line, symbol, how, written in _file_uses(path, tree, name):
-                on_disk = where[line - 1] if where else line
-                found.setdefault(full, []).append((path, on_disk, symbol, how, written))
+    found = _uses_by_group(root, files, name)
     if not found:
         return None
     lines: list[str] = []
@@ -254,7 +320,7 @@ def import_uses(root: Path, graph: GraphSnapshot, name: str, rel: str | None, *,
         if head == "builtins":
             origin = "a builtin, defined outside this project"
         elif _project_module(graph, full):
-            origin = "a module of this project"
+            origin = f"a module of this project ({_project_module(graph, full)})"
         elif head in sys.stdlib_module_names:
             origin = "defined outside this project (standard library)"
         else:

@@ -137,6 +137,9 @@ def _index(root: Path) -> _Index:
     from ananke.plexus import context
     from ananke.plexus.graph.fragments import worktree_keys
 
+    tree = context.REV_TREE.get()
+    if tree is not None:  # at a revision: the facts of its blobs, written nowhere in the work tree
+        return _Index(root, f"rev:{tree.sha}", tree.facts())
     state = context.source_state(root)
     saved = context._read_cache(
         root, FACTS_FILE
@@ -290,9 +293,12 @@ def _finish(
 
     body = "\n".join(lines) + "\n"
     read = 0
+    from ananke.plexus.context import REV_TREE
+
+    tree = REV_TREE.get()
     for rel in sorted(set(paths)):
         try:
-            read += (os.path.getsize(root / rel) + 3) // 4
+            read += (((tree.size(rel) or 0) if tree else os.path.getsize(root / rel)) + 3) // 4
         except OSError:
             continue
     cost = (
@@ -879,6 +885,10 @@ def _orm_usage(index: _Index, name: str) -> list[dict[str, Any]]:
     from ananke.plexus import context
 
     cache = "tables.json"
+    tree = context.REV_TREE.get()
+    if tree is not None:
+        tree.note("ORM models and migrations are not read at a revision: SQL in strings only")
+        return []
     saved = context._read_cache(index.root, cache)
     usage: Any = None
     if isinstance(saved, dict) and saved.get("source_state") == index.state:
@@ -1268,13 +1278,12 @@ class _Tests:
 
     def lines_of(self, rel: str) -> list[str]:
         if rel not in self._texts:
+            from ananke.plexus.context import REV_TREE, source_text
+
             try:
                 target = self.index.root / rel
-                text = (
-                    target.read_text(encoding="utf-8", errors="replace")
-                    if target.stat().st_size <= MAX_SOURCE_BYTES
-                    else ""
-                )
+                small = REV_TREE.get() is not None or target.stat().st_size <= MAX_SOURCE_BYTES
+                text = source_text(self.index.root, rel) if small else ""
             except OSError:
                 text = ""
             self._texts[rel] = text.splitlines()

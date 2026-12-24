@@ -54,7 +54,9 @@ def _hits(listed: str) -> list[tuple[str, int, str]]:
 
 def _tree(root: Path, rel: str) -> ast.Module | None:
     try:
-        source = (root / rel).read_text(encoding="utf-8", errors="replace")
+        from ananke.plexus.context import source_text
+
+        source = source_text(root, rel)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             return ast.parse(source)
@@ -444,9 +446,10 @@ def _trees(root: Path, rel: str) -> list[tuple[str, ast.Module, list[int] | None
     if tree is not None:
         return [(rel, tree, None)]
     from ananke.plexus import sides
+    from ananke.plexus.context import source_text
 
     try:
-        text = (root / rel).read_text(encoding="utf-8", errors="replace")
+        text = source_text(root, rel)
     except OSError:
         return []
     found = sides.conflicted(text, rel)
@@ -504,10 +507,9 @@ def attribute_sites(root: Path, name: str, graph: GraphSnapshot | None, *, defin
     for rel, tree, where in (t for f in files for t in _trees(root, f)):
         if where is not None and rel not in conflicts:
             from ananke.plexus import sides
+            from ananke.plexus.context import source_text
 
-            conflicts[rel] = sides.regions(
-                (root / rel).read_text(encoding="utf-8", errors="replace")
-            )
+            conflicts[rel] = sides.regions(source_text(root, rel))
         aliases = _aliases(tree, rel)
         home = defined is not None and rel in defined
         nodes = list(walk_named(tree))
