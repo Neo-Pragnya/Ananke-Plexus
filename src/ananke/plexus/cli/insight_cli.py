@@ -72,6 +72,12 @@ def graph_whatif(
         "--backtest",
         help="Instead, replay this many recent commits and measure how well it predicts",
     ),
+    rank: bool = typer.Option(
+        False,
+        "--rank",
+        help="Also rank the files the change will most likely touch (graph + co-change)",
+    ),
+    top: int = typer.Option(8, "--top", help="With --rank: how many other files to rank"),
     project: Path = _PROJECT,
     as_json: bool = _JSON,
     output: Path | None = _OUT,
@@ -79,27 +85,18 @@ def graph_whatif(
     """What a change would reach before it's made: impacted code with the chain and confidence, tests to run, routes
     and tables. Everything is labelled simulated. --backtest measures it on this repository's own history."""
     from ananke.plexus.insight import InsightError
-    from ananke.plexus.insight.whatif import backtest, run, to_markdown
+    from ananke.plexus.insight.whatif import backtest, backtest_markdown, run, to_markdown
 
     try:
         if backtest_commits:
             result = backtest(project, backtest_commits, depth)
-            typer.echo(json.dumps(result, indent=2) if as_json else _backtest_text(result))
+            _emit(result, backtest_markdown, as_json, output)
             return
-        result = run(project, change, depth, both=both)
+        result = run(project, change, depth, both=both, rank=rank, top=top)
     except InsightError as exc:
         _fail(exc)
         return
     _emit(result, to_markdown, as_json, output)
-
-
-def _backtest_text(r: dict[str, Any]) -> str:
-    return (
-        f"{r['commits']} commits replayed at depth {r['depth']}.\n"
-        f"  dependants only:   recall {r['recall']}, precision {r['precision']}\n"
-        f"  both directions:   recall {r['both_directions_recall']}, precision {r['both_directions_precision']}\n"
-        f"  same-folder baseline: recall {r['baseline_recall']}, precision {r['baseline_precision']}"
-    )
 
 
 def triage_test_gaps(
