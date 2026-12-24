@@ -597,11 +597,7 @@ def write_atomic(folder: Path, name: str, data: bytes) -> bool:
 def _facts(tree: ast.Module | None, rel: str) -> FileFacts | None:
     if tree is None or not rel.endswith(".py"):
         return None
-    try:
-        return facts_module.extract(tree, rel)
-    # REMOVE when P2 Facts lands: graph.facts.extract is a stub until then
-    except NotImplementedError:
-        return None
+    return facts_module.extract(tree, rel)  # never raises: it returns what it could read
 
 
 class _Store:

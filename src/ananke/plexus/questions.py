@@ -11,16 +11,417 @@ Every function returns a result dict with at least:
   ``evidence``; ``"mentions"`` (list of ``"path:line"``) for text-only matches where the command has them.
 
 Usage errors raise :class:`ananke.plexus.context.ContextError` (exit 2), as ``outline``/``symbol``/``callers`` do.
+
+The facts come from :func:`ananke.plexus.graph.facts.extract`, kept per file in ``.ananke/context/facts.json`` and
+keyed like the fragments of the shared cache (blob and extractor stamp), so an edit re-reads only the files it
+touched. ``tests`` and the callers of a config reader also read the code graph (``context.fresh_graph``).
+
+When the argument is not a name but words (``"where are the supported units listed"``), each command looks for the
+name its words describe best: a literal equal to one of the words, the constant, table, config key or symbol whose
+name shares the most words with them.
 """
 
 from __future__ import annotations
 
+import ast
+import os
+import re
+import warnings
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+from ananke.plexus.graph.facts import (
+    FACTS_VERSION,
+    ConstantDef,
+    ConstantUse,
+    FileFacts,
+    Registration,
+    TableUse,
+    extract,
+    is_test_path,
+)
+
+if TYPE_CHECKING:
+    from ananke.plexus.graph.models import GraphNode, GraphSnapshot
 
 _SPEC = "docs/reference/graph-first.md"
 
 LiteralMatch = Literal["exact", "prefix", "contains"]
+
+FACTS_FILE = "facts.json"
+MAX_ROWS = 20
+MAX_MENTIONS = 10
+MAX_CANDIDATES = 20
+MAX_QUERY_CHARS = 400
+MAX_SOURCE_BYTES = 5_000_000
+MAX_DEPTH = 5
+_SYMBOL_KINDS = ("function", "method", "class")
+_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
+_SPLIT = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|[0-9]+")
+_QUERY_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]*")
+
+
+# Words that say what kind of question it is, not what it is about.
+def _stem_word(word: str) -> str:
+    word = word.lower()
+    return word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
+
+
+_STOP_WORDS = "a an the which what where who whose how why when does do did is are was were be been being to of in on at for by with from into through and or not no that this these those it its there their then than as code function functions method methods class classes symbol symbols test tests list lists listed table tables sql config configuration setting settings key keys variable variables environment env value values word words string strings literal constant constants file files module modules row rows column columns data use uses used using read reads reading write writes writing produce produces produced check checks checked enforce enforces enforced hold holds held must every any all some each get gets come comes depend depends cover covers covered exercise exercises call calls called"
+_STOP = frozenset(_STOP_WORDS.split())
+_STOP = frozenset({*_STOP, *(_stem_word(w) for w in _STOP)})
+_ROLE_RANK = {
+    "registered": 0,
+    "raises": 1,
+    "compares": 2,
+    "match": 3,
+    "keyword": 4,
+    "dict": 5,
+    "decorator": 6,
+    "argument": 7,
+}
+_CANDIDATE_ROLES = ("compares", "match", "keyword", "dict", "argument")
+
+
+# ── the facts of every Python file, kept per file ───────────────────────────────────────────────
+
+
+@dataclass
+class _Index:
+    root: Path
+    state: str
+    files: dict[str, FileFacts]
+    _graph: GraphSnapshot | None = field(default=None, repr=False)
+
+    def graph(self) -> GraphSnapshot:
+        if self._graph is None:
+            from ananke.plexus.context import fresh_graph
+
+            self._graph = fresh_graph(self.root)
+        return self._graph
+
+
+def _read_facts(root: Path, rel: str) -> FileFacts:
+    """The facts of one file read from disk; nothing for a file that can't be read or parsed."""
+    target = root / rel
+    try:
+        info = os.stat(target)
+        if not os.path.isfile(target) or info.st_size > MAX_SOURCE_BYTES:
+            return FileFacts(path=rel)
+        data = target.read_bytes()
+    except OSError:
+        return FileFacts(path=rel)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            tree = ast.parse(data, filename=rel)
+        except (SyntaxError, ValueError, RecursionError, MemoryError, UnicodeError):
+            return FileFacts(path=rel)
+    return extract(tree, rel)
+
+
+def _kept_facts(raw: object, rel: str) -> FileFacts | None:
+    if not isinstance(raw, dict):
+        return None
+    try:
+        facts = FileFacts.from_json(raw)
+    except (TypeError, ValueError, KeyError, AttributeError, RecursionError):
+        return None
+    return facts if facts.path == rel and facts.version == FACTS_VERSION else None
+
+
+def _index(root: Path) -> _Index:
+    """Every Python file's facts, as the files are now. Re-reads only files whose content key changed."""
+    from ananke.plexus import context
+    from ananke.plexus.graph.fragments import worktree_keys
+
+    state = context.source_state(root)
+    saved = context._read_cache(
+        root, FACTS_FILE
+    )  # a stale one still serves the files that didn't change
+    entries: dict[str, Any] = {}
+    if isinstance(saved, dict) and saved.get("facts_version") == FACTS_VERSION:
+        found = saved.get("files")
+        entries = found if isinstance(found, dict) else {}
+        if saved.get("source_state") == state:
+            files = {rel: _kept_facts(item[1], rel) for rel, item in entries.items() if _pair(item)}
+            if len(files) == len(entries) and all(f is not None for f in files.values()):
+                return _Index(root, state, {k: v for k, v in files.items() if v is not None})
+    keys = {rel: key for rel, key in worktree_keys(root).items() if rel.endswith(".py")}
+    files_now: dict[str, FileFacts] = {}
+    out: dict[str, list[Any]] = {}
+    for rel in sorted(keys):
+        key = keys[rel]
+        old = entries.get(rel)
+        facts = (
+            _kept_facts(old[1], rel)
+            if isinstance(old, list) and _pair(old) and old[0] == key
+            else None
+        )
+        if facts is None:
+            facts = _read_facts(root, rel)
+        files_now[rel] = facts
+        out[rel] = [key, facts.to_json()]
+    context._write_cache(
+        root, FACTS_FILE, {"source_state": state, "facts_version": FACTS_VERSION, "files": out}
+    )
+    return _Index(root, state, files_now)
+
+
+def _pair(item: object) -> bool:
+    return isinstance(item, list) and len(item) == 2 and isinstance(item[0], str)
+
+
+# ── shared helpers ──────────────────────────────────────────────────────────────────────────────
+
+
+def _root(root: Path) -> Path:
+    return root.resolve()
+
+
+def _query(value: str, what: str) -> str:
+    from ananke.plexus.context import ContextError
+
+    text = value.strip()
+    if not text:
+        raise ContextError("INVALID_REQUEST", f"give a {what}")
+    if len(text) > MAX_QUERY_CHARS:
+        raise ContextError("INVALID_REQUEST", f"a {what} of at most {MAX_QUERY_CHARS} characters")
+    return text
+
+
+def _under(root: Path, path: str | None) -> str | None:
+    if not path:
+        return None
+    from ananke.plexus.context import _inside
+
+    return _inside(root, path)
+
+
+def _within(rel: str, scope: str | None) -> bool:
+    return scope is None or rel == scope or rel.startswith(scope.rstrip("/") + "/")
+
+
+_stem = _stem_word
+
+
+def _parts(name: str) -> set[str]:
+    """The words of an identifier: ``LARDER_REORDER_AT`` → larder, reorder, at; ``runCommand`` → run, command."""
+    out = set()
+    for chunk in re.split(r"[^A-Za-z0-9]+", name):
+        for piece in _SPLIT.findall(chunk) or [chunk]:
+            if piece:
+                out.add(_stem(piece))
+    return out
+
+
+def _words(text: str) -> list[str]:
+    """The content words of a question, stemmed, in order, without the words that only say what kind it is."""
+    out: list[str] = []
+    for token in _QUERY_WORD.findall(text):
+        for part in sorted(_parts(token)):
+            if part not in _STOP and len(part) > 1 and part not in out:
+                out.append(part)
+    return out
+
+
+def _is_words(text: str) -> bool:
+    return bool(re.search(r"\s", text.strip()))
+
+
+def _score(words: Iterable[str], names: Iterable[str]) -> tuple[int, int]:
+    """How well a name describes the words: (words it has, its words that weren't asked) — more, then fewer."""
+    wanted = set(words)
+    parts: set[str] = set()
+    for name in names:
+        parts |= _parts(name)
+    return len(wanted & parts), len(parts - wanted)
+
+
+def _best(scored: list[tuple[tuple[int, int], Any]], top: int = 5) -> list[Any]:
+    """The items with the best score (at least one word in common), up to ``top``."""
+    good = [(s, item) for s, item in scored if s[0] > 0]
+    if not good:
+        return []
+    best = max(s[0] for s, _ in good)
+    chosen = sorted(((s, item) for s, item in good if s[0] == best), key=lambda p: p[0][1])
+    fewest = chosen[0][0][1]
+    return [item for s, item in chosen if s[1] == fewest][:top]
+
+
+def _module_of(rel: str) -> str:
+    """``pkg/sub/mod.py`` → ``pkg.sub.mod``; ``pkg/__init__.py`` → ``pkg``."""
+    parts = rel[:-3].split("/") if rel.endswith(".py") else rel.split("/")
+    if parts and parts[-1] == "__init__":
+        parts = parts[:-1]
+    return ".".join(parts)
+
+
+def _names_module(written: str, module: str) -> bool:
+    """Whether a module as written in an import (``kinds``, ``larder.kinds``) can be ``module`` (path-derived, which
+    may carry a source folder such as ``src.``)."""
+    return bool(written) and (module == written or module.endswith("." + written))
+
+
+def _absolute(written: str, rel: str) -> str:
+    """A relative import's module (``.kinds`` in ``pkg/use.py``) made absolute (``pkg.kinds``)."""
+    level = len(written) - len(written.lstrip("."))
+    if not level:
+        return written
+    package = rel.split("/")[:-1]
+    if level > 1:
+        package = package[: len(package) - (level - 1)] if level - 1 <= len(package) else []
+    rest = written[level:]
+    return ".".join([*package, rest] if rest else package)
+
+
+def _finish(
+    root: Path, lines: list[str], paths: Iterable[str], result: dict[str, Any]
+) -> dict[str, Any]:
+    """The result with its text, ending in the cost line."""
+    from ananke.plexus.context import estimate_tokens
+
+    body = "\n".join(lines) + "\n"
+    read = 0
+    for rel in sorted(set(paths)):
+        try:
+            read += (os.path.getsize(root / rel) + 3) // 4
+        except OSError:
+            continue
+    cost = f"(~{estimate_tokens(body) + 12} tokens; reading the files would be ~{read})\n"
+    return {**result, "text": body + cost}
+
+
+def _int(value: object) -> int:
+    return value if isinstance(value, int) else 0
+
+
+def _where(row: dict[str, Any]) -> str:
+    return f"{row['path']}:{row['line']}"
+
+
+def _label(symbol: str) -> str:
+    return symbol or "(module level)"
+
+
+def _row_order(row: dict[str, Any]) -> tuple[bool, bool, str, int]:
+    return (bool(row.get("test")), not row["symbol"], row["path"], int(row["line"]))
+
+
+def _grep(root: Path, *args: str) -> list[tuple[str, int]]:
+    """``git grep -n`` hits as (path, line); nothing outside git."""
+    from ananke.plexus.context import _git
+
+    listed = _git(root, "grep", "-n", "-I", "--untracked", *args, "--", ":(exclude).ananke") or ""
+    hits = []
+    for line in listed.splitlines():
+        path, _, rest = line.partition(":")
+        number = rest.split(":", 1)[0]
+        if number.isdigit():
+            hits.append((path, int(number)))
+    return hits
+
+
+def _mentions(
+    root: Path, hits: list[tuple[str, int]], known: set[tuple[str, int]], scope: str | None
+) -> list[str]:
+    return [f"{p}:{n}" for p, n in hits if (p, n) not in known and _within(p, scope)]
+
+
+def _render_mentions(mentions: list[str], what: str) -> list[str]:
+    if not mentions:
+        return []
+    noun = "mention" if len(mentions) == 1 else "mentions"
+    lines = [f"{len(mentions)} other {noun} of {what}, text only:", *mentions[:MAX_MENTIONS]]
+    if len(mentions) > MAX_MENTIONS:
+        lines.append(f"... and {len(mentions) - MAX_MENTIONS} more")
+    return lines
+
+
+# ── literal ─────────────────────────────────────────────────────────────────────────────────────
+
+
+def _quality(found: str, text: str, match: LiteralMatch) -> int | None:
+    """0 the same string, 1 starts with it, 2 contains it; ``None`` when ``match`` doesn't allow it."""
+    if found == text:
+        return 0
+    if match == "exact":
+        return None
+    if found.startswith(text):
+        return 1
+    if match == "contains" and text in found:
+        return 2
+    return None
+
+
+def _registered_symbol(reg: Registration) -> str:
+    """The registered function's graph name: ``self.handle`` in ``Store.setup`` → ``Store.handle``."""
+    target = reg.target
+    head, _, attr = target.partition(".")
+    if head in ("self", "cls") and attr and "." in reg.symbol:
+        return f"{reg.symbol.split('.', 1)[0]}.{attr}"
+    return target.rsplit(".", 1)[-1] if "." in target and reg.kind == "dict" else target
+
+
+def _literal_rows(
+    index: _Index, accept: Any, scope: str | None
+) -> tuple[list[dict[str, Any]], set[tuple[str, int]]]:
+    """One row per (file, symbol) holding an accepted string, best first; and every place a fact was found."""
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    places: set[tuple[str, int]] = set()
+
+    def add(rel: str, symbol: str, text: str, role: str, line: int, quality: int) -> None:
+        places.add((rel, line))
+        rank = _ROLE_RANK.get(role.split(":", 1)[0].split(" ", 1)[0], 9)
+        key = (rel, symbol)
+        old = rows.get(key)
+        order = (quality, rank, line)
+        if old is None:
+            rows[key] = {
+                "symbol": symbol,
+                "path": rel,
+                "line": line,
+                "role": role,
+                "text": text,
+                "test": is_test_path(rel),
+                "_order": order,
+                "_roles": [role],
+            }
+            return
+        if role not in old["_roles"]:
+            old["_roles"].append(role)
+        if order < old["_order"]:
+            old.update(line=line, role=role, text=text, _order=order)
+
+    for rel, facts in index.files.items():
+        if not _within(rel, scope):
+            continue
+        for reg in facts.registrations:
+            if reg.key is not None and (quality := accept(reg.key)) is not None:
+                role = f"registered in {reg.registry}" if reg.registry else "registered"
+                add(rel, _registered_symbol(reg), reg.key, role, reg.line, quality)
+        for use in facts.literals:
+            if (quality := accept(use.text)) is not None:
+                add(rel, use.symbol, use.text, use.role, use.line, quality)
+    ordered = sorted(
+        rows.values(),
+        key=lambda r: (
+            r["_order"][0],
+            r["test"],
+            not r["symbol"],
+            r["_order"][1],
+            r["path"],
+            r["line"],
+        ),
+    )
+    for row in ordered:
+        roles = row.pop("_roles")
+        row.pop("_order")
+        if len(roles) > 1:
+            row["roles"] = roles
+    return ordered, places
 
 
 def literal(
@@ -28,7 +429,189 @@ def literal(
 ) -> dict[str, Any]:
     """``context literal TEXT [--path P] [--exact|--prefix]``: every symbol that raises, compares, passes or registers
     the string, with its role and ``path:line``; then text-only mentions."""
-    raise NotImplementedError(f"{_SPEC} §2.1: context literal (P2 Facts)")
+    from ananke.plexus.context import ContextError
+
+    root = _root(root)
+    query = _query(text, "string")
+    if match not in ("exact", "prefix", "contains"):
+        raise ContextError("INVALID_REQUEST", "match is exact, prefix or contains")
+    scope = _under(root, path)
+    index = _index(root)
+    rows, places = _literal_rows(index, lambda found: _quality(found, query, match), scope)
+    how: str = match
+    if not rows and match == "contains" and _is_words(query):
+        wanted = {w.lower() for w in _QUERY_WORD.findall(query) if _stem(w) not in _STOP}
+        rows, places = _literal_rows(
+            index, lambda found: 0 if found.lower() in wanted else None, scope
+        )
+        how = "one of its words"
+    mentions = []
+    if rows or not _is_words(query):
+        mentions = _mentions(root, _grep(root, "-F", "-e", query), places, scope)
+    shown = rows[:MAX_ROWS]
+    lines = [f'literal "{query}" ({how}): {len(rows)} symbol{"" if len(rows) == 1 else "s"}']
+    for row in shown:
+        roles = ", ".join(row.get("roles", [row["role"]]))
+        found = "" if row["text"] == query else f' "{row["text"]}"'
+        lines.append(
+            f"{_where(row)} {_label(row['symbol'])}  {roles}{found}"
+            + ("  (test)" if row["test"] else "")
+        )
+    if len(rows) > MAX_ROWS:
+        lines.append(f"... and {len(rows) - MAX_ROWS} more (narrow with --path or --exact)")
+    if not rows:
+        lines.append(f'no code raises, compares, passes or registers "{query}"')
+    lines += _render_mentions(mentions, f'"{query}"')
+    return _finish(
+        root,
+        lines,
+        [r["path"] for r in shown] + [m.rsplit(":", 1)[0] for m in mentions[:MAX_MENTIONS]],
+        {
+            "found": bool(rows or mentions),
+            "query": query,
+            "match": how,
+            "rows": shown,
+            "mentions": mentions,
+        },
+    )
+
+
+# ── constant ────────────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class _Def:
+    path: str
+    constant: ConstantDef
+
+
+def _all_defs(index: _Index) -> dict[str, list[_Def]]:
+    defs: dict[str, list[_Def]] = {}
+    for rel, facts in index.files.items():
+        for const in facts.constants:
+            defs.setdefault(const.name, []).append(_Def(rel, const))
+    return defs
+
+
+def _find_defs(index: _Index, query: str, scope: str | None) -> list[_Def]:
+    defs = _all_defs(index)
+    if not _is_words(query):
+        short = query.rsplit(".", 1)[-1]
+        found = [d for d in defs.get(short, []) if _within(d.path, scope)]
+        if not found:
+            found = [
+                d
+                for name, items in defs.items()
+                if name.lower() == short.lower()
+                for d in items
+                if _within(d.path, scope)
+            ]
+        if found or not _words(query):
+            return found
+    words = _words(query)
+    scored = [
+        (_score(words, [d.constant.name]), d)
+        for items in defs.values()
+        for d in items
+        if _within(d.path, scope)
+    ]
+    return _best(scored)
+
+
+def _imported_from(facts: FileFacts, rel: str) -> dict[str, set[str]]:
+    """Upper-case name → the absolute modules this file imports it from."""
+    out: dict[str, set[str]] = {}
+    for use in facts.imports:
+        module, _, name = use.name.rpartition(".")
+        out.setdefault(name, set()).add(_absolute(module, rel) if module else _absolute(".", rel))
+    return out
+
+
+def _constant_users(index: _Index, target: _Def, unique: bool) -> list[tuple[str, ConstantUse]]:
+    """Uses that refer to this definition: in its own file, imported from its module, through its module's name,
+    or — when no other file defines the name — by the name alone."""
+    name = target.constant.name
+    module = _module_of(target.path)
+    found = []
+    for rel, facts in index.files.items():
+        imported = _imported_from(facts, rel).get(name, set())
+        for use in facts.constant_uses:
+            if use.name == name:
+                if rel == target.path:
+                    ok = True
+                elif imported:
+                    ok = any(_names_module(m, module) for m in imported)
+                else:
+                    ok = unique
+            elif use.name.endswith("." + name):
+                prefix = use.name[: -len(name) - 1]
+                ok = _names_module(prefix, module) or unique
+            else:
+                continue
+            if ok:
+                found.append((rel, use))
+    return found
+
+
+def _user_rows(index: _Index, target: _Def, defs: dict[str, list[_Def]]) -> list[dict[str, Any]]:
+    unique = len({d.path for d in defs.get(target.constant.name, [])}) <= 1
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    for rel, use in _constant_users(index, target, unique):
+        if use.symbol == target.constant.name and rel == target.path:
+            continue  # the definition naming itself
+        key = (rel, use.symbol)
+        if key not in rows or use.line < rows[key]["line"]:
+            rows[key] = {
+                "symbol": use.symbol,
+                "path": rel,
+                "line": use.line,
+                "role": "uses",
+                "test": is_test_path(rel),
+            }
+    return sorted(rows.values(), key=_row_order)
+
+
+def _shape(text: str) -> str:
+    """Character classes with runs collapsed: ``dairy`` → ``a``, ``shelf.restocked`` → ``a.a``, ``Some Words`` →
+    ``Aa Aa``."""
+    out: list[str] = []
+    for char in text:
+        kind = "a" if char.islower() else "A" if char.isupper() else "9" if char.isdigit() else char
+        if not out or out[-1] != kind or kind not in "aA9":
+            out.append(kind)
+    return "".join(out)
+
+
+def _candidates(index: _Index, target: _Def, defs: dict[str, list[_Def]]) -> list[dict[str, Any]]:
+    """Strings of the members' shape used in the definition's package that the constant doesn't list."""
+    members = set(target.constant.members)
+    shapes = {_shape(m) for m in members}
+    package = target.path.split("/", 1)[0] + "/" if "/" in target.path else ""
+    listed: dict[str, list[str]] = {}
+    for items in defs.values():
+        for d in items:
+            for member in d.constant.members:
+                listed.setdefault(member, []).append(d.constant.name)
+    found: dict[str, dict[str, Any]] = {}
+    for rel, facts in sorted(index.files.items()):
+        if not rel.startswith(package) or is_test_path(rel):
+            continue
+        for use in facts.literals:
+            if use.role.split(":", 1)[0] not in _CANDIDATE_ROLES or use.text in members:
+                continue
+            if _shape(use.text) not in shapes or use.text in found:
+                continue
+            found[use.text] = {
+                "text": use.text,
+                "symbol": use.symbol,
+                "path": rel,
+                "line": use.line,
+                "role": use.role,
+                "listed_in": sorted(set(listed.get(use.text, []))),
+            }
+            if len(found) >= MAX_CANDIDATES:
+                return list(found.values())
+    return list(found.values())
 
 
 def constant(
@@ -36,20 +619,610 @@ def constant(
 ) -> dict[str, Any]:
     """``context constant NAME [--path P] [--candidates]``: definition, members, resolved users, and with
     ``candidates`` the same-shape literals of the package that are not listed."""
-    raise NotImplementedError(f"{_SPEC} §2.1: context constant (P2 Facts)")
+    root = _root(root)
+    query = _query(name, "constant name")
+    scope = _under(root, path)
+    index = _index(root)
+    found = _find_defs(index, query, scope)
+    if not found:
+        lines = [f"no constant named {query}" + (f" in {scope}" if scope else "")]
+        return _finish(root, lines, [], {"found": False, "query": query, "rows": [], "members": []})
+    defs = _all_defs(index)
+    def_rows = [
+        {"symbol": d.constant.name, "path": d.path, "line": d.constant.line, "role": "defines"}
+        for d in found
+    ]
+    users: list[dict[str, Any]] = []
+    for d in found:
+        users += [u for u in _user_rows(index, d, defs) if u not in users]
+    users.sort(key=_row_order)
+    rows = (def_rows + users)[:MAX_ROWS]
+    first = found[0]
+    members = list(first.constant.members)
+    lines = []
+    for d in found:
+        listed = ", ".join(d.constant.members[:30])
+        more = f", ... ({len(d.constant.members)} in all)" if len(d.constant.members) > 30 else ""
+        held = f" = {d.constant.value}" if d.constant.value else ""
+        count = f": {listed}{more}" if d.constant.members else ""
+        lines.append(f"{d.path}:{d.constant.line} {d.constant.name}{held}{count}")
+    lines.append(f"used by {len(users)}:" if users else "no resolved users")
+    for row in rows[len(def_rows) :]:
+        lines.append(f"{_where(row)} {_label(row['symbol'])}" + ("  (test)" if row["test"] else ""))
+    if len(def_rows) + len(users) > MAX_ROWS:
+        lines.append(f"... and {len(def_rows) + len(users) - MAX_ROWS} more")
+    known = {(r["path"], int(r["line"])) for r in def_rows + users}
+    mentions = sorted(
+        {
+            m
+            for d in found
+            for m in _mentions(root, _grep(root, "-w", "-e", d.constant.name), known, None)
+        }
+    )
+    lines += _render_mentions(mentions, ", ".join(sorted({d.constant.name for d in found})))
+    result: dict[str, Any] = {
+        "found": True,
+        "query": query,
+        "rows": rows,
+        "mentions": mentions,
+        "members": members,
+        "definitions": [
+            {
+                "name": d.constant.name,
+                "path": d.path,
+                "line": d.constant.line,
+                "value": d.constant.value,
+                "members": list(d.constant.members),
+            }
+            for d in found
+        ],
+    }
+    paths = [r["path"] for r in rows]
+    if candidates:
+        extra = _candidates(index, first, defs)
+        result["candidates"] = extra
+        lines.append(
+            f"{len(extra)} string{'' if len(extra) == 1 else 's'} of the same shape in "
+            f"{first.path.split('/', 1)[0] if '/' in first.path else 'the repository'} not in {first.constant.name}:"
+        )
+        for c in extra:
+            also = f"  (in {', '.join(c['listed_in'])})" if c["listed_in"] else ""
+            lines.append(
+                f'{c["path"]}:{c["line"]} "{c["text"]}" {_label(c["symbol"])}  {c["role"]}{also}'
+            )
+        paths += [c["path"] for c in extra]
+    return _finish(root, lines, paths, result)
+
+
+# ── table ───────────────────────────────────────────────────────────────────────────────────────
+
+
+def _table_names(index: _Index) -> set[str]:
+    return {t.name.lower() for facts in index.files.values() for t in facts.tables}
+
+
+def _choose_tables(index: _Index, query: str) -> list[str]:
+    known = _table_names(index)
+    low = query.lower()
+    if low in known:
+        return [low]
+    if not _is_words(query):
+        return []
+    tokens = {t.lower() for t in _QUERY_WORD.findall(query)}
+    exact = sorted(tokens & known)
+    if exact:
+        return exact
+    return [str(name) for name in _best([(_score(_words(query), [n]), n) for n in sorted(known)])]
+
+
+def _orm_usage(index: _Index, name: str) -> list[dict[str, Any]]:
+    """Table use the data model sees beyond SQL strings (ORM models, migrations), kept per source state."""
+    from ananke.plexus import context
+
+    cache = "tables.json"
+    saved = context._read_cache(index.root, cache)
+    usage: Any = None
+    if isinstance(saved, dict) and saved.get("source_state") == index.state:
+        usage = saved.get("usage")
+    if not isinstance(usage, list):
+        try:
+            from ananke.plexus.intel.context import RepoContext
+            from ananke.plexus.intel.data_model import analyze
+
+            report = analyze(RepoContext.open(index.root))
+            usage = [u for u in report.get("usage", []) if isinstance(u, dict)]
+        except (
+            Exception
+        ):  # the data model is a second source: without it the answer is only shorter
+            usage = []
+        context._write_cache(index.root, cache, {"source_state": index.state, "usage": usage})
+    rows = []
+    for item in usage:
+        if str(item.get("table", "")).lower() != name:
+            continue
+        where = str(item.get("evidence", ""))
+        rel, _, line = where.rpartition(":")
+        rows.append(
+            {
+                "symbol": str(item.get("symbol", "")),
+                "path": rel or where,
+                "line": int(line) if line.isdigit() else 0,
+                "role": "writes" if item.get("access") == "write" else "reads",
+                "evidence": f"data model ({item.get('origin', 'inferred')})",
+            }
+        )
+    return rows
 
 
 def table(root: Path, name: str) -> dict[str, Any]:
     """``context table NAME``: symbols that read and write the SQL table, with evidence."""
-    raise NotImplementedError(f"{_SPEC} §2.1: context table (P2 Facts)")
+    root = _root(root)
+    query = _query(name, "table name")
+    index = _index(root)
+    names = _choose_tables(index, query)
+    defs = _all_defs(index)
+    found: list[tuple[str, TableUse, str]] = []  # (path, use, through)
+    for rel, facts in index.files.items():
+        own = {c.name for c in facts.constants}
+        for use in facts.tables:
+            if use.name.lower() not in names:
+                continue
+            if use.symbol in own:  # SQL held in a constant: the code that uses the constant
+                target = next(d for d in defs[use.symbol] if d.path == rel)
+                unique = len({d.path for d in defs[use.symbol]}) <= 1
+                users = [
+                    (r, u)
+                    for r, u in _constant_users(index, target, unique)
+                    if u.symbol != use.symbol
+                ]
+                for user_rel, user in users:
+                    via = TableUse(use.name, use.mode, user.symbol, user.line, use.evidence)
+                    found.append((user_rel, via, use.symbol))
+                if users:
+                    continue
+            found.append((rel, use, ""))
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    for rel, use, through in found:
+        key = (rel, use.symbol)
+        row = rows.setdefault(
+            key,
+            {
+                "symbol": use.symbol,
+                "path": rel,
+                "line": use.line,
+                "modes": [],
+                "evidence": use.evidence + (f" (through {through})" if through else ""),
+                "test": is_test_path(rel),
+            },
+        )
+        if use.mode not in row["modes"]:
+            row["modes"].append(use.mode)
+        if use.line < row["line"]:
+            row["line"] = use.line
+    for row in rows.values():
+        modes = row.pop("modes")
+        row["role"] = ", ".join(sorted(modes, key=lambda m: m != "writes"))
+    if not rows and names:
+        for orm in (_orm_usage(index, n) for n in names):
+            for row in orm:
+                rows.setdefault(
+                    (row["path"], row["symbol"]), {**row, "test": is_test_path(row["path"])}
+                )
+    elif not rows and not _is_words(query):
+        for row in _orm_usage(index, query.lower()):
+            rows.setdefault(
+                (row["path"], row["symbol"]), {**row, "test": is_test_path(row["path"])}
+            )
+    writers = sorted((r for r in rows.values() if "writes" in r["role"]), key=_row_order)
+    readers = sorted((r for r in rows.values() if "writes" not in r["role"]), key=_row_order)
+    ordered: list[dict[str, Any]] = []  # both sides early: a writer, a reader, a writer, ...
+    for pair in zip(writers, readers, strict=False):
+        ordered += pair
+    longer = writers if len(writers) > len(readers) else readers
+    ordered += longer[min(len(writers), len(readers)) :]
+    shown = ordered[:MAX_ROWS]
+    label = ", ".join(names) if names else query
+    lines = [f"table {label}: {len(writers)} writing, {len(readers)} reading"]
+    for row in shown:
+        lines.append(
+            f"{_where(row)} {_label(row['symbol'])}  {row['role']}  {row['evidence']}"
+            + ("  (test)" if row["test"] else "")
+        )
+    if len(ordered) > MAX_ROWS:
+        lines.append(f"... and {len(ordered) - MAX_ROWS} more")
+    if not ordered:
+        like = sorted(n for n in _table_names(index) if query.lower() in n)[:10]
+        lines = [
+            f"no SQL table named {query}" + (f"; tables like it: {', '.join(like)}" if like else "")
+        ]
+    return _finish(
+        root,
+        lines,
+        [r["path"] for r in shown],
+        {"found": bool(ordered), "query": query, "tables": names, "rows": shown},
+    )
+
+
+# ── config ──────────────────────────────────────────────────────────────────────────────────────
+
+
+def _choose_keys(index: _Index, query: str) -> list[str]:
+    readers: dict[str, set[str]] = {}
+    for facts in index.files.values():
+        for read in facts.configs:
+            readers.setdefault(read.key, set()).add(read.symbol.rsplit(".", 1)[-1])
+    if query in readers:
+        return [query]
+    folded = [k for k in readers if k.lower() == query.lower()]
+    if folded or not _is_words(query):
+        return sorted(folded)
+    words = _words(query)
+    scored = [
+        (
+            max(
+                _score(words, [key]),
+                max((_score(words, [s]) for s in readers[key]), default=(0, 0)),
+            ),
+            key,
+        )
+        for key in sorted(readers)
+    ]
+    return [str(k) for k in _best(scored)]
+
+
+def _callers_of(
+    index: _Index, rows: list[dict[str, Any]], seen: set[tuple[str, str]]
+) -> list[dict[str, Any]]:
+    """Code that calls a reader (resolved calls in the code graph): what depends on the setting."""
+    graph = index.graph()
+    by_place = {
+        (n.path, n.name): n.node_id for n in graph.nodes if n.kind in _SYMBOL_KINDS and n.path
+    }
+    names = {n.node_id: (n.path, n.name) for n in graph.nodes if n.kind in _SYMBOL_KINDS}
+    wanted = {
+        by_place[(r["path"], r["symbol"])]: r["symbol"]
+        for r in rows
+        if (r["path"], r["symbol"]) in by_place
+    }
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    for edge in graph.edges:
+        if edge.kind != "calls" or edge.target not in wanted or edge.source not in names:
+            continue
+        rel, symbol = names[edge.source]
+        if (rel, symbol) in seen or (rel, symbol) in out:
+            continue
+        loc = edge.source_location.rsplit(":", 1)[-1]
+        out[(rel, symbol)] = {
+            "symbol": symbol,
+            "path": rel,
+            "line": int(loc) if loc.isdigit() else 0,
+            "role": f"calls {wanted[edge.target]}",
+            "test": is_test_path(rel),
+        }
+    return sorted(out.values(), key=_row_order)
 
 
 def config(root: Path, key: str) -> dict[str, Any]:
     """``context config KEY``: symbols that read the config key or environment variable."""
-    raise NotImplementedError(f"{_SPEC} §2.1: context config (P2 Facts)")
+    root = _root(root)
+    query = _query(key, "config key")
+    index = _index(root)
+    keys = _choose_keys(index, query)
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    for rel, facts in index.files.items():
+        for read in facts.configs:
+            if read.key in keys:
+                at = (rel, read.symbol)
+                if at not in rows or read.line < rows[at]["line"]:
+                    rows[at] = {
+                        "symbol": read.symbol,
+                        "path": rel,
+                        "line": read.line,
+                        "role": "reads",
+                        "key": read.key,
+                        "test": is_test_path(rel),
+                    }
+    direct = sorted(rows.values(), key=_row_order)
+    via = _callers_of(index, [r for r in direct if r["symbol"]], set(rows)) if direct else []
+    ordered = (direct + via)[:MAX_ROWS]
+    label = ", ".join(keys) if keys else query
+    lines = [
+        f"config {label}: read by {len(direct)}"
+        + (f", reached from {len(via)} more" if via else "")
+    ]
+    for row in ordered:
+        lines.append(
+            f"{_where(row)} {_label(row['symbol'])}  {row['role']}"
+            + ("  (test)" if row["test"] else "")
+        )
+    if len(direct) + len(via) > MAX_ROWS:
+        lines.append(f"... and {len(direct) + len(via) - MAX_ROWS} more")
+    mentions: list[str] = []
+    if not _is_words(query):
+        known = {(r["path"], int(r["line"])) for r in direct}
+        mentions = _mentions(root, _grep(root, "-F", "-w", "-e", query), known, None)
+    if not direct:
+        lines = [f"no code reads the config key {query}"]
+    lines += _render_mentions(mentions, query)
+    return _finish(
+        root,
+        lines,
+        [r["path"] for r in ordered],
+        {
+            "found": bool(direct),
+            "query": query,
+            "keys": keys,
+            "rows": ordered,
+            "mentions": mentions,
+        },
+    )
+
+
+# ── tests ───────────────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass
+class _Reach:
+    depth: int
+    parent: str  # node id it reaches the target through ("" for a target)
+    role: str
+    where: str
+
+
+class _Tests:
+    """A walk from the target backwards along calls (resolved, then by name in test files) to the tests."""
+
+    def __init__(self, index: _Index) -> None:
+        self.index = index
+        graph = index.graph()
+        self.nodes: dict[str, GraphNode] = {n.node_id: n for n in graph.nodes}
+        self.callers: dict[str, list[tuple[str, str, str]]] = {}
+        for edge in graph.edges:
+            if edge.kind in ("calls", "inherits"):
+                self.callers.setdefault(edge.target, []).append(
+                    (edge.source, edge.source_location, edge.kind)
+                )
+        self.spans: dict[str, list[tuple[int, int, GraphNode]]] = {}
+        for node in graph.nodes:
+            if node.kind in _SYMBOL_KINDS:
+                start, end = node.metadata.get("line"), node.metadata.get("end_line")
+                if (
+                    isinstance(start, int)
+                    and isinstance(end, int)
+                    and not node.metadata.get("cell")
+                ):
+                    self.spans.setdefault(node.path, []).append((start, end, node))
+        self.test_files = sorted(
+            n.path for n in graph.nodes if n.kind == "file" and is_test_path(n.path)
+        )
+        self._texts: dict[str, list[str]] = {}
+
+    def lines_of(self, rel: str) -> list[str]:
+        if rel not in self._texts:
+            try:
+                target = self.index.root / rel
+                text = (
+                    target.read_text(encoding="utf-8", errors="replace")
+                    if target.stat().st_size <= MAX_SOURCE_BYTES
+                    else ""
+                )
+            except OSError:
+                text = ""
+            self._texts[rel] = text.splitlines()
+        return self._texts[rel]
+
+    def enclosing(self, rel: str, line: int) -> GraphNode | None:
+        best: tuple[int, GraphNode] | None = None
+        for start, end, node in self.spans.get(rel, []):
+            if start <= line <= end and (best is None or start >= best[0]):
+                best = (start, node)
+        return best[1] if best else None
+
+    def by_name(self, names: dict[str, str]) -> list[tuple[str, int, str]]:
+        """(test file, line, name) wherever a name appears as a word in a test file, outside imports."""
+        usable = {n: v for n, v in names.items() if len(n) > 2}
+        if not usable:
+            return []
+        pattern = re.compile(
+            r"\b(" + "|".join(re.escape(n) for n in sorted(usable, key=len, reverse=True)) + r")\b"
+        )
+        hits = []
+        for rel in self.test_files:
+            lines = self.lines_of(rel)
+            for number, text in enumerate(lines, start=1):
+                stripped = text.lstrip()
+                if stripped.startswith(("import ", "from ", "#")):
+                    continue
+                for found in pattern.finditer(text):
+                    hits.append((rel, number, found.group(1)))
+                    break
+        return hits
+
+    def short(self, node_id: str) -> str:
+        node = self.nodes.get(node_id)
+        return node.name.rsplit(".", 1)[-1] if node is not None else node_id.rsplit(":", 1)[-1]
+
+    def walk(self, targets: list[str], extra: dict[str, str], depth: int) -> dict[str, _Reach]:
+        """``targets``: node ids; ``extra``: names that stand for the target (a constant), name → label."""
+        seen: dict[str, _Reach] = {t: _Reach(0, "", "target", "") for t in targets}
+        frontier = list(targets)
+        names_now = dict(extra)
+        for level in range(1, depth + 1):
+            new: list[str] = []
+            for node_id in frontier:
+                for source, where, kind in self.callers.get(node_id, []):
+                    if source not in seen and source in self.nodes:
+                        seen[source] = _Reach(level, node_id, kind, where)
+                        new.append(source)
+            names = {self.short(n): n for n in frontier if n in self.nodes}
+            names.update(names_now)
+            for rel, line, word in self.by_name(names):
+                node = self.enclosing(rel, line)
+                if node is None or node.node_id in seen:
+                    continue
+                if node.metadata.get("line") == line and self.short(node.node_id) == word:
+                    continue  # its own definition
+                seen[node.node_id] = _Reach(level, names[word], "by name", f"{rel}:{line}")
+                new.append(node.node_id)
+            frontier, names_now = new, {}
+            if not frontier:
+                break
+        return seen
+
+    def chain(self, seen: dict[str, _Reach], node_id: str) -> list[str]:
+        out = []
+        current = node_id
+        for _ in range(MAX_DEPTH + 2):
+            node = self.nodes.get(current)
+            out.append(node.name if node is not None else current)
+            reach = seen.get(current)
+            if reach is None or not reach.parent:
+                break
+            current = reach.parent
+        return out
+
+
+def _test_targets(
+    index: _Index, walker: _Tests, query: str
+) -> tuple[list[str], dict[str, str], str]:
+    """Node ids and stand-in names for what the tests must reach, and how it was understood."""
+    from ananke.plexus.context import ContextError, _inside
+
+    root = index.root
+    if "/" in query or query.endswith(".py"):
+        rel = _inside(root, query)
+        file_id = f"file:{rel}"
+        if file_id not in walker.nodes:
+            return [], {}, f"file {rel}"
+        ids = [file_id] + [n.node_id for _, _, n in walker.spans.get(rel, [])]
+        return ids, {}, f"file {rel}"
+    defs = _all_defs(index)
+    if not _is_words(query) and _IDENT.fullmatch(query):
+        short = query.rsplit(".", 1)[-1]
+        ids = [
+            n.node_id
+            for n in walker.nodes.values()
+            if n.kind in _SYMBOL_KINDS and (n.name == query or n.name.endswith("." + query))
+        ]
+        code = [i for i in ids if not is_test_path(walker.nodes[i].path)]
+        if ids:  # a namesake in a test file is not what the tests should reach
+            return sorted(code or ids), {}, query
+        if short in defs:
+            return [], _constant_stand_ins(index, walker, defs[short], defs), f"constant {short}"
+        return [], {}, query
+    if not _is_words(query):
+        raise ContextError("INVALID_REQUEST", f"{query!r} isn't a symbol name or a file")
+    words = _words(query)
+    scored: list[tuple[tuple[int, int], Any]] = [
+        (_score(words, [n.name]), ("node", n.node_id))
+        for n in walker.nodes.values()
+        if n.kind in _SYMBOL_KINDS
+    ]
+    scored += [(_score(words, [name]), ("constant", name)) for name in defs]
+    chosen = _best(scored)
+    ids = [ref for kind, ref in chosen if kind == "node"]
+    stand_ins: dict[str, str] = {}
+    for kind, ref in chosen:
+        if kind == "constant":
+            stand_ins.update(_constant_stand_ins(index, walker, defs[ref], defs))
+    label = ", ".join(walker.nodes[i].name for i in ids) or ", ".join(stand_ins)
+    return ids, stand_ins, label
+
+
+def _constant_stand_ins(
+    index: _Index, walker: _Tests, found: list[_Def], defs: dict[str, list[_Def]]
+) -> dict[str, str]:
+    name = found[0].constant.name
+    return {name: f"constant:{found[0].path}:{name}"}
 
 
 def tests(root: Path, target: str, *, depth: int = 2) -> dict[str, Any]:
     """``context tests NAME|FILE [--depth 2]``: test functions that reach the symbol or file through calls/imports,
     nearest first, with the chain."""
-    raise NotImplementedError(f"{_SPEC} §2.1: context tests (P2 Facts)")
+    from ananke.plexus.context import ContextError
+
+    root = _root(root)
+    query = _query(target, "symbol, file or constant")
+    if not 1 <= depth <= MAX_DEPTH:
+        raise ContextError("INVALID_REQUEST", f"depth must be 1 to {MAX_DEPTH}, not {depth}")
+    index = _index(root)
+    walker = _Tests(index)
+    ids, stand_ins, label = _test_targets(index, walker, query)
+    if not ids and not stand_ins:
+        lines = [f"no symbol, file or constant named {query}"]
+        return _finish(root, lines, [], {"found": False, "query": query, "rows": []})
+    for name, ref in stand_ins.items():
+        walker.nodes.setdefault(ref, _stand_in(ref, name))
+    seen = walker.walk(ids, {name: ref for name, ref in stand_ins.items()}, depth)
+    if stand_ins:  # code that uses the constant leads on to the tests that call it
+        _through_constant_users(index, walker, stand_ins, seen, depth)
+    rows: list[dict[str, Any]] = []
+    for node_id, reach in seen.items():
+        node = walker.nodes.get(node_id)
+        if node is None or not node.path or not is_test_path(node.path) or node.kind == "file":
+            continue
+        line = reach.where.rpartition(":")[2]
+        rows.append(
+            {
+                "symbol": node.name,
+                "path": node.path,
+                "line": int(line) if line.isdigit() else _int(node.metadata.get("line")),
+                "role": "is a test" if reach.depth == 0 else reach.role,
+                "depth": reach.depth,
+                "chain": walker.chain(seen, node_id),
+            }
+        )
+    rank = {"is a test": 0, "calls": 1, "inherits": 1, "uses": 1, "by name": 2}
+    rows.sort(key=lambda r: (r["depth"], rank.get(r["role"], 3), r["path"], r["line"]))
+    shown = rows[:MAX_ROWS]
+    lines = [f"tests reaching {label} (depth {depth}): {len(rows)}"]
+    for row in shown:
+        hops = "" if row["depth"] < 2 else f"  via {' -> '.join(row['chain'][1:])}"
+        lines.append(f"{_where(row)} {row['symbol']}  {row['role']}{hops}")
+    if len(rows) > MAX_ROWS:
+        lines.append(f"... and {len(rows) - MAX_ROWS} more")
+    if not rows:
+        lines.append(f"no test reaches {label} within {depth} calls")
+    return _finish(
+        root,
+        lines,
+        [r["path"] for r in shown],
+        {"found": bool(rows), "query": query, "rows": shown},
+    )
+
+
+def _stand_in(ref: str, name: str) -> GraphNode:
+    from ananke.plexus.graph.models import GraphNode
+
+    path = ref.split(":", 2)[1] if ref.count(":") >= 2 else ""
+    return GraphNode(node_id=ref, kind="constant", name=name, path=path)
+
+
+def _through_constant_users(
+    index: _Index, walker: _Tests, stand_ins: dict[str, str], seen: dict[str, _Reach], depth: int
+) -> None:
+    """The code that uses a constant (from the facts), then the tests that reach that code."""
+    if depth < 2:
+        return
+    defs = _all_defs(index)
+    by_place = {
+        (n.path, n.name): n.node_id for n in walker.nodes.values() if n.kind in _SYMBOL_KINDS
+    }
+    users: list[str] = []
+    for name, ref in stand_ins.items():
+        found = [d for d in defs.get(name, []) if f"constant:{d.path}:{name}" == ref] or defs.get(
+            name, []
+        )
+        if not found:
+            continue
+        unique = len({d.path for d in defs.get(name, [])}) <= 1
+        for rel, use in _constant_users(index, found[0], unique):
+            node_id = by_place.get((rel, use.symbol))
+            if node_id is not None and node_id not in seen and not is_test_path(rel):
+                seen[node_id] = _Reach(1, ref, "uses", f"{rel}:{use.line}")
+                users.append(node_id)
+    if users:
+        more = walker.walk(users, {}, depth - 1)
+        for node_id, reach in more.items():
+            if node_id not in seen:
+                seen[node_id] = _Reach(reach.depth + 1, reach.parent, reach.role, reach.where)
