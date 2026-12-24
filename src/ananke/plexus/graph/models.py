@@ -30,6 +30,10 @@ NodeKind = Literal[
     "test",
     "skill",
     "tool",
+    # graph-first.md §1.1 ("table" and "test" above are reused)
+    "literal",
+    "constant",
+    "config",
 ]
 
 EdgeKind = Literal[
@@ -47,6 +51,15 @@ EdgeKind = Literal[
     "owns",
     "violates",
     "constrained_by",
+    # graph-first.md §1.1
+    "uses_literal",
+    "member_of",
+    "uses_constant",
+    "reads_table",
+    "writes_table",
+    "reads_config",
+    "registers",
+    "co_changes",
 ]
 
 EdgeOrigin = Literal["extracted", "inferred", "ambiguous", "declared"]

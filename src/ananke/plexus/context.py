@@ -533,245 +533,6 @@ def callers(root: Path, name: str, *, path: str | None = None) -> dict[str, Any]
     }
 
 
-def _hook_entries(settings: dict[str, Any]) -> list[Any]:
-    hooks = settings.get("hooks")
-    if not isinstance(hooks, dict):
-        return []
-    entries = hooks.get("SessionStart")
-    return entries if isinstance(entries, list) else []
-
-
-def _load_settings(path: Path) -> dict[str, Any]:
-    if not path.is_file():
-        return {}
-    try:
-        loaded = json.loads(path.read_text(encoding="utf-8"))
-    except ValueError as exc:
-        # never overwrite a file we can't read: it may hold someone's settings
-        raise ContextError(
-            "SETTINGS_UNREADABLE", f"{path} isn't valid JSON, so it was left alone: {exc}"
-        ) from exc
-    if not isinstance(loaded, dict):
-        raise ContextError(
-            "SETTINGS_UNREADABLE", f"{path} isn't a JSON object, so it was left alone"
-        )
-    return loaded
-
-
-def _detect_clients(root: Path) -> list[str]:
-    """Clients this project shows signs of. With none, Claude Code, plus AGENTS.md, which many others read."""
-    found = [
-        name
-        for name, marker in (
-            ("claude-code", ".claude"),
-            ("claude-code", "CLAUDE.md"),
-            ("codex", "AGENTS.md"),
-            ("codex", ".codex"),
-            ("copilot", ".github/copilot-instructions.md"),
-            ("kiro", ".kiro"),
-            ("cursor", ".cursor"),
-            ("amazon-q", ".amazonq"),
-        )
-        if (root / marker).exists()
-    ]
-    return sorted(set(found)) or ["claude-code", "codex"]
-
-
-def _choose_clients(root: Path, clients: list[str] | None) -> list[str]:
-    if not clients:
-        return _detect_clients(root)
-    if "all" in clients:
-        return sorted(CLIENTS)
-    unknown = sorted(set(clients) - set(CLIENTS))
-    if unknown:
-        raise ContextError(
-            "INVALID_REQUEST",
-            f"unknown client {', '.join(unknown)}: use {', '.join(sorted(CLIENTS))} or all",
-        )
-    return sorted(set(clients))
-
-
-def _is_our_hook(entry: object) -> bool:
-    inner = entry.get("hooks", []) if isinstance(entry, dict) else []
-    return any(isinstance(h, dict) and h.get("command") == SESSION_HOOK for h in inner)
-
-
-def _tracked(root: Path, relative: str) -> bool:
-    return _git(root, "ls-files", "--error-unmatch", "--", relative) is not None
-
-
-def _exclude_path(root: Path) -> Path:
-    found = _git(root, "rev-parse", "--git-path", "info/exclude")
-    if found is None:
-        raise ContextError(
-            "INVALID_REQUEST", "--local needs a Git repository, to keep the files out of commits"
-        )
-    return root / found.strip()
-
-
-def _remove_exclude_block(text: str) -> str:
-    start, end = text.find(EXCLUDE_START), text.find(EXCLUDE_END)
-    if start == -1 or end == -1:
-        return text
-    return (
-        text[:start].rstrip("\n")
-        + ("\n" if text[:start].strip() else "")
-        + text[end + len(EXCLUDE_END) :].lstrip("\n")
-    )
-
-
-def _exclude_locally(root: Path, relatives: list[str]) -> None:
-    """List files in .git/info/exclude: like .gitignore, but it never leaves this checkout."""
-    path = _exclude_path(root)
-    kept = _remove_exclude_block(_read(path))
-    existing = _read(path)
-    listed = []
-    if EXCLUDE_START in existing:
-        inside = existing[
-            existing.find(EXCLUDE_START) + len(EXCLUDE_START) : existing.find(EXCLUDE_END)
-        ]
-        listed = [line for line in inside.splitlines() if line.strip()]
-    wanted = sorted({*listed, *(f"/{r}" for r in relatives)})
-    block = "\n".join([EXCLUDE_START, *wanted, EXCLUDE_END]) + "\n"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text((kept.rstrip("\n") + "\n" if kept.strip() else "") + block, encoding="utf-8")
-
-
-def enable(
-    root: Path,
-    *,
-    clients: list[str] | None = None,
-    session_map: bool = False,
-    local: bool = False,
-    dry_run: bool = False,
-) -> dict[str, Any]:
-    """Make a project use the graph by default: short instructions where each assistant looks for them.
-
-    With ``local``, nothing is shared: files stay out of commits, and a file Git already tracks is left alone.
-    ``session_map`` also loads the map at the start of every Claude Code session, which costs its tokens each time.
-    """
-    root = root.resolve()
-    chosen = _choose_clients(root, clients)
-    changes: list[str] = []
-    skipped: list[str] = []
-    hidden: list[str] = []
-    if local:
-        _exclude_path(root)
-    for name in chosen:
-        relative, header = CLIENTS[name]
-        if local and name == "claude-code":
-            relative = LOCAL_CLAUDE
-        target = root / _inside(root, relative)
-        current = _read(target)
-        if BLOCK_START in current:
-            continue
-        if local and _tracked(root, relative):
-            skipped.append(
-                f"{relative}: Git tracks it, so a change would be shared. Left alone ({name})"
-            )
-            continue
-        changes.append(f"{relative}: add a short block on reading this repository ({name})")
-        if local:
-            hidden.append(relative)
-        if dry_run:
-            continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if current.strip():
-            target.write_text(current.rstrip() + "\n\n" + PROJECT_BLOCK, encoding="utf-8")
-        else:
-            target.write_text(header + PROJECT_BLOCK, encoding="utf-8")
-    if session_map and "claude-code" in chosen:
-        relative = LOCAL_SETTINGS if local else SHARED_SETTINGS
-        settings_path = root / _inside(root, relative)
-        settings = _load_settings(settings_path)
-        if local and _tracked(root, relative):
-            skipped.append(
-                f"{relative}: Git tracks it, so a change would be shared. Left alone (claude-code)"
-            )
-        elif not any(_is_our_hook(entry) for entry in _hook_entries(settings)):
-            changes.append(f"{relative}: load the map at the start of each session (claude-code)")
-            if local:
-                hidden.append(relative)
-            if not dry_run:
-                settings.setdefault("hooks", {}).setdefault("SessionStart", []).append(
-                    {"hooks": [{"type": "command", "command": SESSION_HOOK}]}
-                )
-                settings_path.parent.mkdir(parents=True, exist_ok=True)
-                settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
-    if hidden and not dry_run:
-        _exclude_locally(root, hidden)
-    return {
-        "clients": chosen,
-        "changes": changes,
-        "skipped": skipped,
-        "local": local,
-        "dry_run": dry_run,
-        "enabled": True,
-    }
-
-
-def _remove_hook(path: Path, relative: str, changes: list[str]) -> None:
-    settings = _load_settings(path)
-    entries = _hook_entries(settings)
-    kept_entries = []
-    for entry in entries:
-        if not _is_our_hook(entry):
-            kept_entries.append(entry)
-            continue
-        left = [
-            h
-            for h in entry["hooks"]
-            if not (isinstance(h, dict) and h.get("command") == SESSION_HOOK)
-        ]
-        if left:
-            kept_entries.append({**entry, "hooks": left})
-    if json.dumps(kept_entries) == json.dumps(entries):
-        return
-    hooks = settings["hooks"]
-    if kept_entries:
-        hooks["SessionStart"] = kept_entries
-    else:
-        del hooks["SessionStart"]
-        if not hooks:
-            del settings["hooks"]
-    if settings:
-        path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
-    else:
-        path.unlink()
-    changes.append(f"{relative}: removed the hook")
-
-
-def disable(root: Path) -> dict[str, Any]:
-    """Remove exactly what ``enable`` added, shared or local, for every client, and leave everything else."""
-    root = root.resolve()
-    changes: list[str] = []
-    places = {v[0]: v[1] for v in CLIENTS.values()} | {LOCAL_CLAUDE: ""}
-    for relative, header in places.items():
-        target = root / _inside(root, relative)
-        current = _read(target)
-        start, end = current.find(BLOCK_START), current.find(BLOCK_END)
-        if start == -1 or end == -1:
-            continue
-        kept = (
-            current[:start].rstrip() + "\n\n" + current[end + len(BLOCK_END) :].lstrip()
-        ).strip()
-        if kept and kept != header.strip():
-            target.write_text(kept + "\n", encoding="utf-8")
-        else:
-            target.unlink()
-        changes.append(f"{relative}: removed the block")
-    for relative in (SHARED_SETTINGS, LOCAL_SETTINGS):
-        _remove_hook(root / _inside(root, relative), relative, changes)
-    found = _git(root, "rev-parse", "--git-path", "info/exclude")
-    if found is not None:
-        exclude = root / found.strip()
-        text = _read(exclude)
-        if EXCLUDE_START in text:
-            exclude.write_text(_remove_exclude_block(text), encoding="utf-8")
-            changes.append(".git/info/exclude: removed our lines")
-    return {"changes": changes, "enabled": False}
-
-
 def _tool(command: str) -> str | None:
     return shutil.which(command)
 
@@ -959,6 +720,23 @@ def benchmark(root: Path) -> dict[str, Any]:
         "biggest_file": {"path": biggest[1], "tokens": biggest[0]},
     }
 
+
+# enable/disable live in context_enable (graph-first.md §3.2). Re-exported here so ``from ananke.plexus.context import
+# enable`` keeps working; the moved code looks its helpers up in this module at call time, so patching them here works.
+from ananke.plexus import context_enable as _context_enable  # noqa: E402
+
+_choose_clients = _context_enable._choose_clients
+_detect_clients = _context_enable._detect_clients
+_exclude_locally = _context_enable._exclude_locally
+_exclude_path = _context_enable._exclude_path
+_hook_entries = _context_enable._hook_entries
+_is_our_hook = _context_enable._is_our_hook
+_load_settings = _context_enable._load_settings
+_remove_exclude_block = _context_enable._remove_exclude_block
+_remove_hook = _context_enable._remove_hook
+_tracked = _context_enable._tracked
+disable = _context_enable.disable
+enable = _context_enable.enable
 
 __all__ = [
     "DEFAULT_BUDGET",

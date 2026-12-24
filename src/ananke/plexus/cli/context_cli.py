@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 from pathlib import Path
 
 import typer
@@ -26,12 +27,21 @@ def map_(
         False, "--refresh", help="Rebuild even if the sources haven't changed"
     ),
     as_json: bool = typer.Option(False, "--json"),
+    rank: bool = typer.Option(
+        False, "--rank", help="Order files and symbols by importance, from the seeds if given"
+    ),
+    seed: list[str] = typer.Option([], "--seed", help="A file or symbol to rank from (repeat)"),
 ) -> None:
     """A small picture of the repository, rebuilt only when its sources change."""
     from ananke.plexus.context import ContextError, repo_map
 
     try:
-        result = repo_map(project, budget=budget, refresh=refresh)
+        if rank or seed:
+            from ananke.plexus.ranking import ranked_map
+
+            result = ranked_map(project, seeds=list(seed), budget=budget, refresh=refresh)
+        else:
+            result = repo_map(project, budget=budget, refresh=refresh)
     except ContextError as exc:
         raise _fail(exc) from exc
     typer.echo(json.dumps(result, indent=1) if as_json else result["map"])
@@ -116,6 +126,23 @@ def enable(
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Say what would change, and change nothing"
     ),
+    hooks: bool = typer.Option(
+        False, "--hooks", help="Add the ananke-guard hook in each assistant that offers hooks"
+    ),
+    tool_server: bool = typer.Option(
+        False, "--tool-server", help="Add an ananke tool-server entry for each assistant"
+    ),
+    git_hooks: bool = typer.Option(
+        False, "--git-hooks", help="Add pre-commit and pre-push checks against the task's claim"
+    ),
+    enforce: bool = typer.Option(
+        False,
+        "--enforce",
+        help="All of --hooks, --tool-server and --git-hooks, and instructions that name the read rule",
+    ),
+    user: bool = typer.Option(
+        False, "--user", help="Write the assistants' user-level files instead of the project's"
+    ),
 ) -> None:
     """Make this project use the graph by default, for the assistants you use."""
     from ananke.plexus.context import ContextError
@@ -130,6 +157,11 @@ def enable(
                     session_map=session_map,
                     local=local,
                     dry_run=dry_run,
+                    hooks=hooks,
+                    tool_server=tool_server,
+                    git_hooks=git_hooks,
+                    enforce=enforce,
+                    user=user,
                 ),
                 indent=1,
             )
@@ -139,13 +171,18 @@ def enable(
 
 
 @context_app.command("disable")
-def disable(project: Path = _PROJECT) -> None:
+def disable(
+    project: Path = _PROJECT,
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Say what would be removed, and remove nothing"
+    ),
+) -> None:
     """Remove exactly what enable added, for every assistant."""
     from ananke.plexus.context import ContextError
     from ananke.plexus.context import disable as run
 
     try:
-        typer.echo(json.dumps(run(project), indent=1))
+        typer.echo(json.dumps(run(project, dry_run=dry_run), indent=1))
     except ContextError as exc:
         raise _fail(exc) from exc
 
@@ -195,6 +232,9 @@ def ask(
     budget: int = typer.Option(2000, "--budget", help="Most tokens to return"),
     project: Path = _PROJECT,
     as_json: bool = typer.Option(False, "--json"),
+    seed: list[str] = typer.Option(
+        [], "--seed", help="A file or symbol the task starts from; ranks from it (repeat)"
+    ),
 ) -> None:
     """The code a question is about, within a token budget: the best matching symbols with their source, then what
     calls them and what they call. Kept for this snapshot of the repository, so asking again is free."""
@@ -204,7 +244,12 @@ def ask(
     if not 100 <= budget <= 50_000:
         typer.echo("budget must be between 100 and 50000", err=True)
         raise typer.Exit(2)
-    out = run(project, question, budget=budget)
+    if seed:
+        from ananke.plexus.ranking import ask_seeded
+
+        out = ask_seeded(project, question, seeds=list(seed), budget=budget)
+    else:
+        out = run(project, question, budget=budget)
     typer.echo(json.dumps(out, indent=1) if as_json else to_text(out), nl=not as_json)
     if not out["plan"]:
         raise typer.Exit(1)
@@ -215,11 +260,21 @@ def evaluate(
     cases: Path,
     budget: int = typer.Option(2000, "--budget", help="Token budget per question"),
     project: Path = _PROJECT,
+    by_class: bool = typer.Option(
+        False, "--by-class", help='Add recall per "class" of question (key by_class)'
+    ),
+    gate: float | None = typer.Option(
+        None, "--gate", help="Exit 1 when overall recall is below this (0 to 1)"
+    ),
+    gate_class: list[str] = typer.Option(
+        [], "--gate-class", help="CLASS=RECALL: exit 1 when that class is below it (repeat)"
+    ),
 ) -> None:
     """Recall and token cost on a list of questions ([{"question": ..., "expect": ["symbol", ...]}]), against
     reading every file that contains one of the question's words."""
     from ananke.plexus.retrieval import evaluate as run
 
+    class_gates = _class_gates(gate_class)
     try:
         data = json.loads(cases.read_text(encoding="utf-8"))
         if not isinstance(data, list) or not all(
@@ -232,4 +287,266 @@ def evaluate(
             err=True,
         )
         raise typer.Exit(2) from exc
-    typer.echo(json.dumps(run(project, data, budget=budget), indent=1))
+    result = run(project, data, budget=budget)
+    groups = _by_class(data, result["questions"])
+    if by_class:
+        result["by_class"] = groups
+    typer.echo(json.dumps(result, indent=1))
+    failures = _gate_failures(result["recall"], groups, gate, class_gates)
+    for failure in failures:
+        typer.echo(f"error: {failure} (GATE_FAILED)", err=True)
+    if failures:
+        raise typer.Exit(1)
+
+
+def _class_gates(raw: list[str]) -> dict[str, float]:
+    gates: dict[str, float] = {}
+    for item in raw:
+        name, sep, value = item.partition("=")
+        try:
+            if not sep or not name:
+                raise ValueError(item)
+            gates[name] = float(value)
+        except ValueError as exc:
+            typer.echo(
+                f"error: --gate-class takes CLASS=RECALL, got {item!r} (INVALID_REQUEST)", err=True
+            )
+            raise typer.Exit(2) from exc
+    return gates
+
+
+def _by_class(
+    cases: list[dict[str, object]], rows: list[dict[str, object]]
+) -> dict[str, dict[str, object]]:
+    """Recall per ``class`` of case (``unclassified`` when a case has none); rows are in the order of the cases."""
+    grouped: dict[str, list[float | None]] = {}
+    for case, row in zip(cases, rows, strict=True):
+        recall = row.get("recall")
+        grouped.setdefault(str(case.get("class") or "unclassified"), []).append(
+            float(recall) if isinstance(recall, int | float) else None
+        )
+    out: dict[str, dict[str, object]] = {}
+    for name in sorted(grouped):
+        scored = [r for r in grouped[name] if r is not None]
+        out[name] = {
+            "cases": len(grouped[name]),
+            "scored": len(scored),
+            "recall": round(sum(scored) / len(scored), 3) if scored else None,
+        }
+    return out
+
+
+def _gate_failures(
+    overall: object,
+    groups: dict[str, dict[str, object]],
+    gate: float | None,
+    class_gates: dict[str, float],
+) -> list[str]:
+    failures = []
+    if gate is not None and not (isinstance(overall, int | float) and overall >= gate):
+        failures.append(f"recall {overall} is below the gate {gate}")
+    for name, wanted in sorted(class_gates.items()):
+        got = groups.get(name, {}).get("recall")
+        if not (isinstance(got, int | float) and got >= wanted):
+            failures.append(f"class {name}: recall {got} is below the gate {wanted}")
+    return failures
+
+
+# ── graph-first questions, misses and usage (docs/reference/graph-first.md §2.1-2.2) ─────────────────────────────
+# Thin delegates: the work is in ananke.plexus.questions and ananke.plexus.usage.
+
+
+def _answer(result: dict[str, object], as_json: bool) -> None:
+    """Print a question's answer; exit 1 when it found nothing."""
+    _text(result, as_json)
+    if not result.get("found"):
+        raise typer.Exit(1)
+
+
+@context_app.command("literal")
+def literal(
+    text: str,
+    project: Path = _PROJECT,
+    path: str | None = typer.Option(None, "--path", help="Only in this file or folder"),
+    exact: bool = typer.Option(False, "--exact", help="The whole string, not a part of it"),
+    prefix: bool = typer.Option(False, "--prefix", help="Strings that start with TEXT"),
+    as_json: bool = _JSON,
+) -> None:
+    """Code that raises, compares, passes or registers a string, such as an error reason or an event type."""
+    from ananke.plexus.context import ContextError
+    from ananke.plexus.questions import literal as run
+
+    if exact and prefix:
+        typer.echo("error: use --exact or --prefix, not both (INVALID_REQUEST)", err=True)
+        raise typer.Exit(2)
+    try:
+        result = run(
+            project, text, path=path, match="exact" if exact else "prefix" if prefix else "contains"
+        )
+    except ContextError as exc:
+        raise _fail(exc) from exc
+    _answer(result, as_json)
+
+
+@context_app.command("constant")
+def constant(
+    name: str,
+    project: Path = _PROJECT,
+    path: str | None = typer.Option(None, "--path", help="Only the constant in this file"),
+    candidates: bool = typer.Option(
+        False, "--candidates", help="Also strings of the same shape in this package that it lacks"
+    ),
+    as_json: bool = _JSON,
+) -> None:
+    """Where an upper-case constant is defined, its members and who uses it."""
+    from ananke.plexus.context import ContextError
+    from ananke.plexus.questions import constant as run
+
+    try:
+        result = run(project, name, path=path, candidates=candidates)
+    except ContextError as exc:
+        raise _fail(exc) from exc
+    _answer(result, as_json)
+
+
+@context_app.command("table")
+def table(name: str, project: Path = _PROJECT, as_json: bool = _JSON) -> None:
+    """Code that reads and writes a SQL table, with the evidence."""
+    from ananke.plexus.context import ContextError
+    from ananke.plexus.questions import table as run
+
+    try:
+        result = run(project, name)
+    except ContextError as exc:
+        raise _fail(exc) from exc
+    _answer(result, as_json)
+
+
+@context_app.command("config")
+def config(key: str, project: Path = _PROJECT, as_json: bool = _JSON) -> None:
+    """Code that reads a config key or an environment variable."""
+    from ananke.plexus.context import ContextError
+    from ananke.plexus.questions import config as run
+
+    try:
+        result = run(project, key)
+    except ContextError as exc:
+        raise _fail(exc) from exc
+    _answer(result, as_json)
+
+
+@context_app.command("tests")
+def tests(
+    target: str = typer.Argument(..., help="A symbol name or a file"),
+    project: Path = _PROJECT,
+    depth: int = typer.Option(2, "--depth", help="Most calls or imports between test and target"),
+    as_json: bool = _JSON,
+) -> None:
+    """Tests that reach a symbol or file, nearest first, with the chain."""
+    from ananke.plexus.context import ContextError
+    from ananke.plexus.questions import tests as run
+
+    try:
+        result = run(project, target, depth=depth)
+    except ContextError as exc:
+        raise _fail(exc) from exc
+    _answer(result, as_json)
+
+
+@context_app.command("miss")
+def miss(
+    question: str,
+    project: Path = _PROJECT,
+    ran: str | None = typer.Option(None, "--ran", help="The graph command you tried"),
+    wanted: str | None = typer.Option(None, "--wanted", help="What a good answer would hold"),
+    fallback: str | None = typer.Option(None, "--fallback", help="What you will run instead"),
+    target: str | None = typer.Option(
+        None, "--target", help="The file or name to unlock for this session"
+    ),
+    expect: list[str] = typer.Option(
+        [], "--expect", help="A symbol the answer should name (repeat)"
+    ),
+) -> None:
+    """Record that the graph could not answer; the read or search it was about is then allowed."""
+    from ananke.plexus.context import ContextError
+    from ananke.plexus.usage import record_miss
+
+    try:
+        result = record_miss(
+            project,
+            question,
+            ran=ran,
+            wanted=wanted,
+            fallback=fallback,
+            target=target,
+            expect=list(expect),
+        )
+    except ContextError as exc:
+        raise _fail(exc) from exc
+    typer.echo(str(result["text"]))
+
+
+misses_app = typer.Typer(help="Questions the graph could not answer, as agents recorded them")
+context_app.add_typer(misses_app, name="misses")
+
+
+def _since(raw: str | None) -> date | None:
+    if raw is None:
+        return None
+    try:
+        return date.fromisoformat(raw)
+    except ValueError as exc:
+        typer.echo("error: --since takes a date such as 2026-12-01 (INVALID_REQUEST)", err=True)
+        raise typer.Exit(2) from exc
+
+
+@misses_app.callback(invoke_without_command=True)
+def misses(
+    ctx: typer.Context,
+    project: Path = _PROJECT,
+    since: str | None = typer.Option(None, "--since", help="Only from this date (YYYY-MM-DD)"),
+    as_json: bool = _JSON,
+) -> None:
+    """List recorded misses (question text as the agent wrote it)."""
+    if ctx.invoked_subcommand is not None:
+        return
+    from ananke.plexus.usage import misses as run
+
+    rows = run(project, since=_since(since))
+    if as_json:
+        typer.echo(json.dumps(rows, indent=1, default=str))
+        return
+    for row in rows:
+        target = f"  [{row['target']}]" if row.get("target") else ""
+        typer.echo(f"#{row.get('id')}  {row.get('question')}{target}")
+
+
+@misses_app.command("export")
+def misses_export(
+    out: Path,
+    project: Path = _PROJECT,
+    labelled_only: bool = typer.Option(
+        False, "--labelled-only", help="Only misses recorded with --expect"
+    ),
+) -> None:
+    """Write misses as eval cases ({"question", "expect", "class": "miss"})."""
+    from ananke.plexus.usage import export_misses
+
+    written = export_misses(project, out, labelled_only=labelled_only)
+    typer.echo(f"{written} cases written to {out}")
+
+
+@context_app.command("usage")
+def usage(
+    project: Path = _PROJECT,
+    by: str = typer.Option("session", "--by", help="session, agent, worktree or day"),
+    since: str | None = typer.Option(None, "--since", help="Only from this date (YYYY-MM-DD)"),
+    as_json: bool = _JSON,
+) -> None:
+    """Graph calls, reads, searches, misses and the graph share, per group."""
+    from ananke.plexus.usage import report
+
+    if by not in ("session", "agent", "worktree", "day"):
+        typer.echo("error: --by takes session, agent, worktree or day (INVALID_REQUEST)", err=True)
+        raise typer.Exit(2)
+    _text(report(project, by=by, since=_since(since)), as_json)  # type: ignore[arg-type]

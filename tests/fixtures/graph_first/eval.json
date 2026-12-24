@@ -1,0 +1,346 @@
+[
+ {
+  "question": "which code raises the out_of_stock reason",
+  "expect": [
+   "reserve_item"
+  ],
+  "class": "string"
+ },
+ {
+  "question": "where is the shelf_full reason produced",
+  "expect": [
+   "ShelfFull"
+  ],
+  "class": "string"
+ },
+ {
+  "question": "what raises unknown_item when an item id is missing",
+  "expect": [
+   "load_item"
+  ],
+  "class": "string"
+ },
+ {
+  "question": "where is the bad_unit error raised",
+  "expect": [
+   "record_move"
+  ],
+  "class": "string"
+ },
+ {
+  "question": "which function compares the event type to shelf.restocked",
+  "expect": [
+   "on_event"
+  ],
+  "class": "string"
+ },
+ {
+  "question": "where is the item.expired event type checked",
+  "expect": [
+   "is_expiry_event"
+  ],
+  "class": "string"
+ },
+ {
+  "question": "which code emits the stock.low event",
+  "expect": [
+   "emit_low_stock"
+  ],
+  "class": "string"
+ },
+ {
+  "question": "where is LARDER_DB_URL read",
+  "expect": [
+   "database_url"
+  ],
+  "class": "config"
+ },
+ {
+  "question": "which code reads LARDER_ALERT_WEBHOOK",
+  "expect": [
+   "alert_webhook"
+  ],
+  "class": "config"
+ },
+ {
+  "question": "where does the LARDER_REORDER_AT environment variable come in",
+  "expect": [
+   "reorder_threshold"
+  ],
+  "class": "config"
+ },
+ {
+  "question": "which function reads the batch_size setting",
+  "expect": [
+   "batch_size"
+  ],
+  "class": "config"
+ },
+ {
+  "question": "where is the markdown_days config key used",
+  "expect": [
+   "markdown_window"
+  ],
+  "class": "config"
+ },
+ {
+  "question": "which report depends on the reorder threshold configuration",
+  "expect": [
+   "items_to_reorder"
+  ],
+  "class": "config"
+ },
+ {
+  "question": "which code writes the stock_moves table",
+  "expect": [
+   "record_move"
+  ],
+  "class": "sql"
+ },
+ {
+  "question": "what reads the pantry_items table",
+  "expect": [
+   "load_item"
+  ],
+  "class": "sql"
+ },
+ {
+  "question": "which function updates the suppliers table",
+  "expect": [
+   "retire_supplier"
+  ],
+  "class": "sql"
+ },
+ {
+  "question": "what deletes rows from purchase_orders",
+  "expect": [
+   "retire_supplier"
+  ],
+  "class": "sql"
+ },
+ {
+  "question": "which code selects names from suppliers",
+  "expect": [
+   "supplier_names"
+  ],
+  "class": "sql"
+ },
+ {
+  "question": "where is the pantry_items quantity updated",
+  "expect": [
+   "record_move"
+  ],
+  "class": "sql"
+ },
+ {
+  "question": "which list must every perishable kind be in",
+  "expect": [
+   "PERISHABLE_KINDS"
+  ],
+  "class": "list"
+ },
+ {
+  "question": "where are the supported units listed",
+  "expect": [
+   "SUPPORTED_UNITS"
+  ],
+  "class": "list"
+ },
+ {
+  "question": "which constant holds the shelf limits per zone",
+  "expect": [
+   "SHELF_LIMITS"
+  ],
+  "class": "list"
+ },
+ {
+  "question": "which test enforces that every compared kind is listed",
+  "expect": [
+   "test_every_compared_kind_is_listed"
+  ],
+  "class": "list"
+ },
+ {
+  "question": "where are dry item kinds listed",
+  "expect": [
+   "DRY_KINDS"
+  ],
+  "class": "list"
+ },
+ {
+  "question": "which functions use the PERISHABLE_KINDS list",
+  "expect": [
+   "is_perishable",
+   "purge_expired"
+  ],
+  "class": "list"
+ },
+ {
+  "question": "which tests cover apply_markdown",
+  "expect": [
+   "test_markdown_halves_price_on_last_day"
+  ],
+  "class": "tests"
+ },
+ {
+  "question": "which test covers reserve_item",
+  "expect": [
+   "test_reserving_more_than_stock_is_refused"
+  ],
+  "class": "tests"
+ },
+ {
+  "question": "what tests exercise record_move",
+  "expect": [
+   "test_a_move_updates_the_quantity"
+  ],
+  "class": "tests"
+ },
+ {
+  "question": "which tests cover on_event",
+  "expect": [
+   "test_restocked_shelves_are_counted"
+  ],
+  "class": "tests"
+ },
+ {
+  "question": "which test checks audit_shelves",
+  "expect": [
+   "test_audit_finds_overfull_zones"
+  ],
+  "class": "tests"
+ },
+ {
+  "question": "which test runs a command through the registry",
+  "expect": [
+   "test_audit_runs_by_name"
+  ],
+  "class": "tests"
+ },
+ {
+  "question": "what handles the restock action in the dispatch table",
+  "expect": [
+   "handle_restock"
+  ],
+  "class": "dynamic"
+ },
+ {
+  "question": "which function is registered as the audit command",
+  "expect": [
+   "audit_shelves"
+  ],
+  "class": "dynamic"
+ },
+ {
+  "question": "what runs for the purge-expired maintenance command",
+  "expect": [
+   "purge_expired"
+  ],
+  "class": "dynamic"
+ },
+ {
+  "question": "which handler runs for spoilage",
+  "expect": [
+   "handle_spoilage"
+  ],
+  "class": "dynamic"
+ },
+ {
+  "question": "what does dispatch call for a recount",
+  "expect": [
+   "handle_recount"
+  ],
+  "class": "dynamic"
+ },
+ {
+  "question": "which function is registered under rotate",
+  "expect": [
+   "rotate_stock"
+  ],
+  "class": "dynamic"
+ },
+ {
+  "question": "add a discount for bulk orders over ten units",
+  "expect": [
+   "price_order"
+  ],
+  "class": "task"
+ },
+ {
+  "question": "change the markdown so perishable items lose a third on their last day",
+  "expect": [
+   "apply_markdown"
+  ],
+  "class": "task"
+ },
+ {
+  "question": "store seafood on the cold shelf instead of the freezer",
+  "expect": [
+   "shelf_for"
+  ],
+  "class": "task"
+ },
+ {
+  "question": "refuse a reservation for an unknown item with a clearer message",
+  "expect": [
+   "reserve_item"
+  ],
+  "class": "task"
+ },
+ {
+  "question": "send an alert when a shelf is blocked",
+  "expect": [
+   "on_event"
+  ],
+  "class": "task"
+ },
+ {
+  "question": "count frozen items separately in the morning shelf summary",
+  "expect": [
+   "summarise_shelf"
+  ],
+  "class": "task"
+ },
+ {
+  "question": "how is a shelf report summarised for the morning check",
+  "expect": [
+   "summarise_shelf"
+  ],
+  "class": "doc"
+ },
+ {
+  "question": "how are items ordered so the oldest are used first",
+  "expect": [
+   "rotate_stock"
+  ],
+  "class": "doc"
+ },
+ {
+  "question": "what decides whether an item kind spoils",
+  "expect": [
+   "is_perishable"
+  ],
+  "class": "doc"
+ },
+ {
+  "question": "how is the total of an order computed",
+  "expect": [
+   "price_order"
+  ],
+  "class": "doc"
+ },
+ {
+  "question": "which items get reordered",
+  "expect": [
+   "items_to_reorder"
+  ],
+  "class": "doc"
+ },
+ {
+  "question": "how is a maintenance command run by name",
+  "expect": [
+   "run_command"
+  ],
+  "class": "doc"
+ }
+]

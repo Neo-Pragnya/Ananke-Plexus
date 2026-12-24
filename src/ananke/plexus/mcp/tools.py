@@ -8,6 +8,27 @@ from pathlib import Path
 from ananke.plexus.api import Ananke
 from ananke.plexus.core.paths import UnsafeIdentifierError, safe_child
 
+# Tools added by graph-first.md §3.4. The work tools that change claims run only with --allow-mutations.
+GRAPH_FIRST_READ_ONLY_TOOLS = frozenset(
+    {
+        "ananke.context.literal",
+        "ananke.context.constant",
+        "ananke.context.table",
+        "ananke.context.config",
+        "ananke.context.tests",
+        "ananke.context.ask",
+        "ananke.context.miss",
+        "ananke.context.usage",
+        "ananke.work.plan",
+        "ananke.work.list",
+        "ananke.work.check",
+    }
+)
+GRAPH_FIRST_MUTATION_TOOLS = frozenset(
+    {"ananke.work.claim", "ananke.work.release", "ananke.work.handover"}
+)
+_LITERAL_MATCHES = ("exact", "prefix", "contains")
+
 
 def _feature_dir(repository_root: Path, args: dict[str, object]) -> Path | dict[str, object]:
     """``feature_dir`` resolved inside the repository; MCP clients must not read outside the project."""
@@ -42,11 +63,95 @@ def _context_tool(root: Path, name: str, args: dict[str, object]) -> dict[str, o
             text = str(symbol(root, str(args.get("name", "")), path=path)["text"])
         elif name == "callers":
             text = str(callers(root, str(args.get("name", "")), path=path)["text"])
+        elif name in ("literal", "constant", "table", "config", "tests"):
+            return _question_tool(root, name, args, path)
+        elif name == "ask":
+            text = _ask_tool(root, args)
+        elif name == "miss":
+            from ananke.plexus.usage import record_miss
+
+            expect = args.get("expect")
+            text = str(
+                record_miss(
+                    root,
+                    str(args.get("question", "")),
+                    ran=_opt(args, "ran"),
+                    wanted=_opt(args, "wanted"),
+                    fallback=_opt(args, "fallback"),
+                    target=_opt(args, "target"),
+                    expect=[str(e) for e in expect] if isinstance(expect, list) else [],
+                )["text"]
+            )
+        elif name == "usage":
+            from ananke.plexus.usage import report
+
+            by = str(args.get("by", "session"))
+            if by not in ("session", "agent", "worktree", "day"):
+                return {
+                    "ok": False,
+                    "summary": "by: session, agent, worktree or day",
+                    "details": {},
+                }
+            text = str(report(root, by=by)["text"])  # type: ignore[arg-type]
         else:
             return {"ok": False, "summary": f"unknown context tool {name}", "details": {}}
     except ContextError as exc:
         return {"ok": False, "summary": exc.message, "details": {"code": exc.code}}
     return {"ok": True, "summary": "context", "details": {"text": text}}
+
+
+def _opt(args: dict[str, object], key: str) -> str | None:
+    value = args.get(key)
+    return str(value) if value not in (None, "") else None
+
+
+def _question_tool(
+    root: Path, name: str, args: dict[str, object], path: str | None
+) -> dict[str, object]:
+    """``ananke.context.literal|constant|table|config|tests`` (graph-first.md §2.1)."""
+    from ananke.plexus import questions
+
+    if name == "literal":
+        match = str(args.get("match", "contains"))
+        if match not in _LITERAL_MATCHES:
+            return {"ok": False, "summary": "match: exact, prefix or contains", "details": {}}
+        result = questions.literal(root, str(args.get("text", "")), path=path, match=match)  # type: ignore[arg-type]
+    elif name == "constant":
+        result = questions.constant(
+            root, str(args.get("name", "")), path=path, candidates=bool(args.get("candidates"))
+        )
+    elif name == "table":
+        result = questions.table(root, str(args.get("name", "")))
+    elif name == "config":
+        result = questions.config(root, str(args.get("key", "")))
+    else:
+        depth = args.get("depth")
+        result = questions.tests(
+            root, str(args.get("target", "")), depth=depth if isinstance(depth, int) else 2
+        )
+    return {
+        "ok": True,
+        "summary": "context",
+        "details": {"text": str(result["text"]), "found": bool(result.get("found"))},
+    }
+
+
+def _ask_tool(root: Path, args: dict[str, object]) -> str:
+    """``ananke.context.ask``: as ``ananke context ask``, ranked from ``seeds`` when given."""
+    from ananke.plexus.retrieval import ask, to_text
+
+    budget = args.get("budget")
+    tokens = budget if isinstance(budget, int) and 100 <= budget <= 50_000 else 2000
+    seeds = args.get("seeds")
+    if isinstance(seeds, list) and seeds:
+        from ananke.plexus.ranking import ask_seeded
+
+        out = ask_seeded(
+            root, str(args.get("question", "")), seeds=[str(s) for s in seeds], budget=tokens
+        )
+    else:
+        out = ask(root, str(args.get("question", "")), budget=tokens)
+    return str(to_text(out))
 
 
 def call_tool(repository_root: Path, tool_name: str, args: dict[str, object]) -> dict[str, object]:
@@ -103,6 +208,11 @@ def _call_tool(repository_root: Path, tool_name: str, args: dict[str, object]) -
 
     if tool_name.startswith("ananke.context."):
         return _context_tool(repository_root, tool_name.removeprefix("ananke.context."), args)
+
+    if tool_name.startswith("ananke.work."):
+        from ananke.plexus.planner import work_tool
+
+        return work_tool(repository_root, tool_name.removeprefix("ananke.work."), args)
 
     if tool_name == "ananke.graph.query":
         text = str(args.get("text", ""))

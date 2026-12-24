@@ -114,6 +114,34 @@ In `pyproject.toml` `[tool.ananke.context]` or `.ananke/config.toml` `[context]`
 | `claim_lease` | `"4h"` | default lease |
 | `exempt` | `[]` | globs never refused (for example generated files) |
 
+### 1.4 Interfaces frozen for the build
+
+The modules below exist from the first build step with these signatures; until a part is built its functions raise
+`NotImplementedError` naming the section here. Guard and board modules import only the standard library.
+
+| module | interface |
+|---|---|
+| `graph/facts.py` | `extract(tree: ast.Module, rel: str) -> FileFacts`; `is_test_path(rel: str) -> bool`; frozen dataclasses `FileFacts(path, literals, constants, constant_uses, configs, tables, registrations, version)` with `to_json()` / `from_json()`, `LiteralUse(text, role, symbol, line)`, `ConstantDef(name, line, members)`, `ConstantUse(name, symbol, line)`, `ConfigRead(key, symbol, line)`, `TableUse(name, mode, symbol, line, evidence)`, `Registration(kind, registry, key, target, line, symbol)`; `FACTS_VERSION` joins the extractor stamp |
+| `graph/fragments.py` | `load_or_parse(root: Path, rel: str, blob: str) -> Fragment`; `blob_hash(data: bytes) -> str`; `cache_status(root) -> dict`, `cache_prune(root, *, older_than_days=30) -> dict`, `cache_clear(root) -> dict`; `Fragment(path, blob, stamp, nodes: list[GraphNode], edges: list[GraphEdge], references: list[dict], facts: FileFacts \| None)` (the shape of `references` is the cache's own) |
+| `graph/history.py` | `mine(root) -> Path \| None`; `cochange(root: Path, path: str, top: int) -> list[tuple[str, float]]` (share, highest first) |
+| `questions.py` | `literal(root, text, *, path=None, match="contains")` (`match`: `exact`, `prefix`, `contains`; the command's default, with neither `--exact` nor `--prefix`, is `contains`), `constant(root, name, *, path=None, candidates=False)`, `table(root, name)`, `config(root, key)`, `tests(root, target, *, depth=2)`, each `-> dict` with `found: bool` (false → exit 1), `text` (ends with the cost line), `rows` (`symbol`, `path`, `line`, `role` or `evidence`) and, where available, `mentions`; usage errors raise `ContextError` (exit 2) |
+| `ranking.py` | `rank(graph: GraphSnapshot, seeds: Mapping[str, float], *, budget: int, edges=DEFAULT_EDGES) -> list[Ranked]` (seeds: node id → weight; cut where the running `Ranked.tokens` would pass `budget`); `Ranked(node_id, name, path, score, tokens)`; `bm25(docs: Mapping[str, str], query, *, top) -> list[tuple[str, float]]`; `ask_seeded(root, question, *, seeds, budget=2000) -> dict` (the shape of `retrieval.ask`); `ranked_map(root, *, seeds=(), budget=1500, refresh=False) -> dict` (the shape of `repo_map`) |
+| `usage.py` | `record_miss(root, question, *, ran, wanted, fallback, target, expect=(), session="", agent="") -> dict` (`id`, `target`, `text`); `misses(root, *, since: date \| None) -> list[dict]`; `export_misses(root, out, *, labelled_only=False) -> int`; `report(root, *, by="session", since=None) -> dict` (`groups`, `text`) |
+| `guard/` | `guard.main(argv) -> int` (console script `ananke-guard`); `core.decide(event: GuardEvent) -> Decision`; `GuardEvent(client, tool, action, cwd, session, agent, path, pattern, command, graph_command, target, raw)` with `action` one of `read`, `ranged_read`, `search`, `edit`, `graph`, `miss`, `other`; `Decision(allow, message, count, count_name, mode)`; `clients.parse(client, payload) -> GuardEvent`; `clients.answer(client, decision) -> Answer(exit_code, stdout, stderr)`; `shell.classify(command) -> ShellAction(action, path, pattern, graph_command, target)` |
+| `planner.py` | `plan(root, tasks: Sequence[TaskSpec], top=8, depth=1) -> Plan`; `load_tasks(path) -> list[TaskSpec]`; `work_tool(root, name, args) -> dict` (the `ananke.work.*` tools); `TaskSpec(id, title, seeds, edits, shared)`, `Plan(tasks: PlannedTask(id, edits, watch, scores), conflicts: Conflict(a, b, files, declared), waves, chains)` |
+| `board/store.py` | built: `Board.open(root, *, create=True) -> Board \| None`, `common_dir(root)`, `board_path(root)`, and the methods of §1.2 (below) |
+| `context_enable.py` | `enable(root, *, clients, session_map, local, dry_run, hooks, tool_server, git_hooks, enforce, user)`, `disable(root, *, dry_run=False)`; re-exported by `context.py`, helpers looked up in `context` at call time |
+
+Board store choices: times are Unix seconds (`REAL`); `claims.path` is the primary key (an expired claim is
+replaced, so it stays unique among live claims) and a claim's worktree is its task's; `misses` has an `id`; in
+`ledger` an absent path is stored as `''` so the counter key stays unique, and read back as `null`; opening refuses a
+symbolic link for `ananke/` or any database file and creates nothing outside `<common-git-dir>/ananke/`; switching
+a new database to WAL is retried for up to the busy timeout. Methods: `claim(task, paths, *, worktree, lease_seconds,
+now) -> ClaimResult(ok, claimed, conflicts)` (all or nothing), `release(task, paths=None)`, `handover(task,
+worktree)`, `renew(*, worktree | task_id, lease_seconds, now)`, `claims()`, `holder(path)`, `watch`, `watches`,
+`add_plan`, `plan`, `add_task`, `task`, `tasks`, `task_for_worktree`, `count(...)` (upsert), `counters(**where)`,
+`add_miss`, `misses`, `add_unlock`, `unlocked`, `mark_outlined`, `outlined`.
+
 ## 2. Commands
 
 Conventions as elsewhere: `--json` prints the result model; errors go to stderr as `error: <message> (<code>)`.
@@ -181,7 +209,9 @@ Without a board, or when the worktree has no bound task, `work check` prints `no
 ### 2.4 Eval gate
 
 `ananke context eval CASES [--by-class] [--gate RECALL] [--gate-class CLASS=RECALL]...`: as today, plus a per-class
-table (cases may carry `"class"`), and exit **1** when overall recall or a named class is below its gate. The
+table (cases may carry `"class"`; with `--by-class` the result gains `by_class: {CLASS: {"cases", "scored",
+"recall"}}`, cases without a class under `unclassified`), and exit **1** when overall recall or a named class is
+below its gate (one `error: ... below the gate ... (GATE_FAILED)` line per failure on stderr). The
 repository ships a synthetic fixture project and question set (`tests/fixtures/graph_first/`) covering every
 class; CI runs the gate on it. Release rule: recall on the accumulated, labelled misses (exported with `misses
 export --labelled-only`) does not fall between releases, and each class built in 0.4.0 meets the acceptance
@@ -278,7 +308,9 @@ cannot see it, `work check` at merge time can.
 
 `ananke.context.literal`, `.constant`, `.table`, `.config`, `.tests`, `.ask`, `.miss`, `.usage`;
 `ananke.work.plan`, `.list`, `.check` (read-only), `ananke.work.claim`, `.release`, `.handover` (only with
-`--allow-mutations`). Existing tools unchanged.
+`--allow-mutations`). Existing tools unchanged. The names live in `mcp/tools.py` (`GRAPH_FIRST_READ_ONLY_TOOLS`,
+`GRAPH_FIRST_MUTATION_TOOLS`) and join the shared permission map in the JSON-RPC server (`mcp/jsonrpc.py`
+`PERMISSIONS`), which is what MCP clients speak.
 
 ### 3.5 `disable`
 

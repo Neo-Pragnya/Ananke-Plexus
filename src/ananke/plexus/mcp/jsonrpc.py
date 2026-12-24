@@ -13,10 +13,14 @@ import json
 from pathlib import Path
 from typing import Any
 
-from ananke.plexus.mcp.auth import DEFAULT_PERMISSION_MAP
+from ananke.plexus.mcp.auth import DEFAULT_PERMISSION_MAP, PermissionMap
 from ananke.plexus.mcp.prompts import PROMPTS
 from ananke.plexus.mcp.resources import list_resources, read_resource
-from ananke.plexus.mcp.tools import call_tool
+from ananke.plexus.mcp.tools import (
+    GRAPH_FIRST_MUTATION_TOOLS,
+    GRAPH_FIRST_READ_ONLY_TOOLS,
+    call_tool,
+)
 from ananke.plexus.version import __version__
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -80,6 +84,71 @@ TOOL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
         "What calls a symbol, and text matches not resolved.",
         _obj({"name": _S, "path": _S}, ["name"]),
     ),
+    "ananke.context.literal": (
+        "Code that raises, compares, passes or registers a string (error reason, event type).",
+        _obj(
+            {
+                "text": _S,
+                "path": _S,
+                "match": {"type": "string", "enum": ["exact", "prefix", "contains"]},
+            },
+            ["text"],
+        ),
+    ),
+    "ananke.context.constant": (
+        "An upper-case constant: definition, members, users; candidates it lacks.",
+        _obj({"name": _S, "path": _S, "candidates": {"type": "boolean"}}, ["name"]),
+    ),
+    "ananke.context.table": (
+        "Code that reads and writes a SQL table, with evidence.",
+        _obj({"name": _S}, ["name"]),
+    ),
+    "ananke.context.config": (
+        "Code that reads a config key or environment variable.",
+        _obj({"key": _S}, ["key"]),
+    ),
+    "ananke.context.tests": (
+        "Tests that reach a symbol or file, nearest first.",
+        _obj({"target": _S, "depth": {"type": "integer", "default": 2}}, ["target"]),
+    ),
+    "ananke.context.ask": (
+        "The code a question is about, within a token budget; ranked from seeds when given.",
+        _obj(
+            {
+                "question": _S,
+                "seeds": {"type": "array", "items": _S},
+                "budget": {"type": "integer"},
+            },
+            ["question"],
+        ),
+    ),
+    "ananke.context.miss": (
+        "Record that the graph could not answer; unlocks the read or search it was about.",
+        _obj(
+            {
+                "question": _S,
+                "ran": _S,
+                "wanted": _S,
+                "fallback": _S,
+                "target": _S,
+                "expect": {"type": "array", "items": _S},
+            },
+            ["question"],
+        ),
+    ),
+    "ananke.context.usage": (
+        "Graph calls, reads, searches, misses and the graph share, per group.",
+        _obj({"by": {"type": "string", "enum": ["session", "agent", "worktree", "day"]}}),
+    ),
+    "ananke.work.plan": (
+        "Predict each task's files, conflicts and waves from a task list.",
+        _obj({"tasks": _S, "top": {"type": "integer"}, "depth": {"type": "integer"}}, ["tasks"]),
+    ),
+    "ananke.work.list": ("Tasks, worktrees, claimed files and lease ends.", _obj()),
+    "ananke.work.check": (
+        "Compare a change (staged, or against a base) with the task's claim.",
+        _obj({"task": _S, "staged": {"type": "boolean"}, "base": _S}),
+    ),
     "ananke.graph.query": ("Find code-graph nodes by name or path.", _obj({"text": _S}, ["text"])),
     "ananke.graph.impact": (
         "Symbols and files impacted by changed files (blast radius).",
@@ -137,6 +206,27 @@ TOOL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
         _obj({"change_type": _S, "ticket": _S, "slug": _S}, ["ticket", "slug"]),
     ),
     "ananke.git.commit": ("Create a git commit.", _obj({"message": _S}, ["message"])),
+    "ananke.work.claim": (
+        "Claim files for a task, all or nothing, bound to a worktree.",
+        _obj(
+            {
+                "task": _S,
+                "files": {"type": "array", "items": _S},
+                "from_plan": {"type": "boolean"},
+                "worktree": _S,
+                "lease": _S,
+            },
+            ["task"],
+        ),
+    ),
+    "ananke.work.release": (
+        "Free a task's claims, or some of them.",
+        _obj({"task": _S, "files": {"type": "array", "items": _S}}, ["task"]),
+    ),
+    "ananke.work.handover": (
+        "Move a task and its claims to another worktree.",
+        _obj({"task": _S, "to": _S}, ["task", "to"]),
+    ),
     "ananke.lifecycle.transition_issue": (
         "Move a tracker issue to a new state.",
         _obj(
@@ -168,6 +258,14 @@ TOOL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
 }
 
 
+# The tool server's permissions: the shared map plus the graph-first tools (claims change only with
+# --allow-mutations).
+PERMISSIONS = PermissionMap(
+    read_only_tools=DEFAULT_PERMISSION_MAP.read_only_tools | GRAPH_FIRST_READ_ONLY_TOOLS,
+    mutation_tools=DEFAULT_PERMISSION_MAP.mutation_tools | GRAPH_FIRST_MUTATION_TOOLS,
+)
+
+
 def _result(msg_id: Any, result: dict[str, Any]) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": msg_id, "result": result}
 
@@ -177,17 +275,13 @@ def _error(msg_id: Any, code: int, message: str) -> dict[str, Any]:
 
 
 def advertised_tools(*, allow_mutations: bool) -> list[dict[str, Any]]:
-    names = (
-        DEFAULT_PERMISSION_MAP.all_tools
-        if allow_mutations
-        else DEFAULT_PERMISSION_MAP.read_only_tools
-    )
+    names = PERMISSIONS.all_tools if allow_mutations else PERMISSIONS.read_only_tools
     tools = []
     for name in sorted(names):
         if name not in TOOL_SPECS:
             continue  # declared in the permission map but without a handler yet
         description, schema = TOOL_SPECS[name]
-        readonly = name in DEFAULT_PERMISSION_MAP.read_only_tools
+        readonly = name in PERMISSIONS.read_only_tools
         tools.append(
             {
                 "name": name,
@@ -247,7 +341,7 @@ def handle_jsonrpc(
         args = params.get("arguments") or {}
         if not isinstance(args, dict):
             return _error(msg_id, INVALID_PARAMS, "arguments must be an object")
-        allowed, reason = DEFAULT_PERMISSION_MAP.can_call(name, allow_mutations=allow_mutations)
+        allowed, reason = PERMISSIONS.can_call(name, allow_mutations=allow_mutations)
         if not allowed or name not in TOOL_SPECS:
             if reason == "unknown_tool" or name not in TOOL_SPECS:
                 return _error(msg_id, INVALID_PARAMS, f"unknown tool: {name}")
