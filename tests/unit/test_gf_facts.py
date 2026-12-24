@@ -598,3 +598,25 @@ def test_a_fact_reader_returns_what_it_can_when_an_inner_step_fails(
     found = of('def f(c):\n    c.execute("SELECT a FROM t")\n    raise E("still_here")\n')
     assert found.tables == ()
     assert ("still_here", "raises", "f") in lits(found)
+
+
+def test_a_constant_says_what_it_holds() -> None:
+    found = of(
+        """
+        NAME = "larder"
+        LIMIT = 5
+        KINDS = ["a", "b", "c"]
+        UNITS = frozenset({"kg"})
+        HOME = os.path.join(BASE, "x")
+        ALIAS = OTHER
+        X = None
+        """
+    )
+    got = {c.name: c.value for c in found.constants}
+    assert got["NAME"] == "str 'larder'"
+    assert got["LIMIT"] == "int 5"
+    assert got["KINDS"] == "list of 3"
+    assert got["UNITS"] == "frozenset of 1"
+    assert got["HOME"] == "os.path.join(...)"
+    assert got["ALIAS"] == "= OTHER"
+    assert got["X"] == "None"  # one letter is a constant too (names.txt lists it)

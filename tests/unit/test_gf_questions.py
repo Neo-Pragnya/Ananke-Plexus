@@ -463,3 +463,21 @@ def test_the_synthetic_eval_classes_are_answered(larder: Path) -> None:
         by_class.setdefault(case["class"], []).append(share)
     recall = {name: sum(v) / len(v) for name, v in by_class.items()}
     assert all(value >= 0.9 for value in recall.values()), recall
+
+
+def test_constant_answers_for_a_constant_that_is_not_a_list(tmp_path: Path) -> None:
+    """The guard sends a search for any upper-case name in names.txt here: it must say what the name is."""
+    root = scratch(
+        tmp_path,
+        {
+            "app/__init__.py": "",
+            "app/limits.py": "MAX_ITEMS = 50\n",
+            "app/use.py": "from app import limits\n\ndef cap(n):\n    return min(n, limits.MAX_ITEMS)\n",
+            "README.md": "MAX_ITEMS caps a basket.\n",
+        },
+    )
+    result = questions.constant(root, "MAX_ITEMS")
+    assert result["found"] is True
+    assert "app/limits.py:1 MAX_ITEMS = int 50" in result["text"]
+    assert "cap" in symbols(result)
+    assert "README.md:1" in result["mentions"]
