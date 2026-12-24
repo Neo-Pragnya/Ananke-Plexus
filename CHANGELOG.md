@@ -162,6 +162,18 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
   - P18 guard: a search refused because a folder of documents also holds a source file adds the line
     `To search only the documents there: add --include '*.md' (a search kept to documents is not refused).`
     before the miss line; every other refusal text is unchanged.
+  - P19: `context constant NAME --keys | --key K | --value V`: the entries of a dict, tuple of pairs, `dict(k=v)`,
+    list or set constant, one line each, nested one level, bounded with a "more" count; a constant built by `|`,
+    unpacking or a comprehension says "not a literal" (facts version 3: older facts are read again).
+  - P19: `context inherits CLASS | CLASS.METHOD | .METHOD`: bases in order (library bases named, marked external),
+    C3 method order, overrides, subclasses at every level (nested classes by the name of their base); what a method
+    overrides, who overrides it and where its `super()` goes for each class below. `Made().method()` resolves.
+  - P19: `context params P [--annotation A] [--default D]`: the definitions taking a parameter P and the calls
+    passing `P=`; `context literal TEXT --history`: the commits where its count in tracked files changed.
+  - P19: `ananke.context.fileops`, `.inherits` and `.params` on the tool server; `inherits` and `params` count as
+    graph calls. The guard names `inherits NAME` for a refused `class NAME` search, `inherits .NAME` for `def NAME`
+    or `.NAME`, and `constant NAME --keys` for a constant searched with context lines; other refusal texts and
+    every decision are unchanged.
   - `literal` labels strings used as code that the facts index does not hold (conditional expression, subscript
     key, default value, return value, set/list member, dict key/value, …; anything else `string`); for words, or
     when nothing is found, it names the document search the guard allows (comments and documents are not indexed).
