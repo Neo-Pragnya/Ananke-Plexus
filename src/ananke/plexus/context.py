@@ -409,7 +409,10 @@ def fresh_graph(root: Path, *, save: bool = True) -> GraphSnapshot:
         graph, _ = build(root, write=False)
     if save:
         _write_cache(
-            root, "graph.json", {"source_state": state, "graph": graph.model_dump(mode="json")}
+            root,
+            "graph.json",
+            # defaults left out (provider, origin, empty fields): the model fills them back in when read
+            {"source_state": state, "graph": graph.model_dump(mode="json", exclude_defaults=True)},
         )
     return graph
 

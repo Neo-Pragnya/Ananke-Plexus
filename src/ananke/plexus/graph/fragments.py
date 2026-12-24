@@ -628,11 +628,9 @@ class _Store:
                 if data is None:
                     continue
                 obj = _json(data)
-                _need(
-                    isinstance(obj, dict)
-                    and obj.get("format") == FORMAT
-                    and obj.get("stamp") == self.stamp
-                )
+                _need(isinstance(obj, dict))
+                if obj.get("format") != FORMAT or obj.get("stamp") != self.stamp:
+                    continue  # another extractor's pack: not damaged, just not this build's
                 entries = obj.get("fragments")
                 _need(isinstance(entries, dict))
             except _Damaged:
