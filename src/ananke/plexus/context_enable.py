@@ -377,6 +377,13 @@ def disable(root: Path, *, dry_run: bool = False, user: bool = False) -> dict[st
             changes.append(".git/info/exclude: removed our lines")
     if not dry_run:
         _finish_undo(root, state, gate, ignored)
+    # the claim-check git hooks of `enable --git-hooks` (graph-first.md §3.5): ours removed, a chained original
+    # renamed back; they live in the folder git reads hooks from, which the gate's list of client files does not hold
+    from ananke.plexus.hooks.manager import uninstall_claim_hooks
+
+    undone = uninstall_claim_hooks(root, dry_run=dry_run)
+    changes += [f"git hooks: {line}" for line in undone["changes"]]
+    ignored += [f"git hooks: {line}" for line in undone["skipped"]]
     result: dict[str, Any] = (
         {"changes": changes, "enabled": True, "dry_run": True}
         if dry_run
@@ -403,7 +410,6 @@ CLAUDE_MATCHER = "Read|Grep|Glob|Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__ana
 # study notes, not checked against a running client: shell, patch/edit tools and our own tool server.
 CODEX_MATCHER = "Bash|exec_command|shell|apply_patch|Edit|Write|.*ananke.*"
 AMAZON_Q_SKIP = "amazon-q: no first-party deny contract confirmed; skipped"
-GIT_HOOKS_LATER = "--git-hooks: the pre-commit and pre-push claim checks arrive with the claims work package; nothing written"
 RESTART_NOTE = "start new sessions to pick this up"
 # What the study note (fetched 2026-12-23) does not establish for each client's hook; claude-code is established.
 UNVERIFIED_HOOKS = {
@@ -1179,7 +1185,11 @@ def _enable_graph_first(
     result["changes"] += plan.changes
     result["skipped"] += plan.skipped
     if git_hooks:
-        result["skipped"].append(GIT_HOOKS_LATER)
+        from ananke.plexus.hooks.manager import install_claim_hooks
+
+        installed = install_claim_hooks(root, dry_run=dry_run)
+        result["changes"] += [f"git hooks: {line}" for line in installed["changes"]]
+        result["skipped"] += [f"git hooks: {line}" for line in installed["skipped"]]
     notes = []
     if plan.changes:
         notes.append(RESTART_NOTE)

@@ -181,7 +181,7 @@ Changelog = "https://github.com/Neo-Pragnya/Ananke-Plexus/releases"
 Issues = "https://github.com/Neo-Pragnya/Ananke-Plexus/issues"
 
 [project.scripts]
-ananke = "ananke.plexus.cli.app:main"
+ananke = "ananke.plexus.cli.entry:main"
 ananke-guard = "ananke.plexus.guard:main"
 apm = "ananke.plexus.apm.cli:app"
 

@@ -242,11 +242,30 @@ def test_enforce_writes_the_stronger_instruction_block(tmp_path: Path) -> None:
     assert not (root / "CLAUDE.md").exists()
 
 
-def test_git_hooks_flag_is_accepted_and_says_it_arrives_later(tmp_path: Path) -> None:
+def test_git_hooks_flag_installs_the_claim_checks_and_disable_removes_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "no-global"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     root = repo(tmp_path / "r")
+    hooks = root / ".git" / "hooks"
+    theirs = b"#!/bin/sh\nexit 0\n"
+    (hooks / "pre-commit").write_bytes(theirs)
+    planned = enable(root, clients=["claude-code"], git_hooks=True, dry_run=True)
+    assert any(
+        c.startswith("git hooks: pre-push: claim check installed") for c in planned["changes"]
+    )
+    assert not (hooks / "pre-push").exists()
     result = enable(root, clients=["claude-code"], git_hooks=True)
-    assert any("--git-hooks" in s for s in result["skipped"])
-    assert not (root / ".git" / "hooks" / "pre-commit").exists()
+    assert any("pre-commit" in c and "chained" in c for c in result["changes"])
+    assert "ananke work check --hook pre-push" in (hooks / "pre-push").read_text(encoding="utf-8")
+    undone = disable(root)
+    assert any(
+        c.startswith("git hooks: pre-commit: claim check removed") for c in undone["changes"]
+    )
+    assert (hooks / "pre-commit").read_bytes() == theirs
+    assert not (hooks / "pre-push").exists()
+    assert not (hooks / "pre-commit.ananke-backup").exists()
 
 
 # ── dry runs, local, user, failures ─────────────────────────────────────────────────────────────
