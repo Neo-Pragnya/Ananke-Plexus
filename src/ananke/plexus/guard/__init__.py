@@ -31,8 +31,13 @@ def _record_failure(client: str, payload: Mapping[str, Any], exc: BaseException)
     try:
         import os
 
-        from ananke.plexus.guard.board import open_board
-        from ananke.plexus.guard.core import NAMES_FILE, find_root, worktree_id
+        from ananke.plexus.board.store import Board
+        from ananke.plexus.guard.core import (
+            HOOK_BUSY_TIMEOUT_MS,
+            NAMES_FILE,
+            find_root,
+            worktree_id,
+        )
 
         cwd = ""
         session = agent = ""
@@ -49,7 +54,9 @@ def _record_failure(client: str, payload: Mapping[str, Any], exc: BaseException)
         root = find_root(cwd or os.getcwd())
         if root is None:
             return
-        board = open_board(root, create=(root / NAMES_FILE).is_file())
+        board = Board.open(
+            root, create=(root / NAMES_FILE).is_file(), busy_timeout_ms=HOOK_BUSY_TIMEOUT_MS
+        )
         if board is None:
             return
         with board:

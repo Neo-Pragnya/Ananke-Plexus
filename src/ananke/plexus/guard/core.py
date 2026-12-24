@@ -12,8 +12,7 @@ How the decision is reached:
   so the first ``outline`` in a repository already counts.
 - **Per session and agent.** Unlocks, last refusals and outline marks are keyed by the hook's session id and, for a
   subagent, its agent id. With no agent id the event belongs to the session's main agent (agent ``""``): what a
-  subagent unlocked or outlined does not count for the main agent, nor the reverse. The ``outlined`` table has no
-  agent column, so its session key is ``session`` for the main agent and ``session<US>agent`` for a subagent.
+  subagent unlocked or outlined does not count for the main agent, nor the reverse.
 - Refusal texts are those of §3.1, byte for byte, when the session runs in the worktree's top folder. When it runs
   anywhere else, every command named in the text gets ``--project <worktree>`` so it works from there.
 - It never builds or loads the graph. It reads ``names.txt``, the settings, the target file (to count lines) and the
@@ -48,6 +47,9 @@ ACTIONS = (
 # Decision.mode
 MODES = ("deny", "advise", "off")
 
+HOOK_BUSY_TIMEOUT_MS = (
+    100  # a hook never waits long behind another writer; past this one count is lost
+)
 BUDGET_SECONDS = 0.120  # §3.1: the guard aborts its own work at 120 ms and allows
 _deadline: float | None = (
     None  # set by :func:`arm` (the console script); a library call has no deadline
@@ -56,8 +58,6 @@ NAMES_FILE = Path(".ananke") / "context" / "names.txt"
 MAX_READ_BYTES = (
     8 * 1024 * 1024
 )  # a bigger "source" file is not counted line by line: it is allowed
-_LAST = "\x1flast-refusal\x1f"  # unlock-row prefix that remembers an agent's last refusal (never a real target)
-_SEP = "\x1f"
 _DEFINITION = re.compile(
     r"^[ \t]*(?:export[ \t]+)?(?:pub(?:\([^)]*\))?[ \t]+)?(?:async[ \t]+)?"
     r"(?:def|class|function|fn|func|interface|struct|enum|trait|impl|type)[ \t]+([A-Za-z_][A-Za-z0-9_]*)",
@@ -130,11 +130,6 @@ def worktree_id(root: Path) -> str:
     except (OSError, IndexError, UnicodeDecodeError):
         return "unknown"
     return os.path.basename(first.removeprefix("gitdir:").strip().rstrip("/\\")) or "unknown"
-
-
-def actor_key(session: str, agent: str) -> str:
-    """The ``outlined`` table's session key: the session for the main agent, ``session<US>agent`` for a subagent."""
-    return f"{session}{_SEP}{agent}" if agent else session
 
 
 def outline_tokens(rel: str, text: str) -> int:
@@ -274,9 +269,11 @@ class _Run:
         if not self._opened:
             self._opened = True
             try:
-                from ananke.plexus.guard.board import open_board
+                from ananke.plexus.board.store import Board
 
-                self._board = open_board(self.root, create=True)
+                self._board = Board.open(
+                    self.root, create=True, busy_timeout_ms=HOOK_BUSY_TIMEOUT_MS
+                )
             except Exception:  # fails open: no board, no state, and every check allows
                 self._board = None
             check_budget()
@@ -322,9 +319,7 @@ class _Run:
             )
         if self.board is not None:
             with suppress(Exception):  # fails open: a busy board loses one write
-                self.board.add_unlock(
-                    session=self.session, agent=self.agent, target=_LAST + target, until=self.now
-                )
+                self.board.set_last_refusal(self.session, target, agent=self.agent, now=self.now)
         return self.count(Decision(False, message, event, self.event.tool, "deny"), path)
 
     def _unlocked(self, target: str) -> bool:
@@ -339,7 +334,7 @@ class _Run:
         command = self.event.graph_command or ""
         if command == "outline" and rel is not None and self.board is not None:
             with suppress(Exception):  # fails open: a busy board loses one write
-                self.board.mark_outlined(actor_key(self.session, self.agent), rel, now=self.now)
+                self.board.mark_outlined(self.session, rel, agent=self.agent, now=self.now)
         return self.count(Decision(True, "", "graph_call", command))
 
     def miss(self, target: str | None) -> Decision:
@@ -360,12 +355,8 @@ class _Run:
         board = self.board
         if board is None:
             return None
-        row = board._conn.execute(
-            "SELECT target FROM unlocks WHERE session = ? AND agent = ? AND substr(target, 1, ?) = ? "
-            "ORDER BY until DESC LIMIT 1",
-            (self.session, self.agent, len(_LAST), _LAST),
-        ).fetchone()
-        return str(row[0])[len(_LAST) :] if row else None
+        found = board.last_refusal(self.session, agent=self.agent)
+        return None if found is None else str(found)
 
     def read(self, rel: str | None, path: Path | None) -> Decision:
         tool = self.event.tool
@@ -383,7 +374,7 @@ class _Run:
             return self.count(allowed, rel)  # small, or nothing an outline could show
         if self.board is None:
             return allowed
-        if self.board.outlined(actor_key(self.session, self.agent), rel):
+        if self.board.outlined(self.session, rel, agent=self.agent):
             return self.count(Decision(True, "", "read_after_outline", tool), rel)
         if self._unlocked(rel):
             return self.count(Decision(True, "", "read_unlocked", tool), rel)

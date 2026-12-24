@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-import subprocess
 import time
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager, suppress
@@ -95,11 +94,22 @@ CREATE TABLE IF NOT EXISTS unlocks (
 );
 CREATE TABLE IF NOT EXISTS outlined (
     session TEXT NOT NULL,
+    agent TEXT NOT NULL DEFAULT '',
     path TEXT NOT NULL,
     at REAL NOT NULL,
-    PRIMARY KEY (session, path)
+    PRIMARY KEY (session, agent, path)
+);
+CREATE TABLE IF NOT EXISTS refusals (
+    session TEXT NOT NULL,
+    agent TEXT NOT NULL DEFAULT '',
+    target TEXT NOT NULL,
+    at REAL NOT NULL,
+    PRIMARY KEY (session, agent)
 );
 """
+# Tables a board of the first build shape (before agent-keyed outlines) lacks; both hold per-session state only,
+# so an old board gets them recreated in place (outline marks are lost, nothing else).
+_SESSION_TABLES = ("outlined", "refusals")
 
 LEDGER_COLUMNS = ("day", "session", "agent", "worktree", "event", "name", "path", "count")
 
@@ -131,6 +141,8 @@ class ClaimResult:
 
 
 def _git_common_dir(root: Path) -> Path | None:
+    import subprocess  # only with GIT_DIR/GIT_COMMON_DIR or an odd layout: keeps hook start-up light
+
     try:
         done = subprocess.run(  # noqa: S603 - fixed argv
             ["git", "-C", str(root), "rev-parse", "--path-format=absolute", "--git-common-dir"],  # noqa: S607
@@ -211,11 +223,14 @@ class Board:
     # ── opening ─────────────────────────────────────────────────────────────────────────────────
 
     @classmethod
-    def open(cls, root: Path, *, create: bool = True) -> Board | None:
+    def open(
+        cls, root: Path, *, create: bool = True, busy_timeout_ms: int = BUSY_TIMEOUT_MS
+    ) -> Board | None:
         """Open (and with ``create``, make) the board of ``root``'s repository; ``None`` outside git.
 
         Raises :class:`BoardError` when the folder or a database file is a symbolic link, or the schema is newer
-        than this version understands.
+        than this version understands. ``busy_timeout_ms`` applies after opening (a hook passes a short one, so it
+        never waits long behind another writer; opening itself always allows the full 2 s).
         """
         common = common_dir(root)
         if common is None or not common.is_dir():
@@ -241,8 +256,10 @@ class Board:
         if not path.is_file():
             raise BoardError("BOARD_UNSAFE", f"{path} is not a file; the board is not opened")
         resolved = path.resolve()
+        # not Path.as_uri(): on current Pythons it imports urllib.request (about 16 ms of a hook's start)
+        uri_path = str(resolved).replace("%", "%25").replace("?", "%3f").replace("#", "%23")
         conn = sqlite3.connect(
-            resolved.as_uri() + "?mode=rw",
+            "file:" + uri_path + "?mode=rw",
             uri=True,
             timeout=BUSY_TIMEOUT_MS / 1000,
             isolation_level=None,
@@ -253,7 +270,10 @@ class Board:
             _enable_wal(conn)
             conn.execute("PRAGMA synchronous = NORMAL")
             board = cls(resolved, conn)
-            board._migrate()
+            if board.user_version() != SCHEMA_VERSION or not board._session_tables_current():
+                board._migrate()  # no write lock on every open once the schema is current
+            if busy_timeout_ms != BUSY_TIMEOUT_MS:
+                conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
         except sqlite3.OperationalError as exc:
             conn.close()
             raise BoardError("BOARD_BUSY", f"{resolved} could not be opened: {exc}") from exc
@@ -270,11 +290,24 @@ class Board:
                     "BOARD_TOO_NEW",
                     f"{self.path} has schema {version}; this Ananke understands up to {SCHEMA_VERSION}",
                 )
+            if version == SCHEMA_VERSION and not self._session_tables_current():
+                for table in _SESSION_TABLES:
+                    db.execute(
+                        f"DROP TABLE IF EXISTS {table}"
+                    )  # first build shape: recreated below
+            for statement in _SCHEMA.split(";"):
+                if statement.strip():
+                    db.execute(statement)
             if version < SCHEMA_VERSION:
-                for statement in _SCHEMA.split(";"):
-                    if statement.strip():
-                        db.execute(statement)
                 db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    def _session_tables_current(self) -> bool:
+        """True when ``outlined`` has its ``agent`` column and ``refusals`` exists (the current shape)."""
+        columns = {row[1] for row in self._conn.execute("PRAGMA table_info(outlined)")}
+        has_refusals = self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'refusals'"
+        ).fetchone()
+        return "agent" in columns and has_refusals is not None
 
     def close(self) -> None:
         self._conn.close()
@@ -621,21 +654,42 @@ class Board:
             args.append(agent)
         return self._conn.execute(sql + " LIMIT 1", args).fetchone() is not None
 
-    def mark_outlined(self, session: str, path: str, *, now: float | None = None) -> None:
+    def mark_outlined(
+        self, session: str, path: str, *, agent: str = "", now: float | None = None
+    ) -> None:
+        """Record that ``agent`` (``""``: the session's main agent) fetched the outline of ``path``."""
         with self._write() as db:
             db.execute(
-                "INSERT INTO outlined (session, path, at) VALUES (?, ?, ?) "
-                "ON CONFLICT (session, path) DO UPDATE SET at = excluded.at",
-                (session, path, _now(now)),
+                "INSERT INTO outlined (session, agent, path, at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT (session, agent, path) DO UPDATE SET at = excluded.at",
+                (session, agent, path, _now(now)),
             )
 
-    def outlined(self, session: str, path: str) -> bool:
+    def outlined(self, session: str, path: str, *, agent: str = "") -> bool:
         return (
             self._conn.execute(
-                "SELECT 1 FROM outlined WHERE session = ? AND path = ?", (session, path)
+                "SELECT 1 FROM outlined WHERE session = ? AND agent = ? AND path = ?",
+                (session, agent, path),
             ).fetchone()
             is not None
         )
+
+    def set_last_refusal(
+        self, session: str, target: str, *, agent: str = "", now: float | None = None
+    ) -> None:
+        """Remember what the guard last refused for this agent, which ``miss`` without ``--target`` unlocks."""
+        with self._write() as db:
+            db.execute(
+                "INSERT INTO refusals (session, agent, target, at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT (session, agent) DO UPDATE SET target = excluded.target, at = excluded.at",
+                (session, agent, target, _now(now)),
+            )
+
+    def last_refusal(self, session: str, *, agent: str = "") -> str | None:
+        row = self._conn.execute(
+            "SELECT target FROM refusals WHERE session = ? AND agent = ?", (session, agent)
+        ).fetchone()
+        return str(row[0]) if row else None
 
 
 def _enable_wal(conn: sqlite3.Connection) -> None:

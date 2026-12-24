@@ -15,7 +15,7 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +23,37 @@ import pytest
 from typer.testing import CliRunner
 
 from ananke.plexus.cli.app import app
+
+_HERE = Path(__file__).resolve().parent
+_CHECKOUT_BOARD = (
+    Path(
+        subprocess.run(
+            ["git", "-C", str(_HERE), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+        or _HERE
+    )
+    / "ananke"
+)
+
+
+def _listing() -> list[tuple[str, int, int]]:
+    if not _CHECKOUT_BOARD.is_dir():
+        return []
+    return sorted(
+        (p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in _CHECKOUT_BOARD.iterdir()
+    )
+
+
+@pytest.fixture(autouse=True, scope="module")
+def checkout_board_untouched() -> Iterator[None]:
+    """Fails the module if anything here opened or wrote the checkout's own board."""
+    before = _listing()
+    yield
+    assert _listing() == before, f"{_CHECKOUT_BOARD} changed during {__name__}"
+
 
 FIXTURE = Path(__file__).resolve().parent.parent / "fixtures" / "graph_first"
 NEW_CONTEXT_COMMANDS = (
@@ -164,7 +195,6 @@ def test_a_mutating_work_tool_is_refused_without_allow_mutations(tmp_path: Path)
     ("tool", "section"),
     [
         ("ananke.context.literal", "§2.1"),
-        ("ananke.context.miss", "§2.2"),
         ("ananke.work.list", "§2.3"),
     ],
 )
@@ -178,17 +208,11 @@ def test_new_tools_delegate_to_the_stubs(tmp_path: Path, tool: str, section: str
 # ── stubs ───────────────────────────────────────────────────────────────────────────────────────
 
 
-def _stubs() -> list[tuple[str, Callable[[], object], str]]:
-    from ananke.plexus import planner, questions, ranking, usage
+def _stubs(root: Path) -> list[tuple[str, Callable[[], object], str]]:
+    from ananke.plexus import planner, questions, ranking
     from ananke.plexus.graph import facts, fragments, history
     from ananke.plexus.graph.models import GraphSnapshot
-    from ananke.plexus.guard import core, shell
-    from ananke.plexus.guard import main as guard_main
-    from ananke.plexus.guard.clients import answer, parse
-    from ananke.plexus.guard.core import Decision, GuardEvent
 
-    root = Path(".")
-    event = GuardEvent(client="claude-code", tool="Read", action="read", cwd=".")
     return [
         ("facts.extract", lambda: facts.extract(ast.parse("x = 1"), "a.py"), "§1.1"),
         ("facts.is_test_path", lambda: facts.is_test_path("tests/test_a.py"), "§1.1"),
@@ -216,23 +240,14 @@ def _stubs() -> list[tuple[str, Callable[[], object], str]]:
         ("ranking.bm25", lambda: ranking.bm25({"a": "x"}, "x", top=3), "§2.1"),
         ("ranking.ask_seeded", lambda: ranking.ask_seeded(root, "q", seeds=["a"]), "§2.1"),
         ("ranking.ranked_map", lambda: ranking.ranked_map(root), "§2.1"),
-        ("usage.record_miss", lambda: usage.record_miss(root, "q"), "§2.2"),
-        ("usage.misses", lambda: usage.misses(root), "§2.2"),
-        ("usage.export_misses", lambda: usage.export_misses(root, Path("o.json")), "§2.2"),
-        ("usage.report", lambda: usage.report(root), "§2.2"),
-        ("planner.load_tasks", lambda: planner.load_tasks(Path("t.json")), "§2.3"),
+        ("planner.load_tasks", lambda: planner.load_tasks(root / "t.json"), "§2.3"),
         ("planner.plan", lambda: planner.plan(root, []), "§2.3"),
         ("planner.work_tool", lambda: planner.work_tool(root, "list", {}), "§2.3"),
-        ("guard.core.decide", lambda: core.decide(event), "§3.1"),
-        ("guard.shell.classify", lambda: shell.classify("cat a.py"), "§3.1"),
-        ("guard.clients.parse", lambda: parse("claude-code", {}), "§3.2"),
-        ("guard.clients.answer", lambda: answer("claude-code", Decision(allow=True)), "§3.2"),
-        ("guard.main", lambda: guard_main(["claude-code"]), "§3.1"),
     ]
 
 
-def test_every_stub_raises_with_its_spec_section() -> None:
-    for name, call, section in _stubs():
+def test_every_stub_raises_with_its_spec_section(tmp_path: Path) -> None:
+    for name, call, section in _stubs(tmp_path):
         with pytest.raises(NotImplementedError) as caught:
             call()
         assert section in str(caught.value), name
@@ -358,15 +373,6 @@ def test_moved_code_resolves_helpers_through_the_context_module(
     with pytest.raises(context.ContextError, match="--local needs a Git repository"):
         context.enable(tmp_path, local=True)
     assert seen and seen[0][:2] == ("rev-parse", "--git-path")
-
-
-def test_new_enable_flags_reach_the_p4_seam(tmp_path: Path) -> None:
-    from ananke.plexus.context_enable import disable, enable
-
-    with pytest.raises(NotImplementedError, match=r"§3\.2"):
-        enable(tmp_path, hooks=True, dry_run=True)
-    with pytest.raises(NotImplementedError, match=r"§3\.5"):
-        disable(tmp_path, dry_run=True)
 
 
 # ── board ───────────────────────────────────────────────────────────────────────────────────────
