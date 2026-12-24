@@ -170,6 +170,11 @@ def _index(root: Path) -> _Index:
     return _Index(root, state, files_now)
 
 
+def facts_index(root: Path) -> dict[str, FileFacts]:
+    """Every Python file's facts as the files are now, keyed by repository-relative path (read-only for callers)."""
+    return _index(_root(root)).files
+
+
 def _pair(item: object) -> bool:
     return isinstance(item, list) and len(item) == 2 and isinstance(item[0], str)
 
@@ -290,7 +295,11 @@ def _finish(
             read += (os.path.getsize(root / rel) + 3) // 4
         except OSError:
             continue
-    cost = f"(~{estimate_tokens(body) + 12} tokens; reading the files would be ~{read})\n"
+    cost = (
+        f"(~{estimate_tokens(body) + 12} tokens; reading the files would be ~{read})\n"
+        if read
+        else f"(~{estimate_tokens(body) + 12} tokens; no file to read instead)\n"
+    )
     return {**result, "text": body + cost}
 
 
@@ -461,13 +470,27 @@ def literal(
         lines.append(f"... and {len(rows) - MAX_ROWS} more (narrow with --path or --exact)")
     if not rows:
         lines.append(f'no code raises, compares, passes or registers "{query}"')
+    from ananke.plexus.lookup import held_by_constants
+
+    held = held_by_constants(index.files, query) if not _is_words(query) else []
+    for how, name, line, rel in held[:MAX_ROWS]:
+        lines.append(
+            f"also {'the value' if how == 'value' else 'a member'} of constant {name} ({rel}:{line}): "
+            f"ananke context constant {name}"
+        )
+    mentions = [
+        m
+        for m in mentions
+        if (m.rsplit(":", 1)[0], int(m.rsplit(":", 1)[1])) not in {(r, n) for _, _, n, r in held}
+    ]
     lines += _render_mentions(mentions, f'"{query}"')
     return _finish(
         root,
         lines,
         [r["path"] for r in shown] + [m.rsplit(":", 1)[0] for m in mentions[:MAX_MENTIONS]],
         {
-            "found": bool(rows or mentions),
+            "found": bool(rows or mentions or held),
+            "constants": [{"how": h, "name": n, "line": ln, "path": r} for h, n, ln, r in held],
             "query": query,
             "match": how,
             "rows": shown,
@@ -754,8 +777,15 @@ def _orm_usage(index: _Index, name: str) -> list[dict[str, Any]]:
     return rows
 
 
-def table(root: Path, name: str) -> dict[str, Any]:
-    """``context table NAME``: symbols that read and write the SQL table, with evidence."""
+def table(
+    root: Path, name: str, *, mode: Literal["both", "writes", "reads"] = "both"
+) -> dict[str, Any]:
+    """``context table NAME [--writes|--reads]``: symbols that read and write the SQL table, with evidence (writers
+    and readers alternate; ``mode`` keeps one kind: a row that both writes and reads counts as a writer)."""
+    from ananke.plexus.context import ContextError
+
+    if mode not in ("both", "writes", "reads"):
+        raise ContextError("INVALID_REQUEST", "mode is both, writes or reads")
     root = _root(root)
     query = _query(name, "table name")
     index = _index(root)
@@ -816,13 +846,21 @@ def table(root: Path, name: str) -> dict[str, Any]:
     writers = sorted((r for r in rows.values() if "writes" in r["role"]), key=_row_order)
     readers = sorted((r for r in rows.values() if "writes" not in r["role"]), key=_row_order)
     ordered: list[dict[str, Any]] = []  # both sides early: a writer, a reader, a writer, ...
-    for pair in zip(writers, readers, strict=False):
-        ordered += pair
-    longer = writers if len(writers) > len(readers) else readers
-    ordered += longer[min(len(writers), len(readers)) :]
+    if mode == "writes":
+        ordered = list(writers)
+    elif mode == "reads":
+        ordered = list(readers)
+    else:
+        for pair in zip(writers, readers, strict=False):
+            ordered += pair
+        longer = writers if len(writers) > len(readers) else readers
+        ordered += longer[min(len(writers), len(readers)) :]
     shown = ordered[:MAX_ROWS]
     label = ", ".join(names) if names else query
-    lines = [f"table {label}: {len(writers)} writing, {len(readers)} reading"]
+    only = (
+        "" if mode == "both" else f" (showing {'writers' if mode == 'writes' else 'readers'} only)"
+    )
+    lines = [f"table {label}: {len(writers)} writing, {len(readers)} reading{only}"]
     for row in shown:
         lines.append(
             f"{_where(row)} {_label(row['symbol'])}  {row['role']}  {row['evidence']}"
@@ -830,7 +868,9 @@ def table(root: Path, name: str) -> dict[str, Any]:
         )
     if len(ordered) > MAX_ROWS:
         lines.append(f"... and {len(ordered) - MAX_ROWS} more")
-    if not ordered:
+    if not ordered and rows:
+        lines.append(f"no code {'writes' if mode == 'writes' else 'reads'} {label}")
+    elif not ordered:
         like = sorted(n for n in _table_names(index) if query.lower() in n)[:10]
         lines = [
             f"no SQL table named {query}" + (f"; tables like it: {', '.join(like)}" if like else "")
@@ -839,7 +879,7 @@ def table(root: Path, name: str) -> dict[str, Any]:
         root,
         lines,
         [r["path"] for r in shown],
-        {"found": bool(ordered), "query": query, "tables": names, "rows": shown},
+        {"found": bool(ordered), "query": query, "tables": names, "rows": shown, "mode": mode},
     )
 
 
@@ -1104,6 +1144,10 @@ def _test_targets(
             for n in walker.nodes.values()
             if n.kind in _SYMBOL_KINDS and (n.name == query or n.name.endswith("." + query))
         ]
+        if not ids and "." in query:  # ``module.function``: the module by its path
+            from ananke.plexus.context import module_matches
+
+            ids = [n.node_id for n in module_matches(walker.nodes.values(), query)]
         code = [i for i in ids if not is_test_path(walker.nodes[i].path)]
         if ids:  # a namesake in a test file is not what the tests should reach
             return sorted(code or ids), {}, query

@@ -22,7 +22,9 @@ from ananke.plexus.context import ContextError
 
 REPO = Path(__file__).resolve().parents[2]
 FIXTURE = REPO / "tests" / "fixtures" / "graph_first"
-COST = re.compile(r"\(~\d+ tokens; reading the files would be ~\d+\)\n?$")
+COST = re.compile(
+    r"\(~\d+ tokens; (?:reading the files would be ~[1-9]\d*|no file to read instead)\)\n?$"
+)
 
 
 def _checkout_common_entries() -> set[str]:

@@ -40,7 +40,11 @@ def _checkout_common_entries() -> set[str]:
     base = None if common is None else common / "ananke"
     if base is None or not base.is_dir():
         return set()
-    return {p.relative_to(base).as_posix() for p in base.rglob("*")}
+    return {  # names only, and not the board's -wal/-shm files: live hooks of other sessions open the board
+        p.relative_to(base).as_posix()
+        for p in base.rglob("*")
+        if not p.name.startswith("board.sqlite-")
+    }
 
 
 @pytest.fixture(autouse=True)

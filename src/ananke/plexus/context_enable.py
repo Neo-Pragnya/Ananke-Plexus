@@ -340,12 +340,22 @@ def disable(root: Path, *, dry_run: bool = False, user: bool = False) -> dict[st
     exclude = root / found.strip() if found is not None else None
     gate = _Gate(root, state["user"] or user, extra=(exclude,) if exclude is not None else ())
     notes = _undo_graph_first(root, state, gate, changes, ignored, dry_run=dry_run)
+    # a dry run does not apply what it lists: a file it already puts back (or removes) is not listed twice
+    listed = (
+        {
+            line.split(":", 1)[0]
+            for line in changes
+            if line.endswith(": put back as it was before enable")
+        }
+        if dry_run
+        else set()
+    )
     if state["says_user"] and not (state["user"] or user):
         notes.append(USER_LEFT_NOTE)
     places = {v[0]: v[1] for v in c.CLIENTS.values()} | {c.LOCAL_CLAUDE: ""}
     for relative, header in places.items():
         target = _listed_target(root, relative, gate, ignored)
-        if target is None:
+        if target is None or relative in listed:
             continue
         current = c._read(target)
         start, end = current.find(c.BLOCK_START), current.find(c.BLOCK_END)
@@ -363,7 +373,7 @@ def disable(root: Path, *, dry_run: bool = False, user: bool = False) -> dict[st
         changes.append(f"{relative}: removed the block")
     for relative in (c.SHARED_SETTINGS, c.LOCAL_SETTINGS):
         settings_path = _listed_target(root, relative, gate, ignored)
-        if settings_path is None:
+        if settings_path is None or relative in listed:
             continue
         if dry_run:
             c._remove_hook(settings_path, relative, changes, dry_run=True, gate=gate)

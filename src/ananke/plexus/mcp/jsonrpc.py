@@ -100,8 +100,10 @@ TOOL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
         _obj({"name": _S, "path": _S, "candidates": {"type": "boolean"}}, ["name"]),
     ),
     "ananke.context.table": (
-        "Code that reads and writes a SQL table, with evidence.",
-        _obj({"name": _S}, ["name"]),
+        "Code that reads and writes a SQL table, with evidence; mode writes or reads keeps one kind.",
+        _obj(
+            {"name": _S, "mode": {"type": "string", "enum": ["both", "writes", "reads"]}}, ["name"]
+        ),
     ),
     "ananke.context.config": (
         "Code that reads a config key or environment variable.",

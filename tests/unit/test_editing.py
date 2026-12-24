@@ -85,12 +85,14 @@ def test_rename_from_the_graph_refuses_when_uses_are_unresolved(
     from ananke.plexus import editing
 
     monkeypatch.setattr(editing, "_jedi", lambda: None)
+    (project / "shop" / "refund.py").write_text(
+        "def refund(cart, items):\n    return cart.total(items)\n"
+    )
     refs = references(project, "Cart.total")
     assert refs["method"] == "graph" and refs["limits"]
     dry = rename(project, "Cart.total", "grand_total")
-    assert dry["unresolved"] == [
-        "shop/checkout.py:6"
-    ]  # cart.total(...) on an instance: the graph can't tie it
+    # cart.total(...) on an untyped parameter: the graph can't tie it (checkout.py's ``cart = Cart()`` it can)
+    assert dry["unresolved"] == ["shop/refund.py:2"]
     with pytest.raises(EditError, match="weren't resolved by the graph"):
         rename(project, "Cart.total", "grand_total", write=True)
     assert "def total" in (project / "shop" / "cart.py").read_text()  # nothing half-renamed

@@ -28,14 +28,17 @@ _CHECKOUT_BOARD = (
 )
 
 
-def _listing() -> list[tuple[str, int, int]]:
+def _listing() -> list[str]:
     if not _CHECKOUT_BOARD.is_dir():
         return []
-    # every entry below it (as the Cache tests do), and also size and mtime: writing into an existing board
-    # adds no entry
+    # entry names only, as the first-use tests do: live hooks of other sessions write the checkout's board while
+    # the suite runs, so its size and time move (and its -wal/-shm files come and go); the shared parse cache is
+    # extended by any graph read
     return sorted(
-        (p.relative_to(_CHECKOUT_BOARD).as_posix(), p.stat().st_size, p.stat().st_mtime_ns)
+        p.relative_to(_CHECKOUT_BOARD).as_posix()
         for p in _CHECKOUT_BOARD.rglob("*")
+        if "cache" not in p.relative_to(_CHECKOUT_BOARD).parts[:1]
+        and not p.name.startswith("board.sqlite-")
     )
 
 
@@ -128,6 +131,22 @@ def test_enforce_then_disable_is_byte_identical(
     disable(root)
     assert snapshot(root) == before
     assert dirs(root) == before_dirs
+
+
+@pytest.mark.parametrize("client", sorted(CLIENT_FILES))
+@pytest.mark.parametrize("existing", [False, True])
+def test_disable_dry_run_lists_exactly_what_disable_does(
+    tmp_path: Path, client: str, existing: bool
+) -> None:
+    """A file the dry run already lists as put back is not listed a second time as a block removal."""
+    root = repo(tmp_path / "r")
+    if existing:
+        for rel, text in EXISTING.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text, encoding="utf-8")
+    enable(root, clients=[client], enforce=True)
+    planned = disable(root, dry_run=True)["changes"]
+    assert planned == disable(root)["changes"]
 
 
 @pytest.mark.parametrize("client", sorted(CLIENT_FILES))

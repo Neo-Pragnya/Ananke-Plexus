@@ -228,7 +228,9 @@ def test_the_graph_through_fragments_equals_build_graph(tmp_path: Path) -> None:
     assert_same_graph(expected, again)
 
 
-@pytest.mark.parametrize("fixture", ["graph_first/project", "repo-mapping/shop"])
+@pytest.mark.parametrize(
+    "fixture", ["graph_first/project", "graph_first_misses/project", "repo-mapping/shop"]
+)
 def test_golden_on_the_repository_fixtures(tmp_path: Path, fixture: str) -> None:
     repo = tmp_path / "repo"
     shutil.copytree(REPO / "tests" / "fixtures" / fixture, repo)

@@ -65,7 +65,8 @@ GRAPH_NEEDED = (
 )
 # A worktree's first graph build, measured on a 600-file repository: about 1.4 s when another worktree of the
 # repository has built one (the shared cache), 5-7 s when none has.
-BUILD_TIME = "1-2 s if another worktree built one, several seconds if not"
+BUILD_TIME = "1-2 s if another worktree of this repository has built one, otherwise several seconds"
+MAX_SCAN_ENTRIES = 2000  # a searched folder bigger than this is taken to hold source
 MAX_READ_BYTES = (
     8 * 1024 * 1024
 )  # a bigger "source" file is not counted line by line: it is allowed
@@ -102,6 +103,7 @@ class GuardEvent:
         None  # lines a shell range asks for (``head -n N``), when known; wider than the limit = whole
     )
     raw: Mapping[str, Any] = field(default_factory=dict)  # the client's payload, never stored
+    more_paths: tuple[str, ...] = ()  # a shell search's other folders or files, after ``path``
 
 
 @dataclass(frozen=True)
@@ -455,7 +457,7 @@ class _Run:
                 known = any(line.rstrip("\n") == name for line in handle)
         except OSError:
             known = False
-        if not known:
+        if not known or self._outside_source():
             return self.count(text_search)
         if self.board is None:
             return text_search
@@ -473,6 +475,30 @@ class _Run:
                 f"`ananke context symbol {name}{self.suffix}` (its source).\n{miss}"
             )
         return self._refuse(message, "search_refused", name)
+
+    def _outside_source(self) -> bool:
+        """A search whose every named path is a non-source file, or a folder holding no source file (documents,
+        notes): a code name there is text, so the search is not refused. No path named: the whole tree."""
+        given = [p for p in (self.event.path, *self.event.more_paths) if p]
+        if not given:
+            return False
+        suffixes = tuple(self.settings.source_suffixes)
+        cwd = Path(os.path.abspath(self.event.cwd or os.getcwd()))
+        seen = 0
+        for item in given:
+            target = _absolute(cwd, item)
+            if target is None or not target.exists():
+                return False
+            if target.is_file():
+                if target.name.endswith(suffixes):
+                    return False
+                continue
+            for _folder, dirs, files in os.walk(target):
+                dirs[:] = [d for d in dirs if not d.startswith(".")]
+                seen += len(files) + len(dirs)
+                if seen > MAX_SCAN_ENTRIES or any(f.endswith(suffixes) for f in files):
+                    return False
+        return True
 
     def search_without_graph(self) -> Decision:
         """Switched on, but no graph in this worktree yet, so a bare name may be a symbol or plain text: the first
@@ -497,8 +523,8 @@ class _Run:
                              agent=self.agent, worktree=worktree_id(self.root), event=GRAPH_NEEDED, name=tool)  # fmt: skip
         message = (
             f"ananke: this worktree has no code graph yet, so {name} may be a symbol. Run "
-            f"`ananke context symbol {name}{self.suffix}` first: it builds this worktree's graph ({BUILD_TIME} the "
-            f"first time) and shows {name}'s source; `ananke context callers {name}{self.suffix}` then shows who "
+            f"`ananke context symbol {name}{self.suffix}` first: the first time it builds this worktree's graph "
+            f"({BUILD_TIME}) and shows {name}'s source; `ananke context callers {name}{self.suffix}` then shows who "
             "uses it.\n"
             f'If it is plain text, search again (this is asked once), or: ananke context miss "<your question>" '
             f"--target {name}{self.suffix}   — then search."

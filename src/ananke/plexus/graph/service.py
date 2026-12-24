@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from ananke.plexus.graph import receivers
 from ananke.plexus.graph.javascript import (
     JS_SKIP_DIRS,
     JS_SUFFIXES,
@@ -293,6 +294,32 @@ def _module_index(repository_root: Path, python_files: list[Path]) -> ModuleInde
     return ModuleIndex(rel_paths, declared)
 
 
+def _functions_of(
+    rel: str, item: ast.stmt
+) -> list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]]:
+    """A module-level function, or the methods of a module-level class, with their node ids."""
+    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return [(f"function:{rel}:{item.name}", item)]
+    if isinstance(item, ast.ClassDef):
+        return [
+            (f"method:{rel}:{item.name}.{member.name}", member)
+            for member in item.body
+            if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef))
+        ]
+    return []
+
+
+def _link_bases(symbols: Symbols, file_bases: dict[str, list[tuple[str, list[str]]]]) -> None:
+    """Every class's bases in order, resolved once all aliases are known (``None``: not a class of the repository),
+    so ``self.name`` and ``super().name`` can reach a method a base class defines."""
+    for rel, items in file_bases.items():
+        for class_id, chain in items:
+            target = symbols.resolve(chain, rel, None)
+            symbols.bases.setdefault(class_id, []).append(
+                target if target and target.startswith("class:") else None
+            )
+
+
 def build_graph(repository_root: Path, generated: WrittenFiles | None = None) -> GraphSnapshot:
     """Python files and notebooks, their functions and classes, methods, imports, calls, bases and data files.
 
@@ -491,6 +518,21 @@ def build_graph(repository_root: Path, generated: WrittenFiles | None = None) ->
                 )
             )
     symbols = Symbols(index, imports, defs, methods)
+    file_bases: dict[str, list[tuple[str, list[str]]]] = {}
+    for rel_path, tree in parsed.items():
+        symbols.aliases[rel_path] = receivers.aliases(tree)
+        file_bases[rel_path] = []
+        for item in tree.body:
+            if isinstance(item, ast.ClassDef):
+                for base in item.bases:
+                    chain = attribute_chain(base)
+                    if chain:
+                        file_bases[rel_path].append((f"class:{rel_path}:{item.name}", chain))
+            for caller, function in _functions_of(rel_path, item):
+                result = receivers.returns(function)
+                if result is not None:
+                    symbols.returns[caller] = (result[0], result[1:])
+    _link_bases(symbols, file_bases)
 
     seen: set[tuple[str, str, str]] = set()
     data_nodes: dict[str, GraphNode] = {}
@@ -515,10 +557,12 @@ def build_graph(repository_root: Path, generated: WrittenFiles | None = None) ->
                 )
 
         scopes: list[tuple[str, ast.AST, str | None]] = []
+        attrs: dict[str, dict[str, list[str]]] = {}
         for item in tree.body:
             if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 scopes.append((f"function:{rel_path}:{item.name}", item, None))
             elif isinstance(item, ast.ClassDef):
+                attrs[item.name] = receivers.class_receivers(item)
                 for base in item.bases:
                     target = resolve(base, None)
                     if target and target.startswith("class:"):
@@ -537,11 +581,13 @@ def build_graph(repository_root: Path, generated: WrittenFiles | None = None) ->
         # Most of a notebook is top-level code; in a module that is import-time code, left out as before.
         call_scopes = scopes + top_level if rel_path in cell_maps else scopes
         for caller, body, cls in call_scopes:
-            for call_node in ast.walk(body):
-                if isinstance(call_node, ast.Call):
-                    target = resolve(call_node.func, cls)
-                    if target:
-                        add(caller, target, "calls", getattr(call_node, "lineno", 0))
+            function = isinstance(body, (ast.FunctionDef, ast.AsyncFunctionDef))
+            for chain, line, receiver in receivers.calls(
+                body, cls, attrs.get(cls or "", {}), function
+            ):
+                target = symbols.resolve_call(chain, rel_path, cls, receiver)
+                if target:
+                    add(caller, target, "calls", line)
         for caller, body, _ in scopes + top_level:
             for call_node in ast.walk(body):
                 if not isinstance(call_node, ast.Call):
@@ -873,11 +919,15 @@ def _python_symbols(
             }
         )
 
+    for name, chain in receivers.aliases(tree).items():
+        refs.append({"k": "alias", "name": name, "chain": chain})
     scopes: list[tuple[str, ast.AST, str | None]] = []
+    attrs: dict[str, dict[str, list[str]]] = {}
     for item in tree.body:
         if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
             scopes.append((f"function:{rel}:{item.name}", item, None))
         elif isinstance(item, ast.ClassDef):
+            attrs[item.name] = receivers.class_receivers(item)
             for base in item.bases:
                 chain = attribute_chain(base)
                 if chain:
@@ -892,6 +942,10 @@ def _python_symbols(
             for member in item.body:
                 if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     scopes.append((f"method:{rel}:{item.name}.{member.name}", member, item.name))
+    for caller, body, _ in scopes:
+        result = receivers.returns(body)  # type: ignore[arg-type]
+        if result is not None:
+            refs.append({"k": "returns", "src": caller, "how": result[0], "chain": result[1:]})
     top_level: list[tuple[str, ast.AST, str | None]] = [
         (file_id, item, None)
         for item in tree.body
@@ -899,19 +953,18 @@ def _python_symbols(
     ]
     call_scopes = scopes + top_level if cells is not None else scopes
     for caller, body, cls in call_scopes:
-        for call_node in ast.walk(body):
-            if isinstance(call_node, ast.Call):
-                chain = attribute_chain(call_node.func)
-                if chain:
-                    refs.append(
-                        {
-                            "k": "call",
-                            "src": caller,
-                            "chain": chain,
-                            "cls": cls,
-                            "at": where(getattr(call_node, "lineno", 0)),
-                        }
-                    )
+        function = isinstance(body, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for chain, line, receiver in receivers.calls(body, cls, attrs.get(cls or "", {}), function):
+            ref: dict[str, Any] = {
+                "k": "call",
+                "src": caller,
+                "chain": chain,
+                "cls": cls,
+                "at": where(line),
+            }
+            if receiver is not None:
+                ref["recv"] = receiver
+            refs.append(ref)
     for caller, body, _ in scopes + top_level:
         for call_node in ast.walk(body):
             if not isinstance(call_node, ast.Call):
@@ -1305,6 +1358,18 @@ def build_graph_from(
                 )
             )
     symbols = Symbols(index, imports, defs, methods)
+    file_bases: dict[str, list[tuple[str, list[str]]]] = {}
+    for rel, part in parsed.items():
+        symbols.aliases[rel] = {
+            ref["name"]: list(ref["chain"]) for ref in part.references if ref["k"] == "alias"
+        }
+        file_bases[rel] = [
+            (ref["src"], list(ref["chain"])) for ref in part.references if ref["k"] == "base"
+        ]
+        for ref in part.references:
+            if ref["k"] == "returns":
+                symbols.returns[ref["src"]] = (ref["how"], list(ref["chain"]))
+    _link_bases(symbols, file_bases)
 
     seen: set[tuple[str, str, str]] = set()
     data_nodes: dict[str, GraphNode] = {}
@@ -1333,7 +1398,7 @@ def build_graph_from(
                     add(ref["src"], target, "inherits", ref["at"])
         for ref in refs:
             if ref["k"] == "call":
-                target = symbols.resolve(list(ref["chain"]), rel, ref["cls"])
+                target = symbols.resolve_call(list(ref["chain"]), rel, ref["cls"], ref.get("recv"))
                 if target:
                     add(ref["src"], target, "calls", ref["at"])
         for ref in refs:

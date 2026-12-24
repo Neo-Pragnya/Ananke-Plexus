@@ -464,6 +464,18 @@ def to_markdown(report: dict[str, Any]) -> str:
     ]
     if report["not_found"]:
         lines += [f"Not in the graph: {', '.join(report['not_found'])}.", ""]
+    if report.get("ranked"):  # ``--rank``: the likely files, graph and co-change together
+        lines += [
+            "## Likely files (ranked)",
+            "",
+            "| Score | Graph | Co-change | File |",
+            "| --- | --- | --- | --- |",
+            *(
+                f"| {r['score']} | {r.get('graph', '')} | {r.get('cochange', '')} | `{r['path']}` |"
+                for r in report["ranked"]
+            ),
+            "",
+        ]
     if report["tests_to_run"]:
         lines += ["## Tests to run", "", *(f"- `{t}`" for t in report["tests_to_run"]), ""]
     if report["routes"]:

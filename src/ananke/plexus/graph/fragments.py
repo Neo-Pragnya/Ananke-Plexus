@@ -372,17 +372,41 @@ def _rows(value: object, check: Callable[[list[Any]], bool]) -> bool:
 
 
 def _python_ref(ref: object) -> bool:
-    """One ``import``, ``base``, ``call`` or ``data`` record of the right shape (kept cheap: about 45,000 a build)."""
+    """One ``import``, ``base``, ``call``, ``alias``, ``returns`` or ``data`` record of the right shape (kept cheap:
+    about 45,000 a build)."""
     if type(ref) is not dict:
         return False
     kind = ref.get("k")
     if kind == "call":
         chain = ref.get("chain")
         cls = ref.get("cls")
+        recv = ref.get("recv")
         return (
             type(ref.get("src")) is str
             and type(ref.get("at")) is str
             and (cls is None or type(cls) is str)
+            and type(chain) is list
+            and bool(chain)
+            and all(type(part) is str for part in chain)
+            and (
+                recv is None
+                or (
+                    type(recv) is list
+                    and bool(recv)
+                    and recv[0] in ("new", "ann", "super")
+                    and all(type(part) is str for part in recv)
+                )
+            )
+        )
+    if kind in (
+        "alias",
+        "returns",
+    ):  # module-level ``name = a.b``; what a function returns (graph/receivers.py)
+        chain = ref.get("chain")
+        head = ref.get("name") if kind == "alias" else ref.get("src")
+        return (
+            type(head) is str
+            and (kind == "alias" or ref.get("how") in ("ann", "name"))
             and type(chain) is list
             and bool(chain)
             and all(type(part) is str for part in chain)

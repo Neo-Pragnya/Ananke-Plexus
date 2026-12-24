@@ -303,6 +303,11 @@ class Symbols:
         self.imports = imports
         self.defs = defs
         self.methods = methods
+        # filled by the linker before calls are resolved: module-level ``name = a.b`` per file, each class's
+        # resolved bases in order (``None`` for a base outside the repository), and what functions return
+        self.aliases: dict[str, dict[str, list[str]]] = {}
+        self.bases: dict[str, list[str | None]] = {}
+        self.returns: dict[str, tuple[str, list[str]]] = {}
 
     def _bound(self, value: tuple[str, str | None], seen: set[tuple[str, str]]) -> str | None:
         file, member = value
@@ -319,6 +324,12 @@ class Symbols:
         own = self.defs.get(rel, {}).get(name)
         if own:
             return own
+        alias = self.aliases.get(rel, {}).get(name)
+        if alias is not None and (rel, f"={name}") not in seen and len(seen) < self.MAX_HOPS:
+            seen.add((rel, f"={name}"))
+            found = self._follow(alias, rel, None, seen)
+            if found:
+                return found
         if not imports:
             return None
         if name in imports.nested:
@@ -344,6 +355,13 @@ class Symbols:
 
     def resolve(self, chain: list[str], rel: str, cls: str | None) -> str | None:
         """``a.b.c`` as written at a call or base class, in a file and optionally a class."""
+        found = self._follow(chain, rel, cls, set())
+        return None if found is None or found.startswith("file:") else found
+
+    def _follow(
+        self, chain: list[str], rel: str, cls: str | None, seen: set[tuple[str, str]]
+    ) -> str | None:
+        """As :meth:`resolve`, but a module (``file:<path>``) is a result too."""
         if not chain:
             return None
         if chain[0] in ("self", "cls") and cls is not None:
@@ -357,19 +375,90 @@ class Symbols:
                 if file:
                     current, rest = f"file:{file}", chain[end:]
                     break
-        current = current or self.local(rel, chain[0])
+        current = current or self.local(
+            rel, chain[0], set(seen)
+        )  # each step its own budget, as before
         for attr in rest:
             if current is None:
                 return None
             kind, _, tail = current.partition(":")
             if kind == "file":
-                current = self.member(tail, attr)
+                current = self.member(tail, attr, set(seen))
             elif kind == "class":
                 cls_file, _, cls_name = tail.partition(":")
                 current = self.methods.get(cls_file, {}).get(cls_name, {}).get(attr)
             else:
                 return None
-        return None if current is None or current.startswith("file:") else current
+        return current
+
+    def method_in(self, class_id: str, name: str, *, own: bool = True) -> str | None:
+        """The method ``name`` a class's instances reach: its own, else its bases' in order. ``None`` when not found,
+        or when a base outside the repository comes first (the method may be defined there)."""
+        return self._method_in(class_id, name, own, set())[0]
+
+    def _method_in(
+        self, class_id: str, name: str, own: bool, seen: set[str]
+    ) -> tuple[str | None, bool]:
+        """(method, unknown): ``unknown`` when a base outside the repository was reached before the method."""
+        if class_id in seen or len(seen) >= self.MAX_HOPS:
+            return None, True
+        seen.add(class_id)
+        cls_file, _, cls_name = class_id.partition(":")[2].partition(":")
+        if own:
+            found = self.methods.get(cls_file, {}).get(cls_name, {}).get(name)
+            if found:
+                return found, False
+        for base in self.bases.get(class_id, []):
+            if base is None:
+                return None, True
+            found, unknown = self._method_in(base, name, True, seen)
+            if found or unknown:
+                return found, unknown
+        return None, False
+
+    def _instance_of(self, receiver: list[str], rel: str, cls: str | None) -> str | None:
+        """What a receiver holds: ``class:…`` for an instance, ``file:…`` for a module; ``None`` when unknown."""
+        how, chain = receiver[0], receiver[1:]
+        target = self._follow(chain, rel, cls, set())
+        if target is None:
+            return None
+        if target.startswith("class:"):
+            return target
+        if how != "new" or not target.startswith(("function:", "method:")):
+            return None
+        result = self.returns.get(target)
+        if result is None:
+            return None
+        kind, wanted = result
+        found = self._follow(wanted, target.split(":", 2)[1], None, set())
+        if found is None:
+            return None
+        if kind == "name":
+            return found if found.startswith("file:") else None
+        return found if found.startswith("class:") else None
+
+    def resolve_call(
+        self, chain: list[str], rel: str, cls: str | None, receiver: list[str] | None = None
+    ) -> str | None:
+        """A call's target: as :meth:`resolve`; then ``self.name`` inherited from a base class, ``super().name``, and
+        a method or module member reached through a receiver the file types (:mod:`.receivers`)."""
+        found = self.resolve(chain, rel, cls)
+        if found or not chain:
+            return found
+        here = f"class:{rel}:{cls}" if cls is not None else None
+        if receiver is None:
+            if chain[0] in ("self", "cls") and len(chain) == 2 and here:
+                return self.method_in(here, chain[1], own=False)
+            return None
+        if receiver == ["super"]:
+            return self.method_in(here, chain[-1], own=False) if here and len(chain) == 2 else None
+        owner = self._instance_of(receiver, rel, cls)
+        if owner is None:
+            return None
+        if owner.startswith("class:"):
+            return self.method_in(owner, chain[-1])
+        target = self.member(owner[5:], chain[-1])
+        return None if target is None or target.startswith("file:") else target
 
 
 def attribute_chain(node: ast.expr) -> list[str]:

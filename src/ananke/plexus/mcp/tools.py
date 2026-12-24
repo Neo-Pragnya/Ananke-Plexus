@@ -121,7 +121,10 @@ def _question_tool(
             root, str(args.get("name", "")), path=path, candidates=bool(args.get("candidates"))
         )
     elif name == "table":
-        result = questions.table(root, str(args.get("name", "")))
+        mode = args.get("mode", "both")
+        result = questions.table(
+            root, str(args.get("name", "")), mode=mode if mode in ("writes", "reads") else "both"
+        )
     elif name == "config":
         result = questions.config(root, str(args.get("key", "")))
     else:

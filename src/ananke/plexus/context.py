@@ -494,20 +494,31 @@ def outline(root: Path, path: str, *, signatures: bool = False) -> dict[str, Any
         raise ContextError("NOT_FOUND", f"{path} isn't a file in this repository")
     nodes = [n for n in fresh_graph(root).nodes if n.path == rel and n.kind in SYMBOL_KINDS]
     cost = estimate_tokens(text)
-    if not nodes:
+    from ananke.plexus.lookup import outline_rows
+
+    constants = outline_rows(text) if rel.endswith(".py") else []
+    if not nodes and not constants:
         raise ContextError(
             "NO_SYMBOLS",
             f"{path} has no symbols this can read, so read it directly (about {cost} tokens)",
         )
-    rows = []
-    for n in sorted(nodes, key=_order):
+    ordered: list[tuple[tuple[int, int], str]] = []
+    for n in nodes:
         label = (
             n.metadata.get("signature") if signatures and n.metadata.get("signature") else n.name
         )
         span = f"{n.metadata.get('line')}-{n.metadata.get('end_line')}"
-        rows.append(f"{span} {n.kind} {label}")
+        ordered.append((_order(n), f"{span} {n.kind} {label}"))
+    ordered += [((0, start), f"{start}-{end} constant {name}") for start, end, name in constants]
+    rows = [row for _, row in sorted(ordered, key=lambda item: item[0])]
     text = f"{rel} (about {cost} tokens to read)\n" + "\n".join(rows) + "\n"
-    return {"path": rel, "read_tokens": cost, "symbols": len(nodes), "text": text}
+    return {
+        "path": rel,
+        "read_tokens": cost,
+        "symbols": len(nodes),
+        "constants": len(constants),
+        "text": text,
+    }
 
 
 def _matches(graph: GraphSnapshot, name: str, path: str | None) -> list[GraphNode]:
@@ -522,16 +533,36 @@ def _matches(graph: GraphSnapshot, name: str, path: str | None) -> list[GraphNod
         and (n.name == name or n.name.endswith(f".{name}"))
         and (path is None or n.path == path)
     ]
+    if not found and "." in name:
+        found = [n for n in module_matches(graph.nodes, name) if path is None or n.path == path]
     return sorted(found, key=lambda n: (n.path, _order(n)))
+
+
+def module_matches(nodes: Any, name: str) -> list[GraphNode]:
+    """Symbols named ``module.function`` or ``pkg.module.Class.method``: the module part matched by path."""
+    from ananke.plexus.lookup import in_module
+
+    parts = name.split(".")
+    for cut in range(1, len(parts)):
+        module, symbol_name = parts[:cut], ".".join(parts[cut:])
+        found = [
+            n
+            for n in nodes
+            if n.kind in SYMBOL_KINDS and n.name == symbol_name and in_module(n.path, module)
+        ]
+        if found:
+            return found
+    return []
 
 
 def symbol(root: Path, name: str, *, path: str | None = None) -> dict[str, Any]:
     """One function, method or class with its source. Many matches list their locations instead, to choose from."""
     root = root.resolve()
     rel = _inside(root, path) if path else None
-    found = _matches(fresh_graph(root), name, rel)
+    graph = fresh_graph(root)
+    found = _matches(graph, name, rel)
     if not found:
-        raise ContextError("NOT_FOUND", f"no symbol named {name}" + (f" in {rel}" if rel else ""))
+        return _symbol_elsewhere(root, graph, name, rel)
     parts = []
     if len(found) > MAX_BODIES:
         rows = "\n".join(f"{_where(n)} {n.kind} {n.name}" for n in found[:50])
@@ -560,14 +591,142 @@ def symbol(root: Path, name: str, *, path: str | None = None) -> dict[str, Any]:
     return {"name": name, "matches": len(found), "text": "\n\n".join(parts) + "\n"}
 
 
+def _source_of(root: Path, rel: str, start: int, end: int) -> str:
+    source = root / rel
+    lines = (
+        source.read_text(encoding="utf-8", errors="replace")
+        if source.is_file()
+        else (written_text(root, rel) or "")
+    ).splitlines()
+    body = lines[start - 1 : min(end, start - 1 + MAX_BODY_LINES)]
+    cut = (
+        f"\n... cut at {MAX_BODY_LINES} lines of {end - start + 1}"
+        if end - start + 1 > MAX_BODY_LINES
+        else ""
+    )
+    return "\n".join(body) + cut
+
+
+def _not_found(
+    root: Path, name: str, rel: str | None, graph: GraphSnapshot | None = None
+) -> ContextError:
+    from ananke.plexus.lookup import hint
+
+    where = f" in {rel}" if rel else ""
+    return ContextError("NOT_FOUND", f"no symbol named {name}{where}; {hint(root, name, graph)}")
+
+
+def _symbol_elsewhere(
+    root: Path, graph: GraphSnapshot, name: str, rel: str | None
+) -> dict[str, Any]:
+    """``symbol`` for a module-level name (a constant, an alias, a table of handlers) or a nested definition."""
+    from ananke.plexus import lookup
+
+    places = lookup.module_level(root, name, rel) or lookup.nested(root, name, rel, graph)
+    if not places:
+        raise _not_found(root, name, rel, graph)
+    parts = [
+        f"{lookup.heading(p)}\n{_source_of(root, p.path, p.start, p.end)}"
+        for p in places[:MAX_BODIES]
+    ]
+    if len(places) > MAX_BODIES:
+        parts.append(
+            f"... and {len(places) - MAX_BODIES} more: "
+            + ", ".join(f"{p.path}:{p.start}" for p in places[MAX_BODIES:][:20])
+        )
+    return {"name": name, "matches": len(places), "text": "\n\n".join(parts) + "\n"}
+
+
+def _callers_elsewhere(
+    root: Path, graph: GraphSnapshot, name: str, rel: str | None
+) -> dict[str, Any]:
+    """``callers`` for a module constant (its users, from the facts), another module-level name or a nested
+    function (its mentions, labelled unresolved), else an error that says what the name is."""
+    from ananke.plexus import lookup, questions
+
+    short = name.rsplit(".", 1)[-1]
+    places = lookup.module_level(root, name, rel)
+    if places and all(p.kind == "constant" for p in places):
+        held = {c.name for f in lookup.facts_index(root).values() for c in f.constants}
+        if short in held:
+            answer = questions.constant(root, short, path=rel)
+            text = (
+                f"{short} is a module constant, not a function: its users, from the facts index "
+                f"(as `ananke context constant {short}`):\n{answer['text']}"
+            )
+            return {
+                "name": name,
+                "resolved": len(answer["rows"]) - len(answer.get("definitions", [])),
+                "other_mentions": len(answer.get("mentions", [])),
+                "possible_calls": 0,
+                "text": text,
+            }
+    if places:
+        first = places[0]
+        seen = {f"{p.path}:{p.start}" for p in places}
+        possible, other = lookup.split_mentions(root, short, seen, methods=False)
+        mentions = possible + other
+        rows = [
+            f"{short} is a {first.kind} ({first.path}:{first.start}), not a function or class: the graph does "
+            f"not resolve its uses; {len(mentions)} mentions, not resolved (text only):",
+            *mentions[:MAX_MENTIONS],
+        ]
+        if len(mentions) > MAX_MENTIONS:
+            rows.append(f"... and {len(mentions) - MAX_MENTIONS} more: git grep -n -w {short}")
+        return {
+            "name": name,
+            "resolved": 0,
+            "other_mentions": len(mentions),
+            "possible_calls": 0,
+            "text": "\n".join(rows) + "\n",
+        }
+    inner = lookup.nested(root, name, rel, graph)
+    if not inner:
+        raise _not_found(root, name, rel, graph)
+    rows = []
+    total = 0
+    for place in inner[:MAX_BODIES]:
+        start, end = lookup.outer_span(graph, place)
+        listed = (
+            _git(root, "grep", "-n", "-h", "-w", "-I", "--untracked", "--", short, place.path) or ""
+        )
+        uses = [
+            f"{place.path}:{n}"
+            for n in (
+                int(r.split(":", 1)[0]) for r in listed.splitlines() if r.split(":", 1)[0].isdigit()
+            )
+            if start <= n <= end and n != place.start
+        ]
+        total += len(uses)
+        rows += [
+            f"{short} is a {place.kind} inside {place.outer or 'another definition'} ({place.path}:{place.start}); "
+            f"it is visible only there, so its uses are the {len(uses)} mentions inside "
+            f"{place.outer or 'it'} (by name, not resolved):",
+            *uses[:MAX_MENTIONS],
+        ]
+    return {
+        "name": name,
+        "resolved": 0,
+        "other_mentions": total,
+        "possible_calls": 0,
+        "text": "\n".join(rows) + "\n",
+    }
+
+
 def callers(root: Path, name: str, *, path: str | None = None) -> dict[str, Any]:
-    """What calls or inherits from a symbol, plus text matches the graph couldn't resolve, so a dynamic use isn't missed."""
+    """What calls or inherits from a symbol, plus text matches the graph couldn't resolve, so a dynamic use isn't missed.
+
+    Mentions are split: possible calls (``.name(`` in code, through an object whose type the graph does not know)
+    first, then the rest, code files before documents. With nothing resolved, the first line says that is not
+    proof of no callers."""
+    from ananke.plexus import lookup
+
     root = root.resolve()
     rel = _inside(root, path) if path else None
     graph = fresh_graph(root)
     found = _matches(graph, name, rel)
     if not found:
-        raise ContextError("NOT_FOUND", f"no symbol named {name}" + (f" in {rel}" if rel else ""))
+        return _callers_elsewhere(root, graph, name, rel)
     ids = {n.node_id for n in found}
     edges = sorted(
         (e for e in graph.edges if e.target in ids and e.kind in ("calls", "inherits")),
@@ -577,27 +736,54 @@ def callers(root: Path, name: str, *, path: str | None = None) -> dict[str, Any]
     # the graph keeps the first call from each caller, and can't see dynamic use: text finds the rest
     short = name.rsplit(".", 1)[-1]
     seen = {e.source_location for e in edges} | {_where(n) for n in found}
-    listed = (
-        _git(root, "grep", "-n", "-w", "-I", "--untracked", "--", short, ":(exclude).ananke") or ""
-    )
-    mentions = []
-    for line in listed.splitlines():
-        file, _, rest = line.partition(":")
-        number = rest.split(":", 1)[0]
-        if f"{file}:{number}" not in seen:
-            mentions.append(f"{file}:{number}")
-    rows = [f"{len(edges)} resolved, from the code graph:", *resolved]
-    if mentions:
-        rows += [
-            f"{len(mentions)} other mentions of {short}, not resolved (text only):",
-            *mentions[:MAX_MENTIONS],
+    methods = all(n.kind == "method" for n in found)
+    possible, other = lookup.split_mentions(root, short, seen, methods=methods)
+    registered = lookup.registrations(root, short) if not edges else []
+    if edges:
+        rows = [f"{len(edges)} resolved, from the code graph:", *resolved]
+    elif possible or other or registered:
+        rows = [
+            f"no caller resolved by the code graph (not proof of none): {len(possible) + len(other)} "
+            "unresolved mentions below"
         ]
-        if len(mentions) > MAX_MENTIONS:
-            rows.append(f"... and {len(mentions) - MAX_MENTIONS} more: git grep -n -w {short}")
+    else:
+        rows = ["0 callers: none resolved by the code graph and no other mention in the repository"]
+    if registered:
+        rows += [f"{len(registered)} registered, from the facts index:", *registered[:MAX_MENTIONS]]
+    if possible:
+        namesakes = sorted(
+            {
+                n.name
+                for n in graph.nodes
+                if n.kind in SYMBOL_KINDS
+                and n.node_id not in ids
+                and n.name.rsplit(".", 1)[-1] == short
+            }
+        )
+        also = (
+            f"; also defined as {', '.join(namesakes[:4])}" + (" ..." if len(namesakes) > 4 else "")
+            if namesakes
+            else ""
+        )
+        noun = "call" if len(possible) == 1 else "calls"
+        rows += [
+            f"{len(possible)} possible {noun} through an object of unknown type (not resolved{also}):",
+            *possible[:MAX_MENTIONS],
+        ]
+    room = max(0, MAX_MENTIONS - min(len(possible), MAX_MENTIONS))
+    if other:
+        rows += [
+            f"{len(other)} other mentions of {short}, not resolved (text only):",
+            *other[:room],
+        ]
+    hidden = max(0, len(possible) - MAX_MENTIONS) + max(0, len(other) - room)
+    if hidden:
+        rows.append(f"... and {hidden} more: git grep -n -w {short}")
     return {
         "name": name,
         "resolved": len(edges),
-        "other_mentions": len(mentions),
+        "other_mentions": len(possible) + len(other),
+        "possible_calls": len(possible),
         "text": "\n".join(rows) + "\n",
     }
 

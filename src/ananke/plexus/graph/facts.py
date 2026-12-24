@@ -21,7 +21,7 @@ from typing import Any
 _SPEC = "docs/reference/graph-first.md"
 
 # Bump when ``extract`` changes what it produces; it is part of the fragment cache's extractor stamp (§1.1).
-FACTS_VERSION = "1"
+FACTS_VERSION = "2"
 
 # ``LiteralUse.role``: "raises" | "compares" | "keyword:<name>" | "dict:<key>" | "decorator" | "match" | "argument"
 LITERAL_ROLES = ("raises", "compares", "keyword", "dict", "decorator", "match", "argument")
@@ -100,9 +100,9 @@ class TableUse:
 
 @dataclass(frozen=True)
 class Registration:
-    """A function registered by a decorator call or placed in a dict table."""
+    """A function registered by a decorator call (or that call applied by hand) or placed in a dict table."""
 
-    kind: str  # "decorator" | "dict"
+    kind: str  # "decorator" | "call" | "dict"
     registry: str  # decorator callee as written ("app.route") or the dict's name ("HANDLERS")
     key: str | None  # the literal key it is registered under, when there is one
     target: str  # the registered function as written
@@ -499,6 +499,17 @@ class _Reader:
     def _call(self, node: ast.Call, symbol: str, klass: str) -> None:
         self._config_call(node, symbol)
         self._sql_call(node, symbol, klass)
+        inner = node.func
+        if (  # ``app.command("name")(handler)``: a decorator call applied by hand
+            isinstance(inner, ast.Call)
+            and inner.args
+            and len(node.args) == 1
+            and isinstance(node.args[0], (ast.Name, ast.Attribute))
+            and (key := _text(inner.args[0])) is not None
+            and (target := _dotted(node.args[0])) is not None
+        ):
+            registry = _dotted(inner.func) or ""
+            self._register(Registration("call", registry, key, target, node.lineno, symbol))
         for keyword in node.keywords:
             value = keyword.value
             if keyword.arg is None or id(value) in self.done:

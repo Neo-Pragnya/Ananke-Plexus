@@ -28,14 +28,17 @@ _CHECKOUT_BOARD = (
 )
 
 
-def _listing() -> list[tuple[str, int, int]]:
+def _listing() -> list[str]:
     if not _CHECKOUT_BOARD.is_dir():
         return []
-    # every entry below it (as the Cache tests do), and also size and mtime: writing into an existing board
-    # adds no entry
+    # entry names only, as the first-use tests do: live hooks of other sessions write the checkout's board while
+    # the suite runs, so its size and time move (and its -wal/-shm files come and go); the shared parse cache is
+    # extended by any graph read
     return sorted(
-        (p.relative_to(_CHECKOUT_BOARD).as_posix(), p.stat().st_size, p.stat().st_mtime_ns)
+        p.relative_to(_CHECKOUT_BOARD).as_posix()
         for p in _CHECKOUT_BOARD.rglob("*")
+        if "cache" not in p.relative_to(_CHECKOUT_BOARD).parts[:1]
+        and not p.name.startswith("board.sqlite-")
     )
 
 
@@ -186,6 +189,42 @@ def test_symbol_search_is_refused_with_the_exact_text(tmp_path: Path) -> None:
 def test_symbol_search_forms(tmp_path: Path, pattern: str) -> None:
     root = make_repo(tmp_path / "r")
     assert not decide(ev(root, "search", tool="Grep", pattern=pattern)).allow
+
+
+def test_a_code_name_searched_only_in_documents_is_text(tmp_path: Path) -> None:
+    """A folder of notes or a Markdown file holds no code: the name there is text (graph-first.md §3.1)."""
+    root = make_repo(tmp_path / "r")
+    (root / "docs" / "plan").mkdir(parents=True)
+    (root / "docs" / "plan" / "notes.md").write_text("Board moved\n", encoding="utf-8")
+    for path in ("docs/plan", "docs", "README.md", str(root / "docs" / "plan")):
+        got = decide(ev(root, "search", tool="Grep", pattern="Board", path=path))
+        assert got == Decision(True, "", "text_search", "Grep"), path
+    shell = decide(
+        ev(root, "search", tool="Bash", pattern="Board", path="docs", more_paths=("README.md",))
+    )
+    assert shell.allow
+
+
+def test_a_code_name_searched_where_source_may_be_is_still_refused(tmp_path: Path) -> None:
+    root = make_repo(tmp_path / "r")
+    (root / "docs").mkdir()
+    (root / "docs" / "example.py").write_text("Board = 1\n", encoding="utf-8")
+    for path, more in (
+        ("docs", ()),
+        ("src", ()),
+        ("src/big.py", ()),
+        ("README.md", ("src",)),
+        ("gone", ()),
+    ):
+        got = decide(ev(root, "search", tool="Bash", pattern="Board", path=path, more_paths=more))
+        assert not got.allow, (path, more)
+
+
+def test_a_shell_search_passes_every_folder_to_the_guard() -> None:
+    from ananke.plexus.guard.shell import classify
+
+    found = classify("grep -rn Board docs/plan README.md src")
+    assert (found.path, found.more_paths) == ("docs/plan", ("README.md", "src"))
 
 
 def test_constant_search_names_the_constant_command(tmp_path: Path) -> None:

@@ -141,7 +141,7 @@ READ_REFUSAL_START = (
 def build_refusal(name: str) -> str:
     return (
         f"ananke: this worktree has no code graph yet, so {name} may be a symbol. Run `ananke context symbol "
-        f"{name}` first: it builds this worktree's graph ({core.BUILD_TIME} the first time) and shows {name}'s "
+        f"{name}` first: the first time it builds this worktree's graph ({core.BUILD_TIME}) and shows {name}'s "
         f"source; `ananke context callers {name}` then shows who uses it.\n"
         f'If it is plain text, search again (this is asked once), or: ananke context miss "<your question>" '
         f"--target {name}   — then search."

@@ -38,6 +38,12 @@ def _checkout_snapshot() -> list[tuple[str, int, int]]:
             rel = path.relative_to(_CHECKOUT_COMMON).as_posix()
             if rel.startswith("ananke/cache/"):
                 continue  # the shared parse cache: any concurrent graph read may extend it
+            if rel.startswith(
+                "ananke/"
+            ):  # the board: live hooks of other sessions write it, so names only
+                if not path.name.startswith("board.sqlite-"):
+                    found.append((rel, 0, 0))
+                continue
             info = path.lstat()
             found.append((rel, info.st_size, info.st_mtime_ns))
     return sorted(found)

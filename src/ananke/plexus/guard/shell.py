@@ -97,6 +97,7 @@ class ShellAction:
     pattern: str | None = None  # search pattern, when exactly one is given
     graph_command: str | None = None  # "outline", "symbol", ... for ``ananke context ...``
     target: str | None = None  # ``--target`` of ``ananke context miss``
+    more_paths: tuple[str, ...] = ()  # a search's other folders or files, after ``path``
     span: int | None = None  # for a ranged read: how many lines it asks for, when the command says
 
 
@@ -516,5 +517,6 @@ def _search(head: str, args: list[str], base: str | None) -> ShellAction:
             return _OTHER  # no pattern at all
         patterns.append(operands.pop(0))
     where = _join(base, _expand(operands[0])) if operands else base
+    more = tuple(p for p in (_join(base, _expand(o)) for o in operands[1:]) if p)
     pattern = patterns[0] if len(patterns) == 1 and not from_file else None
-    return ShellAction("search", path=where, pattern=pattern)
+    return ShellAction("search", path=where, pattern=pattern, more_paths=more)

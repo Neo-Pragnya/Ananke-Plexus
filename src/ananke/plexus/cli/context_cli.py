@@ -378,13 +378,22 @@ def constant(
 
 
 @context_app.command("table")
-def table(name: str, project: Path = _PROJECT, as_json: bool = _JSON) -> None:
+def table(
+    name: str,
+    project: Path = _PROJECT,
+    writes: bool = typer.Option(False, "--writes", help="Only the code that writes the table"),
+    reads: bool = typer.Option(False, "--reads", help="Only the code that reads it"),
+    as_json: bool = _JSON,
+) -> None:
     """Code that reads and writes a SQL table, with the evidence."""
     from ananke.plexus.context import ContextError
     from ananke.plexus.questions import table as run
 
+    if writes and reads:
+        typer.echo("error: use --writes or --reads, not both (INVALID_REQUEST)", err=True)
+        raise typer.Exit(2)
     try:
-        result = run(project, name)
+        result = run(project, name, mode="writes" if writes else "reads" if reads else "both")
     except ContextError as exc:
         raise _fail(exc) from exc
     _answer(result, as_json)
