@@ -63,9 +63,13 @@ def load(root: Path) -> Settings:
     exempt = _words(merged.get("exempt"))
     lease = merged.get("claim_lease")
     return Settings(
-        read_limit=limit if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0 else base.read_limit,
+        read_limit=limit
+        if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0
+        else base.read_limit,
         enforce=enforce if enforce in MODES else base.enforce,
-        source_suffixes=tuple(s if s.startswith(".") else "." + s for s in suffixes) if suffixes else base.source_suffixes,
+        source_suffixes=tuple(s if s.startswith(".") else "." + s for s in suffixes)
+        if suffixes
+        else base.source_suffixes,
         claim_lease=lease if isinstance(lease, str) and lease else base.claim_lease,
         exempt=exempt if exempt is not None else base.exempt,
     )

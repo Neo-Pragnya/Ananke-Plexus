@@ -20,7 +20,18 @@ _SPEC = "docs/reference/graph-first.md"
 MAX_QUESTION_CHARS = 400  # the same limit as ananke.plexus.usage.MAX_QUESTION_CHARS
 
 GRAPH_COMMANDS = frozenset(
-    {"outline", "symbol", "callers", "literal", "constant", "table", "config", "tests", "ask", "map"}
+    {
+        "outline",
+        "symbol",
+        "callers",
+        "literal",
+        "constant",
+        "table",
+        "config",
+        "tests",
+        "ask",
+        "map",
+    }
 )
 _READERS = frozenset({"cat", "less", "more", "bat", "batcat"})
 _RANGED_AFTER = frozenset({"head", "tail"})
@@ -80,7 +91,9 @@ class ShellAction:
     """What a shell command line does, as far as the guard cares."""
 
     action: str  # a guard.core.ACTIONS value: read, ranged_read, search, edit, graph, miss, other
-    path: str | None = None  # file read or edited, folder searched, or the project of an ananke command
+    path: str | None = (
+        None  # file read or edited, folder searched, or the project of an ananke command
+    )
     pattern: str | None = None  # search pattern, when exactly one is given
     graph_command: str | None = None  # "outline", "symbol", ... for ``ananke context ...``
     target: str | None = None  # ``--target`` of ``ananke context miss``
@@ -120,7 +133,11 @@ def classify(command: str) -> ShellAction:
                 return _OTHER  # cd to something we would only guess at
             base = _join(base, _expand(words[1]))
             continue
-        nxt = _strip_prefix(segments[index + 1][0]) if piped_into and index + 1 < len(segments) else None
+        nxt = (
+            _strip_prefix(segments[index + 1][0])
+            if piped_into and index + 1 < len(segments)
+            else None
+        )
         found = _classify_words(words, base, nxt)
         if found.action != "other":
             return found
@@ -185,7 +202,12 @@ def _split_redirects(words: list[str]) -> tuple[list[str], list[str]]:
         word = words[i]
         if word in _REDIRECTS:
             target = words[i + 1] if i + 1 < len(words) else ""
-            if word in _WRITE_REDIRECTS and target and not target.startswith("/dev/") and not target.isdigit():
+            if (
+                word in _WRITE_REDIRECTS
+                and target
+                and not target.startswith("/dev/")
+                and not target.isdigit()
+            ):
                 written.append(target)
             if kept and kept[-1].isdigit():
                 kept.pop()  # the descriptor of ``2>``
@@ -273,7 +295,9 @@ def _ananke(words: list[str], base: str | None) -> ShellAction | None:
     if command not in GRAPH_COMMANDS:
         return _OTHER
     if command == "outline" and positional:
-        return ShellAction("graph", path=_join(where, _expand(positional[0])), graph_command=command)
+        return ShellAction(
+            "graph", path=_join(where, _expand(positional[0])), graph_command=command
+        )
     return ShellAction("graph", path=where, graph_command=command)
 
 
@@ -316,16 +340,22 @@ def _git(words: list[str], base: str | None) -> ShellAction | None:
     return None
 
 
-def _reader(head: str, args: list[str], base: str | None, nxt: list[str] | None) -> ShellAction | None:
+def _reader(
+    head: str, args: list[str], base: str | None, nxt: list[str] | None
+) -> ShellAction | None:
     files: list[str] = []
     ranged = False
     i = 0
     while i < len(args):
         arg = args[i]
-        if head in ("bat", "batcat") and (arg in ("-r", "--line-range") or arg.startswith("--line-range=")):
+        if head in ("bat", "batcat") and (
+            arg in ("-r", "--line-range") or arg.startswith("--line-range=")
+        ):
             ranged = True
             i += 1 if "=" in arg else 2
-        elif (arg.startswith("+") and head in ("less", "more")) or (arg.startswith("-") and arg != "-"):
+        elif (arg.startswith("+") and head in ("less", "more")) or (
+            arg.startswith("-") and arg != "-"
+        ):
             i += 1
         else:
             files.append(arg)

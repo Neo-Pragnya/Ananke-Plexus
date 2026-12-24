@@ -28,6 +28,7 @@ import re
 import shlex
 import time
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -48,9 +49,13 @@ ACTIONS = (
 MODES = ("deny", "advise", "off")
 
 BUDGET_SECONDS = 0.120  # §3.1: the guard aborts its own work at 120 ms and allows
-_deadline: float | None = None  # set by :func:`arm` (the console script); a library call has no deadline
+_deadline: float | None = (
+    None  # set by :func:`arm` (the console script); a library call has no deadline
+)
 NAMES_FILE = Path(".ananke") / "context" / "names.txt"
-MAX_READ_BYTES = 8 * 1024 * 1024  # a bigger "source" file is not counted line by line: it is allowed
+MAX_READ_BYTES = (
+    8 * 1024 * 1024
+)  # a bigger "source" file is not counted line by line: it is allowed
 _LAST = "\x1flast-refusal\x1f"  # unlock-row prefix that remembers an agent's last refusal (never a real target)
 _SEP = "\x1f"
 _DEFINITION = re.compile(
@@ -172,6 +177,11 @@ def arm(started: float, budget: float = BUDGET_SECONDS) -> None:
     _deadline = started + budget
 
 
+def disarm() -> None:
+    global _deadline
+    _deadline = None
+
+
 def check_budget() -> None:
     if _deadline is not None and time.monotonic() > _deadline:
         raise GuardTimeout("guard time budget passed")
@@ -253,7 +263,9 @@ class _Run:
         self._board: Any = None
         self._opened = False
         here = os.path.realpath(cwd)
-        self.suffix = "" if here == os.path.realpath(root) else f" --project {shlex.quote(str(root))}"
+        self.suffix = (
+            "" if here == os.path.realpath(root) else f" --project {shlex.quote(str(root))}"
+        )
 
     # board access (fails open: no board means no state, and every check below then allows)
 
@@ -268,7 +280,7 @@ class _Run:
                 if self._board is not None:
                     # a hook must not wait 2 s behind another writer; past this the write is skipped
                     self._board._conn.execute("PRAGMA busy_timeout = 100")
-            except Exception:  # noqa: BLE001 - the guard fails open
+            except Exception:
                 self._board = None
             check_budget()
         return self._board
@@ -279,7 +291,7 @@ class _Run:
 
     def count(self, decision: Decision, path: str | None = None) -> Decision:
         if decision.count and self.board is not None:
-            try:
+            with suppress(Exception):  # fails open: a busy board loses one write
                 self.board.count(
                     day=time.strftime("%Y-%m-%d", time.localtime(self.now)),
                     session=self.session,
@@ -289,8 +301,6 @@ class _Run:
                     name=decision.count_name,
                     path=path,
                 )
-            except Exception:  # noqa: BLE001 - a busy board loses one count, never the answer
-                pass
         self._renew()
         self.close()
         return decision
@@ -299,37 +309,40 @@ class _Run:
         board = self.board
         if board is None:
             return
-        try:
+        with suppress(Exception):  # fails open: a busy board loses one write
             task = board.task_for_worktree(os.path.realpath(self.root))
             if task is not None:
                 lease = seconds(self.settings.claim_lease, 4 * 3600)
                 board.renew(task_id=task["task_id"], lease_seconds=lease, now=self.now)
-        except Exception:  # noqa: BLE001
-            pass
 
     def _refuse(self, message: str, event: str, target: str, path: str | None = None) -> Decision:
         if self.settings.enforce == "advise":
-            return self.count(Decision(True, message, event.replace("_refused", "_advised"), self.event.tool, "advise"), path)
+            return self.count(
+                Decision(
+                    True, message, event.replace("_refused", "_advised"), self.event.tool, "advise"
+                ),
+                path,
+            )
         if self.board is not None:
-            try:
-                self.board.add_unlock(session=self.session, agent=self.agent, target=_LAST + target, until=self.now)
-            except Exception:  # noqa: BLE001
-                pass
+            with suppress(Exception):  # fails open: a busy board loses one write
+                self.board.add_unlock(
+                    session=self.session, agent=self.agent, target=_LAST + target, until=self.now
+                )
         return self.count(Decision(False, message, event, self.event.tool, "deny"), path)
 
     def _unlocked(self, target: str) -> bool:
         board = self.board
-        return board is not None and bool(board.unlocked(self.session, target, agent=self.agent, now=self.now))
+        return board is not None and bool(
+            board.unlocked(self.session, target, agent=self.agent, now=self.now)
+        )
 
     # the steps of §3.1
 
     def graph(self, rel: str | None) -> Decision:
         command = self.event.graph_command or ""
         if command == "outline" and rel is not None and self.board is not None:
-            try:
+            with suppress(Exception):  # fails open: a busy board loses one write
                 self.board.mark_outlined(actor_key(self.session, self.agent), rel, now=self.now)
-            except Exception:  # noqa: BLE001
-                pass
         return self.count(Decision(True, "", "graph_call", command))
 
     def miss(self, target: str | None) -> Decision:
@@ -340,10 +353,10 @@ class _Run:
         elif not ("/" in target or "." in target):
             target = symbol_name(target) or target
         if target is not None and self.board is not None:
-            try:
-                self.board.add_unlock(session=self.session, agent=self.agent, target=target, now=self.now)
-            except Exception:  # noqa: BLE001
-                pass
+            with suppress(Exception):  # fails open: a busy board loses one write
+                self.board.add_unlock(
+                    session=self.session, agent=self.agent, target=target, now=self.now
+                )
         return self.count(Decision(True, "", "miss", name))
 
     def _last_refusal(self) -> str | None:

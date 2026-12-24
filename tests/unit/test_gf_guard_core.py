@@ -26,7 +26,9 @@ def _git(cwd: Path, *args: str) -> None:
     )  # fmt: skip
 
 
-def make_repo(root: Path, *, names: tuple[str, ...] = ("Board", "claim", "MAX_ITEMS", "f1")) -> Path:
+def make_repo(
+    root: Path, *, names: tuple[str, ...] = ("Board", "claim", "MAX_ITEMS", "f1")
+) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     _git(root, "init", "-q", "-b", "main")
     (root / "src").mkdir(exist_ok=True)
@@ -35,7 +37,9 @@ def make_repo(root: Path, *, names: tuple[str, ...] = ("Board", "claim", "MAX_IT
     (root / "README.md").write_text("# x\n" * 400, encoding="utf-8")
     if names:
         (root / ".ananke" / "context").mkdir(parents=True, exist_ok=True)
-        (root / ".ananke" / "context" / "names.txt").write_text("\n".join(names) + "\n", encoding="utf-8")
+        (root / ".ananke" / "context" / "names.txt").write_text(
+            "\n".join(names) + "\n", encoding="utf-8"
+        )
     return root
 
 
@@ -94,7 +98,9 @@ def test_small_non_source_missing_or_outside_reads_are_allowed(tmp_path: Path, p
 def test_ranged_reads_are_always_allowed_and_counted(tmp_path: Path) -> None:
     root = make_repo(tmp_path / "r")
     for _ in range(3):
-        assert decide(ev(root, "ranged_read", path="src/big.py")) == Decision(True, "", "ranged_read", "Read")
+        assert decide(ev(root, "ranged_read", path="src/big.py")) == Decision(
+            True, "", "ranged_read", "Read"
+        )
     assert counters(root)["ranged_read"] == 3
 
 
@@ -102,7 +108,9 @@ def test_outline_marks_the_file_for_this_session_only(tmp_path: Path) -> None:
     root = make_repo(tmp_path / "r")
     graph = decide(ev(root, "graph", tool="Bash", graph_command="outline", path="src/big.py"))
     assert graph == Decision(True, "", "graph_call", "outline")
-    assert decide(ev(root, "read", path="src/big.py")) == Decision(True, "", "read_after_outline", "Read")
+    assert decide(ev(root, "read", path="src/big.py")) == Decision(
+        True, "", "read_after_outline", "Read"
+    )
     assert not decide(ev(root, "read", path="src/big.py", session="s2")).allow
 
 
@@ -111,7 +119,9 @@ def test_outline_of_one_agent_counts_for_that_agent_only(tmp_path: Path) -> None
     decide(ev(root, "graph", tool="Bash", graph_command="outline", path="src/big.py", agent="a1"))
     assert decide(ev(root, "read", path="src/big.py", agent="a1")).allow
     assert not decide(ev(root, "read", path="src/big.py", agent="a2")).allow
-    assert not decide(ev(root, "read", path="src/big.py")).allow  # the main agent (no id) did not outline it
+    assert not decide(
+        ev(root, "read", path="src/big.py")
+    ).allow  # the main agent (no id) did not outline it
 
 
 def test_outline_through_the_tool_server_marks_too(tmp_path: Path) -> None:
@@ -156,7 +166,18 @@ def test_constant_search_names_the_constant_command(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "pattern",
-    ["timeout", "Board claim", "'reason'", '"Board"', "Board|claim", "Boar", "board", "TODO", "", None],
+    [
+        "timeout",
+        "Board claim",
+        "'reason'",
+        '"Board"',
+        "Board|claim",
+        "Boar",
+        "board",
+        "TODO",
+        "",
+        None,
+    ],
 )
 def test_plain_text_searches_are_never_refused(tmp_path: Path, pattern: str | None) -> None:
     root = make_repo(tmp_path / "r")
@@ -166,9 +187,13 @@ def test_plain_text_searches_are_never_refused(tmp_path: Path, pattern: str | No
 
 def test_miss_with_target_unlocks_exactly_that_target_for_that_session(tmp_path: Path) -> None:
     root = make_repo(tmp_path / "r")
-    assert decide(ev(root, "miss", tool="Bash", target="Board")) == Decision(True, "", "miss", "target")
+    assert decide(ev(root, "miss", tool="Bash", target="Board")) == Decision(
+        True, "", "miss", "target"
+    )
     assert decide(ev(root, "search", tool="Grep", pattern="Board")).count == "search_unlocked"
-    assert not decide(ev(root, "search", tool="Grep", pattern="claim")).allow  # another name stays guarded
+    assert not decide(
+        ev(root, "search", tool="Grep", pattern="claim")
+    ).allow  # another name stays guarded
     assert not decide(ev(root, "search", tool="Grep", pattern="Board", session="s2")).allow
     assert not decide(ev(root, "search", tool="Grep", pattern="Board", agent="sub")).allow
 
@@ -183,7 +208,9 @@ def test_miss_without_target_unlocks_this_agents_last_refusal(tmp_path: Path) ->
     root = make_repo(tmp_path / "r")
     assert not decide(ev(root, "read", path="src/big.py", agent="a1")).allow
     assert not decide(ev(root, "search", tool="Grep", pattern="Board", agent="a2")).allow
-    assert decide(ev(root, "miss", tool="Bash", agent="a1")) == Decision(True, "", "miss", "last_refusal")
+    assert decide(ev(root, "miss", tool="Bash", agent="a1")) == Decision(
+        True, "", "miss", "last_refusal"
+    )
     assert decide(ev(root, "read", path="src/big.py", agent="a1")).allow
     assert not decide(ev(root, "search", tool="Grep", pattern="Board", agent="a1")).allow
     assert not decide(ev(root, "search", tool="Grep", pattern="Board", agent="a2")).allow
@@ -211,7 +238,11 @@ def test_settings_off_advise_limit_suffixes_and_exempt(tmp_path: Path) -> None:
     assert decide(ev(root, "read", path="src/big.py")) == Decision(True)
     config.write_text('[context]\nenforce = "advise"\n', encoding="utf-8")
     got = decide(ev(root, "read", path="src/big.py"))
-    assert got.allow and got.mode == "advise" and got.message.startswith("ananke: src/big.py has 360 lines.")
+    assert (
+        got.allow
+        and got.mode == "advise"
+        and got.message.startswith("ananke: src/big.py has 360 lines.")
+    )
     assert got.count == "read_advised"
     config.write_text("[context]\nread_limit = 400\n", encoding="utf-8")
     assert decide(ev(root, "read", path="src/big.py")).allow
@@ -220,17 +251,25 @@ def test_settings_off_advise_limit_suffixes_and_exempt(tmp_path: Path) -> None:
     config.write_text('[context]\nexempt = ["src/b*.py"]\n', encoding="utf-8")
     assert decide(ev(root, "read", path="src/big.py")).allow
     config.write_text("not toml [[[", encoding="utf-8")
-    assert not decide(ev(root, "read", path="src/big.py")).allow  # unreadable settings: the defaults
+    assert not decide(
+        ev(root, "read", path="src/big.py")
+    ).allow  # unreadable settings: the defaults
 
 
 def test_settings_from_pyproject(tmp_path: Path) -> None:
     root = make_repo(tmp_path / "r")
-    (root / "pyproject.toml").write_text("[tool.ananke.context]\nread_limit = 1000\n", encoding="utf-8")
+    (root / "pyproject.toml").write_text(
+        "[tool.ananke.context]\nread_limit = 1000\n", encoding="utf-8"
+    )
     assert decide(ev(root, "read", path="src/big.py")).allow
 
 
-def test_repository_is_found_from_the_target_in_a_linked_worktree_of_another_repo(tmp_path: Path) -> None:
-    session_repo = make_repo(tmp_path / "a", names=())  # the session sits here: no names, so it guards nothing
+def test_repository_is_found_from_the_target_in_a_linked_worktree_of_another_repo(
+    tmp_path: Path,
+) -> None:
+    session_repo = make_repo(
+        tmp_path / "a", names=()
+    )  # the session sits here: no names, so it guards nothing
     other = make_repo(tmp_path / "b")
     _git(other, "add", "-A")
     _git(other, "commit", "-q", "-m", "init")
@@ -241,7 +280,9 @@ def test_repository_is_found_from_the_target_in_a_linked_worktree_of_another_rep
     target = linked / "src" / "big.py"
     got = decide(ev(session_repo, "read", path=str(target)))
     assert not got.allow
-    assert got.message.startswith("ananke: src/big.py has 360 lines. Run `ananke context outline src/big.py --project ")
+    assert got.message.startswith(
+        "ananke: src/big.py has 360 lines. Run `ananke context outline src/big.py --project "
+    )
     # outline run from the session's folder against the other worktree marks it there
     decide(ev(session_repo, "graph", tool="Bash", graph_command="outline", path=str(target)))
     assert decide(ev(session_repo, "read", path=str(target))).allow
@@ -251,7 +292,9 @@ def test_repository_is_found_from_the_target_in_a_linked_worktree_of_another_rep
     assert counters(other).get("read_refused") == 1  # same common dir
 
 
-def test_cwd_inside_a_sub_folder_names_the_project_so_the_command_works_from_there(tmp_path: Path) -> None:
+def test_cwd_inside_a_sub_folder_names_the_project_so_the_command_works_from_there(
+    tmp_path: Path,
+) -> None:
     root = make_repo(tmp_path / "r")
     got = decide(ev(root / "src", "read", path="big.py"))
     project = f" --project {root}"
@@ -283,7 +326,9 @@ def test_edit_outside_claim(tmp_path: Path) -> None:
         "ananke: README.md is not in T1's claim. If it belongs to this task: ananke work claim T1 --add README.md"
         "   — then edit."
     )
-    assert decide(ev(root, "edit", tool="Edit", path="src/small.py")) == Decision(True, "", "edit", "Edit")
+    assert decide(ev(root, "edit", tool="Edit", path="src/small.py")) == Decision(
+        True, "", "edit", "Edit"
+    )
 
 
 def test_edit_owns_list_is_cut_at_five(tmp_path: Path) -> None:

@@ -26,7 +26,10 @@ from ananke.plexus.guard.shell import ShellAction, classify, patch_paths
         ("cat src/app.py | head -40", ShellAction("ranged_read", path="src/app.py")),
         ("cat -n src/app.py | sed -n 10,20p", ShellAction("ranged_read", path="src/app.py")),
         ("cat src/app.py 2>&1 | tail -5", ShellAction("ranged_read", path="src/app.py")),
-        ("cat src/app.py | grep -n Board", ShellAction("search", path="src/app.py", pattern="Board")),
+        (
+            "cat src/app.py | grep -n Board",
+            ShellAction("search", path="src/app.py", pattern="Board"),
+        ),
     ],
 )
 def test_reads(command: str, expected: ShellAction) -> None:
@@ -68,7 +71,10 @@ def test_search_pattern_from_file_is_not_known() -> None:
     ("command", "expected"),
     [
         ("cd /repo/b && cat src/app.py", ShellAction("read", path="/repo/b/src/app.py")),
-        ("cd /repo/b; grep -rn Board src", ShellAction("search", path="/repo/b/src", pattern="Board")),
+        (
+            "cd /repo/b; grep -rn Board src",
+            ShellAction("search", path="/repo/b/src", pattern="Board"),
+        ),
         ("cd /repo/b && rg Board", ShellAction("search", path="/repo/b", pattern="Board")),
         ("cd ../b && head -5 x.py", ShellAction("ranged_read", path="../b/x.py")),
         ("cd /repo/b && cd sub && cat x.py", ShellAction("read", path="/repo/b/sub/x.py")),
