@@ -418,7 +418,10 @@ def test_tool_server_answers_a_question(larder: Path) -> None:
 
 # ── the synthetic eval: every class a question command answers ──────────────────────────────────
 
-_TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:[_.\-][A-Za-z0-9]+)+|[A-Z][A-Z0-9_]{2,}")
+_TOKENS = (
+    re.compile(r"[A-Za-z][A-Za-z0-9]*(?:[_.\-][A-Za-z0-9]+)+"),
+    re.compile(r"\b[A-Z][A-Z0-9_]{2,}\b"),
+)
 
 
 def _answer_with_a_command(root: Path, case: dict[str, Any]) -> list[str]:
@@ -427,8 +430,8 @@ def _answer_with_a_command(root: Path, case: dict[str, Any]) -> list[str]:
     quoted = re.search(r'"([^"]+)"', question)
     token = quoted.group(1) if quoted else None
     if token is None:
-        found = _TOKEN.search(question)
-        token = found.group(0) if found else question
+        found = [m.group(0) for t in _TOKENS if (m := t.search(question))]
+        token = found[0] if found else question
     kind = case["class"]
     if kind in ("string", "dynamic"):
         result = questions.literal(root, token)
@@ -481,3 +484,17 @@ def test_constant_answers_for_a_constant_that_is_not_a_list(tmp_path: Path) -> N
     assert "app/limits.py:1 MAX_ITEMS = int 50" in result["text"]
     assert "cap" in symbols(result)
     assert "README.md:1" in result["mentions"]
+
+
+def test_tests_aim_at_the_code_when_a_test_file_has_a_namesake(tmp_path: Path) -> None:
+    root = scratch(
+        tmp_path,
+        {
+            "lib.py": "def digest(x):\n    return x\n",
+            "tests/helpers.py": "def digest(x):\n    return 'fake'\n",
+            "tests/test_lib.py": "from lib import digest\n\ndef test_digest():\n    assert digest(1)\n",
+        },
+    )
+    result = questions.tests(root, "digest")
+    assert symbols(result)[0] == "test_digest"
+    assert all(row["role"] != "is a test" for row in result["rows"])
