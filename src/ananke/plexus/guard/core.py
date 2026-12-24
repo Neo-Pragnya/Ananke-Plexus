@@ -616,7 +616,45 @@ class _Run:
                 f"ananke: {name} is a symbol here. Run `ananke context callers {name}{self.suffix}` (who uses it) or "
                 f"`ananke context symbol {name}{self.suffix}` (its source).\n{_builtin_lines(name, self.suffix)}{miss}"
             )
+        hint = self._documents_hint()
+        if (
+            hint
+        ):  # a folder of documents that also holds a source file: the form that is not refused
+            head, _, last = message.rpartition(miss)
+            message = f"{head}{hint}{miss}{last}"
         return self._refuse(message, "search_refused", name)
+
+    def _documents_hint(self) -> str:
+        """For a search refused in a named folder that holds more documents than source files (a stray example
+        script among the notes): the include filter that keeps it to the documents, which is not refused. ''
+        when no folder was named, or the folders are mostly source."""
+        suffixes = tuple(self.settings.source_suffixes)
+        cwd = Path(os.path.abspath(self.event.cwd or os.getcwd()))
+        counts: dict[str, int] = {}
+        sources = seen = 0
+        for item in (self.event.path, *self.event.more_paths):
+            target = _absolute(cwd, item) if item else None
+            if target is None or not target.is_dir():
+                continue
+            for _folder, dirs, files in os.walk(target):
+                dirs[:] = [d for d in dirs if not d.startswith(".")]
+                seen += len(files) + len(dirs)
+                if seen > MAX_SCAN_ENTRIES:
+                    return ""
+                for f in files:
+                    ext = os.path.splitext(f)[1]
+                    if f.endswith(suffixes):
+                        sources += 1
+                    elif ext in _DOC_TYPES.values():
+                        counts[ext] = counts.get(ext, 0) + 1
+        documents = sum(counts.values())
+        if not documents or documents <= sources:
+            return ""
+        ext = max(counts, key=lambda e: (counts[e], e == ".md"))
+        return (
+            f"To search only the documents there: add --include '*{ext}' (a search kept to documents is not "
+            "refused).\n"
+        )
 
     def _outside_source(self) -> bool:
         """A search whose every named path is a non-source file, or a folder holding no source file (documents,

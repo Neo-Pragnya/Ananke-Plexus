@@ -289,12 +289,75 @@ def _s_files(n: int) -> str:
     return f"{n} Python file{'' if n == 1 else 's'}"
 
 
+@dataclass(frozen=True)
+class Alias:
+    """A name bound by ``import M as NAME`` or ``from M import X as NAME``: where, and what it stands for."""
+
+    path: str
+    line: int
+    target: str  # absolute dotted name: "pkg.mod" for a module, "pkg.mod.X" for a name from it
+    written: str  # the import line as written (stripped, at most 120 characters)
+
+
+def import_aliases(root: Path, name: str, rel: str | None = None) -> list[Alias]:
+    """Where ``name`` is bound by an import with ``as`` (in ``rel`` only when given): Python files whose text holds
+    ``as NAME``, read by ``ast``; relative imports made absolute from the file's package."""
+    if not name.isidentifier():
+        return []
+    spec = [rel] if rel else ["*.py"]
+    listed = (
+        _git(root, "grep", "-l", "-w", "-I", "--untracked", "-e", f"as {name}", "--", *spec) or ""
+    )
+    found: list[Alias] = []
+    for each in sorted(listed.splitlines())[:MAX_FILES]:
+        for path, tree, where in _trees(root, each)[:1]:
+            lines = _source_lines(root, path)
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Import | ast.ImportFrom):
+                    continue
+                for alias in node.names:
+                    if alias.asname != name:
+                        continue
+                    if isinstance(node, ast.Import):
+                        target = alias.name
+                    else:
+                        base = _absolute_module(path, node.module or "", node.level)
+                        target = f"{base}.{alias.name}" if base else alias.name
+                    line = where[node.lineno - 1] if where else node.lineno
+                    text = lines[line - 1].strip()[:120] if 0 < line <= len(lines) else ""
+                    found.append(Alias(path, line, target, text))
+    return sorted(set(found), key=lambda a: (a.path, a.line))
+
+
+def _absolute_module(path: str, module: str, level: int) -> str:
+    """``from ..x import y`` in ``a/b/c.py`` names ``a.x``: the package of the file, ``level - 1`` steps up."""
+    if not level:
+        return module
+    parts = path[:-3].split("/")[:-1]  # the file's package
+    parts = parts[: len(parts) - (level - 1)] if level > 1 else parts
+    return ".".join([*parts, module] if module else parts)
+
+
+def _source_lines(root: Path, rel: str) -> list[str]:
+    from ananke.plexus.context import source_text
+
+    try:
+        return source_text(root, rel).splitlines()
+    except OSError:
+        return []
+
+
 def import_uses(root: Path, graph: GraphSnapshot, name: str, rel: str | None, *, outside: str | None = None,
                 limit: int = 12) -> dict[str, Any] | None:  # fmt: skip
     """``callers NAME [--path FILE]`` for a name bound by an import (or a builtin): import lines, calls and other
     uses, each with its enclosing symbol. ``None`` when no Python file looked at imports or uses it."""
     short = name.rsplit(".", 1)[-1]
-    if rel is not None:
+    folder = rel is not None and (root / rel).is_dir()
+    if rel is not None and folder:  # a folder: the Python files under it that mention the name
+        listed = _git(root, "grep", "-l", "-w", "-I", "--untracked", "-e", short, "--",
+                      f"{rel.rstrip('/')}/*.py") or ""  # fmt: skip
+        files = sorted(listed.splitlines())
+    elif rel is not None:
         files = [rel]
     else:
         listed = (
@@ -303,7 +366,7 @@ def import_uses(root: Path, graph: GraphSnapshot, name: str, rel: str | None, *,
         files = sorted(listed.splitlines())
     if outside:
         files = [f for f in files if not (f == outside or f.startswith(outside.rstrip("/") + "/"))]
-    if rel is not None and not rel.endswith(".py"):
+    if rel is not None and not folder and not rel.endswith(".py"):
         text = (
             f"calls by import binding are read for Python files only; {rel} is not one, so its uses of "
             f"{short} are not resolved (not supported for this language yet): git grep -n -w {short} -- {rel}\n"
@@ -311,6 +374,21 @@ def import_uses(root: Path, graph: GraphSnapshot, name: str, rel: str | None, *,
         return {"name": name, "resolved": 0, "source_uses": 0, "other_mentions": 0, "possible_calls": 0,
                 "text": text}  # fmt: skip
     found = _uses_by_group(root, files, name)
+    if (
+        not found
+        and rel is not None
+        and "." in name
+        and name.split(".", 1)[0] in sys.stdlib_module_names
+    ):
+        # a standard-library function the file or folder does not use: say so, not "no symbol named"
+        read = len(files[:MAX_FILES])
+        text = (
+            f"0 uses of {name} in {rel} ({name} is defined outside this project (standard library); looked at "
+            f"the imports and calls of {read} Python file{'' if read == 1 else 's'} there); the rest of the "
+            f"repository: ananke context callers {name}\n"
+        )
+        return {"name": name, "resolved": 0, "source_uses": 0, "other_mentions": 0, "possible_calls": 0,
+                "outside_project": [], "outside_applied": True, "text": text}  # fmt: skip
     if not found:
         return None
     lines: list[str] = []

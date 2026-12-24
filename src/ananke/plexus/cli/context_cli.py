@@ -123,7 +123,11 @@ def symbol(
 def callers(
     name: str,
     project: Path = _PROJECT,
-    path: str | None = typer.Option(None, "--path", help="Only the symbol in this file"),
+    path: str | None = typer.Option(
+        None,
+        "--path",
+        help="Only the symbol in this file; for a library name (json.loads), its uses in this file or folder",
+    ),
     outside: str | None = typer.Option(
         None, "--outside", help="Leave out uses in this file or folder (its own uses, say)"
     ),

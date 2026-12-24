@@ -656,14 +656,23 @@ def literal(
         (r, n) for _, _, n, r in held
     }  # a constant's member is said once, as "also a member of"
     how: str = match
+    mentions: list[str] = []
+    phrase: list[dict[str, Any]] = []
     if not rows and match == "contains" and _is_words(query):
-        wanted = {w.lower() for w in _QUERY_WORD.findall(query) if _stem(w) not in _STOP}
-        rows, places = _literal_rows(
-            index, lambda found: 0 if found.lower() in wanted else None, scope
-        )
-        how = "one of its words"
-    mentions = []
-    if rows or not _is_words(query):
+        # a sentence (an error message) passed as a plain argument is not a stored fact: the code lines holding
+        # the whole phrase come first, and only when there are none does the answer fall back to its words
+        mentions = _mentions(root, _grep(root, "-F", "-e", query), places, scope)
+        phrase, mentions = _fragment_rows(root, query, match, mentions)
+        if not phrase:
+            wanted = {w.lower() for w in _QUERY_WORD.findall(query) if _stem(w) not in _STOP}
+            rows, places = _literal_rows(
+                index, lambda found: 0 if found.lower() in wanted else None, scope
+            )
+            how = "one of its words"
+            mentions = []
+    if phrase:
+        rows = sorted(phrase, key=lambda r: r["test"])
+    elif rows or not _is_words(query):
         mentions = _mentions(root, _grep(root, "-F", "-e", query), places, scope)
         built, mentions = _fragment_rows(root, query, match, mentions)
         rows = sorted(

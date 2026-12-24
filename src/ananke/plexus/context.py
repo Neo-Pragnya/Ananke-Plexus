@@ -599,7 +599,12 @@ def symbol(
     if split and not found:
         return {"name": name, "matches": len(split), "text": "\n\n".join(split) + "\n"}
     if not found:
-        return _symbol_elsewhere(root, graph, name, rel)
+        try:
+            return _symbol_elsewhere(root, graph, name, rel)
+        except ContextError:
+            if answer := _through_alias(root, name, rel, "symbol"):
+                return answer
+            raise
     parts = list(split)
     if len(found) > MAX_BODIES:
         rows = "\n".join(f"{_where(n)} {n.kind} {n.name}" for n in found[:50])
@@ -804,6 +809,37 @@ def _callers_elsewhere(
     }
 
 
+def _through_alias(root: Path, name: str, rel: str | None, command: str, *,
+                   outside: str | None = None) -> dict[str, Any] | None:  # fmt: skip
+    """``symbol``/``callers`` of a name the graph does not know because an import binds it with ``as``: where it is
+    bound, then the answer for what it stands for (calls through the alias resolve to the original)."""
+    from ananke.plexus.reach import import_aliases
+
+    if "." in name:
+        return None
+    aliases = import_aliases(root, name, rel)
+    if not aliases:
+        return None
+    heads = [
+        f"{name} is bound by an import in {a.path}:{a.line}: {a.written}"
+        for a in aliases[:MAX_BODIES]
+    ]
+    targets = sorted({a.target for a in aliases})
+    parts: list[str] = []
+    for target in targets[:MAX_BODIES]:
+        try:
+            if command == "symbol":
+                answer = symbol(root, target)
+            else:
+                answer = callers(root, target, outside=outside)
+            parts.append(f"{command} of {target}:\n{answer['text']}")
+        except ContextError as exc:
+            parts.append(f"{command} of {target}: {exc}\n")
+    text = "\n".join(heads) + "\n" + "".join(parts)
+    return {"name": name, "aliases": [a.target for a in aliases], "resolved": 0, "source_uses": 0,
+            "other_mentions": 0, "possible_calls": 0, "matches": len(targets), "text": text}  # fmt: skip
+
+
 def _attribute_answer(
     root: Path, graph: GraphSnapshot, name: str, rel: str | None, away: str | None = None
 ) -> dict[str, Any]:
@@ -937,7 +973,12 @@ def _callers_graph(
         )
     found = _matches(graph, name, rel)
     if not found:
-        answer = _callers_elsewhere(root, graph, name, rel, away)
+        try:
+            answer = _callers_elsewhere(root, graph, name, rel, away)
+        except ContextError:
+            if alias := _through_alias(root, name, rel, "callers", outside=outside):
+                return alias
+            raise
         return _say_outside(answer, away)
     ids = {n.node_id for n in found}
     edges = sorted(

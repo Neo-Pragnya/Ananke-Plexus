@@ -82,7 +82,7 @@ TOOL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
     ),
     "ananke.context.callers": (
         "What calls a symbol, and text matches not resolved; with: only calls passing KW or KW=VALUE; .NAME: "
-        "every use of an attribute.",
+        "every use of an attribute; path with a library name (json.loads): its uses in that file or folder.",
         _obj({"name": _S, "path": _S, "with": _S, "rev": _S, "against": _S}, ["name"]),
     ),
     "ananke.context.literal": (
