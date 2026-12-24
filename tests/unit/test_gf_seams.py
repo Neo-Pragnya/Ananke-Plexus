@@ -180,7 +180,7 @@ def test_new_tools_delegate_to_the_stubs(tmp_path: Path, tool: str, section: str
 
 def _stubs() -> list[tuple[str, Callable[[], object], str]]:
     from ananke.plexus import planner, questions, ranking, usage
-    from ananke.plexus.graph import facts, fragments, history
+    from ananke.plexus.graph import facts, history
     from ananke.plexus.graph.models import GraphSnapshot
     from ananke.plexus.guard import core, shell
     from ananke.plexus.guard import main as guard_main
@@ -192,15 +192,6 @@ def _stubs() -> list[tuple[str, Callable[[], object], str]]:
     return [
         ("facts.extract", lambda: facts.extract(ast.parse("x = 1"), "a.py"), "§1.1"),
         ("facts.is_test_path", lambda: facts.is_test_path("tests/test_a.py"), "§1.1"),
-        (
-            "fragments.load_or_parse",
-            lambda: fragments.load_or_parse(root, "a.py", "0" * 40),
-            "§1.1",
-        ),
-        ("fragments.blob_hash", lambda: fragments.blob_hash(b""), "§1.1"),
-        ("fragments.cache_status", lambda: fragments.cache_status(root), "§1.1"),
-        ("fragments.cache_prune", lambda: fragments.cache_prune(root, older_than_days=30), "§1.1"),
-        ("fragments.cache_clear", lambda: fragments.cache_clear(root), "§1.1"),
         ("history.cochange", lambda: history.cochange(root, "a.py", 5), "§1.1"),
         ("history.mine", lambda: history.mine(root), "§1.1"),
         ("questions.literal", lambda: questions.literal(root, "x"), "§2.1"),

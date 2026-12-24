@@ -6,6 +6,7 @@ import io
 import json
 import os
 import posixpath
+import re
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -855,7 +856,9 @@ def _python_symbols(
                     )
                     methods[item.name][member.name] = m_id
 
-    refs: list[dict[str, Any]] = [{"k": "defs", "defs": defs, "methods": methods}]
+    refs: list[dict[str, Any]] = [
+        {"k": "defs", "defs": defs, "methods": methods, "constants": module_constants(tree)}
+    ]
     for statement in import_statements(tree):
         refs.append(
             {
@@ -932,6 +935,50 @@ def _python_symbols(
                 if isinstance(end, int) and 0 < end <= len(cells):
                     node.metadata["end_line"] = cells[end - 1][1]
     return edges, refs
+
+
+_CONSTANT_LINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?::[^=\n]*)?=(?!=)", re.M)
+
+
+def _is_constant_name(name: str) -> bool:
+    return name.isidentifier() and name.isupper()
+
+
+def module_constants(tree: ast.Module) -> list[str]:
+    """Upper-case names assigned directly in the module body (``LIMIT = 3``, ``NAMES: list[str] = [...]``)."""
+    found: dict[str, None] = {}
+    for item in tree.body:
+        targets = (
+            item.targets
+            if isinstance(item, ast.Assign)
+            else [item.target]
+            if isinstance(item, ast.AnnAssign)
+            else []
+        )
+        for target in targets:
+            if isinstance(target, ast.Name) and _is_constant_name(target.id):
+                found[target.id] = None
+    return list(found)
+
+
+def scan_constants(repository_root: Path) -> set[str]:
+    """Upper-case module-level names from a line scan of the Python files, for a build that has no fragments.
+
+    A statement in the module body starts in column 0, so ``NAME = ...`` / ``NAME: T = ...`` there is one; this is the
+    text form of :func:`module_constants`, without a second parse.
+    """
+    found: set[str] = set()
+    for path in _iter_python_files(repository_root):
+        try:
+            if path.stat().st_size > _MAX_SOURCE_BYTES:
+                continue
+            text = path.read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            continue
+        found.update(
+            m.group(1) for m in _CONSTANT_LINE.finditer(text) if _is_constant_name(m.group(1))
+        )
+    return found
 
 
 def extract_python(

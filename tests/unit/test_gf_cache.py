@@ -128,6 +128,34 @@ FILES: dict[str, str] = {
 }
 
 
+def _checkout_common_entries() -> set[str]:
+    """Everything under this checkout's own ``<common git dir>/ananke/`` (empty set if there is none)."""
+    from ananke.plexus.board.store import common_dir
+
+    common = common_dir(REPO)
+    base = None if common is None else common / "ananke"
+    if base is None or not base.is_dir():
+        return set()
+    return {p.relative_to(base).as_posix() for p in base.rglob("*")}
+
+
+@pytest.fixture(autouse=True)
+def _nothing_written_into_the_checkout_s_common_dir() -> Any:
+    """Every test here works in tmp_path: none may add anything under the real repository's shared folder."""
+    before = _checkout_common_entries()
+    yield
+    added = _checkout_common_entries() - before
+    assert not added, f"a test wrote into the checkout's common git dir: {sorted(added)[:5]}"
+
+
+def test_the_checkout_s_common_dir_guard_sees_a_new_entry(tmp_path: Path) -> None:
+    """The guard above is live: a build of the checkout without ``cache_dir`` would be caught (shown on a copy)."""
+    repo = make_repo(tmp_path / "repo", {"a.py": "X = 1\n"})
+    before = {p.name for p in (repo / ".git").iterdir()}
+    fragments.build(repo)
+    assert "ananke" in {p.name for p in (repo / ".git").iterdir()} - before
+
+
 def git(root: Path, *args: str) -> str:
     done = subprocess.run(
         ["git", "-C", str(root), *args], capture_output=True, text=True, check=True
@@ -213,14 +241,25 @@ def test_golden_on_the_repository_fixtures(tmp_path: Path, fixture: str) -> None
 
 
 def test_golden_on_ananke_itself(tmp_path: Path) -> None:
-    """The whole repository, with the cache kept in a scratch folder (never in the real common dir)."""
-    cache = tmp_path / "cache"
-    expected = build_graph(REPO)
-    got, stats = fragments.build(REPO, cache_dir=cache, worktree_files=False)
+    """Ananke's own tracked files, copied into a scratch repository (nothing is built inside the checkout)."""
+    repo = tmp_path / "ananke"
+    listed = subprocess.run(
+        ["git", "-C", str(REPO), "ls-files", "-z"], capture_output=True, check=True
+    ).stdout.split(b"\0")
+    for raw in listed:
+        rel = os.fsdecode(raw)
+        source = REPO / rel
+        if rel and source.is_file() and not source.is_symlink():
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, repo / rel)
+    make_repo(repo, {})
+    expected = build_graph(repo)
+    got, stats = fragments.build(repo)
     assert stats.mode == "shared", stats.reason
+    assert stats.parsed > 500
     assert_same_graph(expected, got)
-    again, stats2 = fragments.build(REPO, cache_dir=cache, worktree_files=False)
-    assert stats2.parsed <= 1  # only a file changing under a running test could miss
+    again, stats2 = fragments.build(repo)
+    assert stats2.parsed == 0 and stats2.packed == stats2.files
     assert_same_graph(expected, again)
 
 
@@ -656,6 +695,47 @@ def test_names_file_is_written_on_every_build(tmp_path: Path) -> None:
     names = names_file.read_text().splitlines()
     assert "scrub" in names and "_hidden" not in names
     assert not [p for p in names_file.parent.iterdir() if p.name.startswith(".names")]
+
+
+CONSTANTS = {
+    "a.py": "LIMIT = 3\nNAMES: list[str] = ['x']\n_PRIVATE_CAP = 1\nlower = 2\nMixed_Case = 4\n"
+    "if LIMIT == 3:\n    NESTED = 1\n\ndef f():\n    INSIDE = 1\n\nclass K:\n    ATTR = 1\n",
+}
+
+
+def test_names_file_holds_module_constants_without_facts(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "repo", CONSTANTS)
+    _, stats = fragments.build(repo)
+    assert stats.mode == "shared"
+    names = (repo / ".ananke" / "context" / "names.txt").read_text().splitlines()
+    assert {"LIMIT", "NAMES", "_PRIVATE_CAP", "f", "K"} <= set(names)
+    assert not {"lower", "Mixed_Case", "NESTED", "INSIDE", "ATTR"} & set(names)
+    fragments.build(repo)  # from the cache, the same
+    assert (repo / ".ananke" / "context" / "names.txt").read_text().splitlines() == names
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs POSIX permissions")
+def test_names_file_is_written_on_the_fallback_road_too(tmp_path: Path) -> None:
+    from ananke.plexus import context
+
+    repo = make_repo(tmp_path / "repo", CONSTANTS)
+    shared_names = None
+    fragments.build(repo)
+    shared_names = (repo / ".ananke" / "context" / "names.txt").read_text()
+    shutil.rmtree(repo / ".ananke")
+    shutil.rmtree(repo / ".git" / "ananke")
+    common = repo / ".git"
+    mode = common.stat().st_mode
+    common.chmod(0o555)
+    try:
+        context.fresh_graph(repo)
+        build = json.loads((repo / ".ananke" / "context" / "build.json").read_text())
+        assert build["mode"] == "fallback"
+        assert (repo / ".ananke" / "context" / "names.txt").read_text() == shared_names
+        assert (repo / ".ananke" / "context" / "graph.json").is_file()
+        assert not (common / "ananke").exists()
+    finally:
+        common.chmod(mode)
 
 
 def test_fresh_graph_goes_through_the_shared_cache(tmp_path: Path) -> None:

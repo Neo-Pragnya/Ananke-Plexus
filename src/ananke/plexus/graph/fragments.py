@@ -50,6 +50,7 @@ from ananke.plexus.graph.service import (
     build_graph_from,
     extract_file,
     graph_sources,
+    scan_constants,
 )
 
 _SPEC = "docs/reference/graph-first.md"
@@ -498,6 +499,7 @@ def _check_shape(kind: FileKind, nodes: list[GraphNode], refs: list[Any], rel: s
             isinstance(defs, dict)
             and _str_map(defs.get("defs"))
             and _nested_map(defs.get("methods"))
+            and _strs(defs.get("constants"))
         )
         _need(all(_python_ref(ref) for ref in refs[2:]))
     elif kind == "javascript":
@@ -881,6 +883,9 @@ def _build_shared(
         for c in f.facts.constants
         if c.name.isupper()
     }
+    for f in kept.values():
+        if f.references[0].get("lang") == "python" and f.references[0].get("parsed"):
+            constants.update(f.references[1]["constants"])
     stats.pack = store.pack_name
     if write:
         if not store.pack or stats.files - stats.packed > max(16, stats.files // 10):
@@ -974,6 +979,10 @@ def build(
     if shared is None:
         stats.mode = "fallback"
         graph = build_graph(root)
+        if (
+            write and worktree_files
+        ):  # no fragments to take constants from: a line scan, no second parse
+            constants = scan_constants(root)
     else:
         graph, constants = shared
     stats.seconds = round(time.perf_counter() - started, 3)
