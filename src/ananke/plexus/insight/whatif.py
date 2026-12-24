@@ -30,6 +30,16 @@ _BACKWARD = {"imports", "calls", "inherits", "implements", "tests", "depends_on"
 _ORIGIN_WEIGHT = {"extracted": 1.0, "declared": 1.0, "inferred": 0.7, "ambiguous": 0.4}
 MAX_IMPACTED = 300
 _SOURCE_SUFFIXES = (".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".ipynb")
+# Ranked files (docs/reference/graph-first.md §2.3): what a change will most likely touch, best first.
+RANK_TOP = 8
+RANK_DEPTH = 1  # measured best for predicting edits (the backtest: depth 1, both directions)
+MIN_SCORE = 0.3  # a file below this is reach to watch, not a predicted edit
+# each impacted symbol of a file adds this much evidence (noisy-or), times its confidence
+GRAPH_EDGE = 0.3
+# tried by the backtest; the best is this repository's weight
+HISTORY_WEIGHTS = (0.0, 1.0, 3.0, 5.0)
+DEFAULT_HISTORY_WEIGHT = 1.0
+BACKTEST_HISTORY = 2000  # commits before the replayed ones that co-change counts are built from
 
 
 def seeds(graph: GraphSnapshot, changes: list[str]) -> tuple[list[str], list[str]]:
@@ -119,7 +129,12 @@ def run(
     graph: GraphSnapshot | None = None,
     *,
     both: bool = False,
+    rank: bool = False,
+    top: int = RANK_TOP,
+    w_hist: float | None = None,
 ) -> dict[str, Any]:
+    """What ``changes`` would reach. With ``rank``, also ``ranked``: the files the change will most likely touch,
+    each scored from the graph and from co-change history (:func:`rank_files`)."""
     from ananke.plexus.insight.timemachine import graph_of
 
     if not changes:
@@ -168,8 +183,77 @@ def run(
             "Confidence multiplies along the chain; inferred edges count 0.7 and ambiguous ones 0.4.",
         ],
     }
+    if rank:
+        report["ranked"] = rank_files(root, changes, graph=graph, top=top, w_hist=w_hist)
     report["digest"] = digest(report)
     return report
+
+
+def graph_scores(
+    graph: GraphSnapshot, start: list[str], depth: int = RANK_DEPTH
+) -> dict[str, float]:
+    """Per file, how strongly the graph ties it to ``start`` (dependants and dependencies within ``depth``): a
+    noisy-or over the file's impacted symbols, each worth ``GRAPH_EDGE`` times its confidence. Several ties beat one."""
+    misses: dict[str, float] = {}
+    for r in simulate(graph, start, depth, both=True).values():
+        if r["path"]:
+            misses[r["path"]] = misses.get(r["path"], 1.0) * (
+                1 - GRAPH_EDGE * float(r["confidence"])
+            )
+    return {p: round(1 - m, 4) for p, m in misses.items()}
+
+
+def combine(graph: float, share: float, w_hist: float) -> float:
+    """One file's score from its graph evidence and its co-change share (weighted): a noisy-or of the two."""
+    return 1 - (1 - graph) * (1 - min(1.0, max(0.0, w_hist * share)))
+
+
+def ranked_paths(
+    seeds: list[str],
+    graph_by_file: dict[str, float],
+    shares: dict[str, float],
+    w_hist: float,
+    top: int = RANK_TOP,
+) -> list[dict[str, Any]]:
+    """The seed files (score 1.0), then the ``top`` other files scoring at least ``MIN_SCORE``, best first."""
+    rows = [{"path": p, "score": 1.0, "graph": 1.0, "cochange": 1.0} for p in seeds]
+    others: list[dict[str, Any]] = []
+    for p in set(graph_by_file) | set(shares):
+        if p in seeds:
+            continue
+        g, c = graph_by_file.get(p, 0.0), shares.get(p, 0.0)
+        score = combine(g, c, w_hist)
+        if score >= MIN_SCORE:
+            others.append({"path": p, "score": round(score, 4), "graph": g, "cochange": c})
+    others.sort(key=lambda r: (-r["score"], r["path"]))
+    return rows + others[: max(0, top)]
+
+
+def rank_files(
+    root: Path,
+    changes: list[str],
+    *,
+    graph: GraphSnapshot | None = None,
+    top: int = RANK_TOP,
+    w_hist: float | None = None,
+) -> list[dict[str, Any]]:
+    """The files a change to ``changes`` will most likely touch: the changed files first (score 1), then the best
+    ``top`` others by graph ties and co-change share (``w_hist``, default ``DEFAULT_HISTORY_WEIGHT``; the backtest
+    measures the best weight for a repository). Each row: ``path``, ``score``, ``graph``, ``cochange``."""
+    from ananke.plexus.graph import history
+    from ananke.plexus.insight.timemachine import graph_of
+
+    root = root.resolve()
+    graph = graph or graph_of(root)
+    start, _ = seeds(graph, changes)
+    seed_files = sorted({_path(graph, s) for s in start} - {""})
+    known = {n.path for n in graph.nodes if n.kind == "file"}
+    shares: dict[str, float] = {}
+    for f in seed_files:
+        for other, tie in history.related(root, f, known).items():
+            shares[other] = max(shares.get(other, 0.0), tie)
+    weight = DEFAULT_HISTORY_WEIGHT if w_hist is None else w_hist
+    return ranked_paths(seed_files, graph_scores(graph, start), shares, weight, top)
 
 
 def _path(graph: GraphSnapshot, nid: str) -> str:
@@ -222,6 +306,7 @@ def backtest(root: Path, commits: int = 30, depth: int = 3) -> dict[str, Any]:
         root, "log", f"-{commits * 4}", "--no-merges", "--name-only", "--format=@@%H", timeout=120
     )
     cases: list[dict[str, Any]] = []
+    starts: dict[str, list[str]] = {}
     for block in log.split("@@")[1:]:
         lines = [x.strip() for x in block.splitlines() if x.strip()]
         sha, changed = (
@@ -253,19 +338,46 @@ def backtest(root: Path, commits: int = 30, depth: int = 3) -> dict[str, Any]:
                 "both_hits": len(both & others),
                 "baseline_predicted": len(baseline),
                 "baseline_hits": len(baseline & others),
+                "_sha": sha,
+                "_others": others,
             }
         )
+        starts[sha] = start
         if len(cases) >= commits:
             break
     if not cases:
         raise InsightError(
             "no recent commit changed two or more source files the graph knows; nothing to replay"
         )
+    shares = _shares_before(root, cases, commits * 4 + BACKTEST_HISTORY, known)
+    by_weight = {w: [0, 0] for w in HISTORY_WEIGHTS}  # weight -> [hits, predicted]
+    for case in cases:
+        sha, seed, others = case.pop("_sha"), case["seed"], case.pop("_others")
+        mine = {p: s for p, s in shares.get(sha, {}).items() if p in known}
+        top_cc = {p for p, _ in sorted(mine.items(), key=lambda x: (-x[1], x[0]))[:RANK_TOP]}
+        case["cochange_predicted"] = len(top_cc)
+        case["cochange_hits"] = len(top_cc & others)
+        g = graph_scores(graph, starts[sha])
+        for w in HISTORY_WEIGHTS:
+            got = {r["path"] for r in ranked_paths([seed], g, mine, w)[1:]}
+            by_weight[w][0] += len(got & others)
+            by_weight[w][1] += len(got)
+            if w == DEFAULT_HISTORY_WEIGHT:
+                case["ranked_predicted"] = len(got)
+                case["ranked_hits"] = len(got & others)
 
     def rate(hits: str, total: str) -> float:
         t = sum(int(c[total]) for c in cases)
         return round(sum(int(c[hits]) for c in cases) / t, 3) if t else 0.0
 
+    co_changed = sum(int(c["co_changed"]) for c in cases)
+    weights = []
+    for w, (n_hits, n_predicted) in by_weight.items():
+        recall = round(n_hits / co_changed, 3) if co_changed else 0.0
+        precision = round(n_hits / n_predicted, 3) if n_predicted else 0.0
+        f1 = round(2 * recall * precision / (recall + precision), 3) if recall + precision else 0.0
+        weights.append({"weight": w, "recall": recall, "precision": precision, "f1": f1})
+    best = max(weights, key=lambda r: (r["f1"], -r["weight"]))
     result: dict[str, Any] = {
         "schema": "ananke/whatif-backtest@1",
         "commits": len(cases),
@@ -276,14 +388,69 @@ def backtest(root: Path, commits: int = 30, depth: int = 3) -> dict[str, Any]:
         "both_directions_precision": rate("both_hits", "both_predicted"),
         "baseline_recall": rate("baseline_hits", "co_changed"),
         "baseline_precision": rate("baseline_hits", "baseline_predicted"),
+        "cochange_recall": rate("cochange_hits", "co_changed"),
+        "cochange_precision": rate("cochange_hits", "cochange_predicted"),
+        "ranked_top": RANK_TOP,
+        "ranked_weight": best["weight"],
+        "ranked_recall": best["recall"],
+        "ranked_precision": best["precision"],
+        "by_weight": weights,
         "cases": cases,
         "limits": [
             "Measured with today's graph; files that moved since a commit aren't matched.",
             "Files changed together aren't always dependent, so recall has a ceiling below 1.",
+            "Co-change counts for each commit come only from the commits before it.",
+            f"Ranked: the seed's top {RANK_TOP} other files scoring at least {MIN_SCORE} (graph at depth "
+            f"{RANK_DEPTH}, both directions, and co-change); the weight shown is the one with the best F1 here, "
+            "chosen on these same commits.",
         ],
     }
     result["digest"] = digest(result)
     return result
+
+
+def _shares_before(
+    root: Path, cases: list[dict[str, Any]], depth: int, known: set[str]
+) -> dict[str, dict[str, float]]:
+    """For each replayed commit, how strongly history ties each file to its seed (:func:`history.strengths`),
+    counted from the commits before it only."""
+    from ananke.plexus.graph import history
+
+    log = history.log_commits(root, depth) or []
+    wanted = {str(c["_sha"]): str(c["seed"]) for c in cases}
+    files: dict[str, int] = {}
+    pairs: dict[str, dict[str, int]] = {}
+    recency = history.Recency()
+    out: dict[str, dict[str, float]] = {}
+    for sha, paths in reversed(log):
+        seed = wanted.get(sha)
+        if seed is not None:
+            total = files.get(seed, 0)
+            shares = {p: n / total for p, n in pairs.get(seed, {}).items()} if total else {}
+            ties = history.strengths(shares, recency.row(seed), known)
+            out[sha] = {p: s for p, s in ties.items() if s > 0}
+        history.add_counts(files, pairs, paths)
+        recency.add(paths)
+    return out
+
+
+def backtest_markdown(r: dict[str, Any]) -> str:
+    """The backtest as text: every way of predicting, recall and precision."""
+    lines = [
+        f"{r['commits']} commits replayed at depth {r['depth']}.",
+        f"  dependants only:   recall {r['recall']}, precision {r['precision']}",
+        f"  both directions:   recall {r['both_directions_recall']}, precision {r['both_directions_precision']}",
+        f"  same-folder baseline: recall {r['baseline_recall']}, precision {r['baseline_precision']}",
+        f"  co-change top {r['ranked_top']} (history before each commit): recall {r['cochange_recall']}, "
+        f"precision {r['cochange_precision']}",
+        f"  ranked top {r['ranked_top']} (graph + co-change weight {r['ranked_weight']}): recall {r['ranked_recall']}, "
+        f"precision {r['ranked_precision']}",
+        "  by co-change weight: "
+        + ", ".join(
+            f"{w['weight']}: {w['recall']}/{w['precision']}" for w in r.get("by_weight", [])
+        ),
+    ]
+    return "\n".join(lines) + "\n"
 
 
 def to_markdown(report: dict[str, Any]) -> str:

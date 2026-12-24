@@ -179,9 +179,8 @@ def test_new_tools_delegate_to_the_stubs(tmp_path: Path, tool: str, section: str
 
 
 def _stubs() -> list[tuple[str, Callable[[], object], str]]:
-    from ananke.plexus import planner, questions, ranking, usage
-    from ananke.plexus.graph import facts, history
-    from ananke.plexus.graph.models import GraphSnapshot
+    from ananke.plexus import planner, questions, usage
+    from ananke.plexus.graph import facts
     from ananke.plexus.guard import core, shell
     from ananke.plexus.guard import main as guard_main
     from ananke.plexus.guard.clients import answer, parse
@@ -192,21 +191,11 @@ def _stubs() -> list[tuple[str, Callable[[], object], str]]:
     return [
         ("facts.extract", lambda: facts.extract(ast.parse("x = 1"), "a.py"), "§1.1"),
         ("facts.is_test_path", lambda: facts.is_test_path("tests/test_a.py"), "§1.1"),
-        ("history.cochange", lambda: history.cochange(root, "a.py", 5), "§1.1"),
-        ("history.mine", lambda: history.mine(root), "§1.1"),
         ("questions.literal", lambda: questions.literal(root, "x"), "§2.1"),
         ("questions.constant", lambda: questions.constant(root, "X"), "§2.1"),
         ("questions.table", lambda: questions.table(root, "t"), "§2.1"),
         ("questions.config", lambda: questions.config(root, "K"), "§2.1"),
         ("questions.tests", lambda: questions.tests(root, "f"), "§2.1"),
-        (
-            "ranking.rank",
-            lambda: ranking.rank(GraphSnapshot(snapshot_id="s"), {"a": 1.0}, budget=100),
-            "§2.1",
-        ),
-        ("ranking.bm25", lambda: ranking.bm25({"a": "x"}, "x", top=3), "§2.1"),
-        ("ranking.ask_seeded", lambda: ranking.ask_seeded(root, "q", seeds=["a"]), "§2.1"),
-        ("ranking.ranked_map", lambda: ranking.ranked_map(root), "§2.1"),
         ("usage.record_miss", lambda: usage.record_miss(root, "q"), "§2.2"),
         ("usage.misses", lambda: usage.misses(root), "§2.2"),
         ("usage.export_misses", lambda: usage.export_misses(root, Path("o.json")), "§2.2"),

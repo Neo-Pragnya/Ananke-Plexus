@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import json
 import posixpath
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from ananke.plexus.intel import dependencies
@@ -630,6 +631,59 @@ def _add_root(
     else:
         kind, why = _kind(ctx, base, ".", runs="a Dockerfile: Dockerfile" if docker else None)
     named[name] = _Component(name, ".", kind, why)
+
+
+def rust_crates(root: Path, files: Sequence[str]) -> list[dict[str, Any]]:
+    """Rust crates for the ranked map: each ``Cargo.toml`` with a ``[package]`` (its name, else its folder's) that
+    holds some of ``files``' ``.rs`` files, counted by their nearest manifest. A workspace-only manifest is not a
+    crate; an unreadable one still names a crate after its folder. Nothing is run."""
+    import tomllib
+
+    manifests: dict[str, str | None] = {}
+
+    def crate_of(folder: str) -> str | None:
+        """The nearest folder at or above ``folder`` whose ``Cargo.toml`` describes a crate."""
+        while True:
+            if folder not in manifests:
+                manifest = root / folder / "Cargo.toml" if folder else root / "Cargo.toml"
+                name: str | None = None
+                if manifest.is_file() and not manifest.is_symlink():
+                    name = posixpath.basename(folder) or root.name
+                    try:
+                        if manifest.stat().st_size <= 1_000_000:
+                            data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+                            package = data.get("package")
+                            if isinstance(package, dict):
+                                given = package.get("name")
+                                if isinstance(given, str) and given.strip():
+                                    name = given.strip()
+                            elif "workspace" in data:
+                                name = None  # a workspace root only
+                    except (OSError, ValueError, UnicodeDecodeError):
+                        pass
+                manifests[folder] = name
+            if manifests[folder] is not None:
+                return folder
+            if not folder:
+                return None
+            folder = posixpath.dirname(folder)
+
+    counts: dict[str, int] = {}
+    for path in files:
+        if not path.endswith(".rs"):
+            continue
+        folder = crate_of(posixpath.dirname(path))
+        if folder is not None:
+            counts[folder] = counts.get(folder, 0) + 1
+    return [
+        {
+            "name": manifests[folder],
+            "path": folder or ".",
+            "files": n,
+            "evidence": f"{folder}/Cargo.toml" if folder else "Cargo.toml",
+        }
+        for folder, n in sorted(counts.items())
+    ]
 
 
 def _root_name(ctx: RepoContext, manifest: str | None) -> str:
