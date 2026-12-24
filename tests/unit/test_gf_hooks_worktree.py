@@ -79,8 +79,8 @@ def hermetic_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(  # noqa: S603 - fixed argv
-        ["git", "-C", str(cwd), *args],  # noqa: S607
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args],
         capture_output=True,
         text=True,
         check=check,
@@ -346,8 +346,8 @@ def test_ananke_missing_from_path_fails_open(
     _bind(repo, "T1", ["a.py"])
     bare = tmp_path / "bin"
     bare.mkdir()
-    git = subprocess.run(  # noqa: S603
-        ["/usr/bin/which", "git"],  # noqa: S607
+    git = subprocess.run(
+        ["/usr/bin/which", "git"],
         capture_output=True,
         text=True,
         check=True,
@@ -356,7 +356,7 @@ def test_ananke_missing_from_path_fails_open(
     (repo / "c.py").write_text("c = 1\n", encoding="utf-8")
     _git(repo, "add", "c.py")
     env = {**os.environ, "PATH": f"{bare}:/usr/bin:/bin"}
-    done = subprocess.run(  # noqa: S603
+    done = subprocess.run(
         [git, "-C", str(repo), "commit", "-q", "-m", "c"],
         capture_output=True,
         text=True,

@@ -193,30 +193,11 @@ def test_a_mutating_work_tool_is_refused_without_allow_mutations(tmp_path: Path)
     assert "--allow-mutations" in reply["result"]["content"][0]["text"]
 
 
-@pytest.mark.parametrize(
-    ("tool", "section"),
-    [
-        ("ananke.work.list", "§2.3"),
-    ],
-)
-def test_new_tools_delegate_to_the_stubs(tmp_path: Path, tool: str, section: str) -> None:
-    from ananke.plexus.mcp.tools import call_tool
-
-    with pytest.raises(NotImplementedError, match=section):
-        call_tool(tmp_path, tool, {"text": "x", "question": "q", "name": "X"})
-
-
 # ── stubs ───────────────────────────────────────────────────────────────────────────────────────
 
 
 def _stubs(root: Path) -> list[tuple[str, Callable[[], object], str]]:
-    from ananke.plexus import planner
-
-    return [
-        ("planner.load_tasks", lambda: planner.load_tasks(root / "t.json"), "§2.3"),
-        ("planner.plan", lambda: planner.plan(root, []), "§2.3"),
-        ("planner.work_tool", lambda: planner.work_tool(root, "list", {}), "§2.3"),
-    ]
+    return []
 
 
 def test_every_stub_raises_with_its_spec_section(tmp_path: Path) -> None:

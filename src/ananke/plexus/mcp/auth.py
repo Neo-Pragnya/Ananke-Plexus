@@ -51,6 +51,19 @@ DEFAULT_PERMISSION_MAP = PermissionMap(
         "registry_resolve",
         "registry_compare_versions",
         "registry_list_capabilities",
+        # graph-first (docs/reference/graph-first.md §3.4): questions, the miss log (the designed fallback, never
+        # locked) and reading the plan, the board and a change against its claim
+        "ananke.context.literal",
+        "ananke.context.constant",
+        "ananke.context.table",
+        "ananke.context.config",
+        "ananke.context.tests",
+        "ananke.context.ask",
+        "ananke.context.miss",
+        "ananke.context.usage",
+        "ananke.work.plan",
+        "ananke.work.list",
+        "ananke.work.check",
     },
     mutation_tools={
         "ananke.run.execute",
@@ -58,5 +71,9 @@ DEFAULT_PERMISSION_MAP = PermissionMap(
         "ananke.git.commit",
         "ananke.lifecycle.transition_issue",
         "ananke.lifecycle.create_pr",
+        # graph-first: these write claims on the board, so only with --allow-mutations
+        "ananke.work.claim",
+        "ananke.work.release",
+        "ananke.work.handover",
     },
 )

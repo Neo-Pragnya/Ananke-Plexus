@@ -67,8 +67,8 @@ def hermetic_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(  # noqa: S603 - fixed argv
-        ["git", "-C", str(cwd), *args],  # noqa: S607
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args],
         capture_output=True,
         check=check,
         timeout=60,
@@ -251,7 +251,7 @@ def test_handover_killed_midway_is_before_or_after_never_half(repo: Path, linked
     files = [f"src/f{i}.py" for i in range(40)]
     assert (
         _run(
-            "claim", "T1", *sum((["--files", f] for f in files), []), "--project", str(repo)
+            "claim", "T1", *[arg for f in files for arg in ("--files", f)], "--project", str(repo)
         ).exit_code
         == 0
     )
@@ -392,8 +392,8 @@ def test_check_non_utf8_names(repo: Path) -> None:
     except OSError:
         pytest.skip("this file system refuses names that are not UTF-8")
     _run("claim", "T1", "--files", "src/a.py", "--project", str(repo))
-    subprocess.run(  # noqa: S603
-        [b"git", b"-C", os.fsencode(repo), b"add", b"--", raw],  # noqa: S607
+    subprocess.run(
+        [b"git", b"-C", os.fsencode(repo), b"add", b"--", raw],
         check=True,
         capture_output=True,
     )
@@ -474,7 +474,8 @@ def test_plan_prints_waves_and_writes_the_board(repo: Path, tmp_path: Path) -> N
             {"id": "T2", "seeds": ["src/b.py"], "edits": ["src/b.py"]},
         ],
     )
-    done = _run("plan", str(tasks), "--json", "--write", "--project", str(repo))
+    # both files changed in one commit: history alone would tie them, so it is left out here
+    done = _run("plan", str(tasks), "--json", "--write", "--w-hist", "0", "--project", str(repo))
     assert done.exit_code == 0, done.output
     data = json.loads(done.output)
     assert data["waves"] == [["T1", "T2"]]
@@ -488,7 +489,7 @@ def test_plan_prints_waves_and_writes_the_board(repo: Path, tmp_path: Path) -> N
     claimed = _run("claim", "T1", "--from-plan", "--project", str(repo))
     assert claimed.exit_code == 0, claimed.output
     assert [c.path for c in _claims(repo)] == ["src/a.py"]
-    text = _run("plan", str(tasks), "--project", str(repo)).output
+    text = _run("plan", str(tasks), "--w-hist", "0", "--project", str(repo)).output
     assert "wave 1: T1, T2" in text
 
 
@@ -555,8 +556,8 @@ def test_legacy_protocol_lists_work_tools_with_least_privilege() -> None:
     from ananke.plexus.mcp.auth import DEFAULT_PERMISSION_MAP
     from ananke.plexus.mcp.tools import GRAPH_FIRST_MUTATION_TOOLS, GRAPH_FIRST_READ_ONLY_TOOLS
 
-    assert GRAPH_FIRST_READ_ONLY_TOOLS <= DEFAULT_PERMISSION_MAP.read_only_tools
-    assert GRAPH_FIRST_MUTATION_TOOLS <= DEFAULT_PERMISSION_MAP.mutation_tools
+    assert DEFAULT_PERMISSION_MAP.read_only_tools >= GRAPH_FIRST_READ_ONLY_TOOLS
+    assert DEFAULT_PERMISSION_MAP.mutation_tools >= GRAPH_FIRST_MUTATION_TOOLS
     assert not GRAPH_FIRST_MUTATION_TOOLS & DEFAULT_PERMISSION_MAP.read_only_tools
     for tool in GRAPH_FIRST_MUTATION_TOOLS:
         assert DEFAULT_PERMISSION_MAP.can_call(tool) == (False, "mutation_tool_blocked")
@@ -572,7 +573,7 @@ def test_board_file_is_sqlite_after_claim(repo: Path) -> None:
 
 
 def test_cli_entry_in_a_subprocess(repo: Path) -> None:
-    done = subprocess.run(  # noqa: S603
+    done = subprocess.run(
         [sys.executable, "-m", "ananke.plexus.cli.work_cli", "check", "--project", str(repo)],
         capture_output=True,
         text=True,

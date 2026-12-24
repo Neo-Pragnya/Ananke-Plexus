@@ -1,7 +1,8 @@
 """The planner: predicted edits per task, conflicts, waves and chains (docs/reference/graph-first.md §2.3).
 
-Two roads are tested: the seeded ranking and co-change history (faked here, so these tests do not depend on how they
-are built), and the plain graph walk used when they are not available or raise. Only scratch projects under
+Two roads are tested: graph ties plus co-change history (the ranked what-if; history is faked here, so these tests do
+not depend on the repository's own history), and the plain graph walk used when the ranking is not available or
+raises. Only scratch projects under
 ``tmp_path``; an autouse fixture fails any test that writes into the checkout's own git folder.
 """
 
@@ -9,16 +10,17 @@ from __future__ import annotations
 
 import json
 import subprocess
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from ananke.plexus import planner, ranking
+from ananke.plexus import planner
 from ananke.plexus.board.store import common_dir
 from ananke.plexus.context import ContextError
 from ananke.plexus.graph import history
+from ananke.plexus.insight import whatif
 from ananke.plexus.planner import Conflict, Plan, PlannedTask, TaskSpec, load_tasks, plan
 
 _CHECKOUT_COMMON = common_dir(Path(__file__).resolve().parent)
@@ -67,9 +69,8 @@ def _unavailable(*args: Any, **kwargs: Any) -> Any:
 
 @pytest.fixture
 def graph_road(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Ranking and history raise, as the wave-0 stubs do: the planner walks the graph."""
-    monkeypatch.setattr(ranking, "rank", _unavailable)
-    monkeypatch.setattr(history, "cochange", _unavailable)
+    """The ranked what-if raises (as before the ranking package was built): the planner walks the graph."""
+    monkeypatch.setattr(whatif, "graph_scores", _unavailable)
 
 
 _FILES = {
@@ -90,10 +91,10 @@ def project(tmp_path: Path) -> Path:
     for rel, text in _FILES.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(text, encoding="utf-8")
-    subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)  # noqa: S603, S607
-    subprocess.run(["git", "-C", str(root), "add", "."], check=True)  # noqa: S603, S607
-    subprocess.run(  # noqa: S603
-        ["git", "-C", str(root), "commit", "-q", "-m", "init"],  # noqa: S607
+    subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+    subprocess.run(
+        ["git", "-C", str(root), "commit", "-q", "-m", "init"],
         check=True,
     )
     return root
@@ -183,7 +184,8 @@ def test_top_caps_predicted_edits_beyond_the_declared_ones(project: Path, graph_
     )
     task = _task(result, "T1")
     assert task.edits[0] == "docs/notes.md"
-    assert len(task.edits) == 2  # the declared edit plus one predicted
+    assert task.edits[1] == "pkg/core.py"  # the seed file
+    assert len(task.edits) == 3  # the declared edit, the seed, one predicted
     assert set(task.watch) >= {"pkg/alpha.py", "pkg/beta.py"} - set(task.edits)
 
 
@@ -205,42 +207,51 @@ def test_greedy_colouring_uses_as_few_waves_as_a_chain_needs(
 # ── the two roads ───────────────────────────────────────────────────────────────────────────────
 
 
-def test_ranking_and_history_are_used_when_available(
+def test_graph_ties_and_history_are_used_when_available(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seen: dict[str, Any] = {}
 
-    def fake_rank(graph: Any, seeds: Mapping[str, float], *, budget: int, edges: Any = ()) -> Any:
-        seen["seeds"] = dict(seeds)
-        return [
-            ranking.Ranked("function:pkg/alpha.py:alpha", "alpha", "pkg/alpha.py", 0.5, 10),
-            ranking.Ranked("function:pkg/lonely.py:lonely", "lonely", "pkg/lonely.py", 0.4, 10),
-            ranking.Ranked("function:pkg/gamma.py:gamma", "gamma", "pkg/gamma.py", 0.01, 10),
-        ]
+    def fake_related(root: Path, path: str, among: Any = None) -> dict[str, float]:
+        seen["related"] = path
+        return {
+            "pkg/lonely.py": 0.8,
+            "docs/notes.md": 0.9,
+            "gone/file.py": 0.9,
+            "pkg/gamma.py": 0.05,
+        }
 
-    def fake_cochange(root: Path, path: str, top: int) -> list[tuple[str, float]]:
-        seen["cochange"] = path
-        return [("docs/notes.md", 0.9), ("gone/file.py", 0.9)]
-
-    monkeypatch.setattr(ranking, "rank", fake_rank)
-    monkeypatch.setattr(history, "cochange", fake_cochange)
+    monkeypatch.setattr(history, "related", fake_related)
     monkeypatch.setattr(planner, "_history_weight", lambda root: 1.0)
     result = plan(project, [TaskSpec("T1", seeds=("pkg/alpha.py",))])
     task = _task(result, "T1")
     assert result.road == "ranking"
-    assert "function:pkg/alpha.py:alpha" in seen["seeds"]
-    assert seen["cochange"] == "pkg/alpha.py"
-    assert "pkg/lonely.py" in task.edits  # ranked high, though the graph walk never reaches it
-    assert "docs/notes.md" in task.edits  # changed with the seed in history
+    assert seen["related"] == "pkg/alpha.py"
+    assert "pkg/core.py" in task.edits  # tied by the graph
+    assert "pkg/lonely.py" in task.edits  # changed with the seed in history, no graph tie
+    assert "docs/notes.md" in task.edits  # a file the graph does not parse still counts
     assert "gone/file.py" not in task.edits + task.watch  # not in the repository any more
-    assert "pkg/gamma.py" not in task.edits  # ranked, but far below the cut
+    assert "pkg/gamma.py" in task.watch  # too weak a tie for a predicted edit
+    assert any("co-change history weight" in n for n in result.notes)
+
+
+def test_the_history_weight_comes_from_a_stored_backtest(project: Path) -> None:
+    store = project / ".ananke" / "context"
+    store.mkdir(parents=True, exist_ok=True)
+    (store / "backtest.json").write_text(json.dumps({"ranked_weight": 3.0}), encoding="utf-8")
+    assert planner._history_weight(project) == 3.0
+    result = plan(project, [TaskSpec("T1", seeds=("pkg/alpha.py",))])
+    assert any("weight 3 (from the backtest" in n for n in result.notes)
+    (store / "backtest.json").write_text("not json", encoding="utf-8")
+    assert planner._history_weight(project) == planner.DEFAULT_HISTORY_WEIGHT
+    given = plan(project, [TaskSpec("T1", seeds=("pkg/alpha.py",))], w_hist=0.0)
+    assert any("weight 0 (given)" in n for n in given.notes)
 
 
 def test_history_weight_zero_ignores_co_change(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(ranking, "rank", _unavailable)
-    monkeypatch.setattr(history, "cochange", lambda root, path, top: [("docs/notes.md", 1.0)])
+    monkeypatch.setattr(history, "related", lambda root, path, among=None: {"docs/notes.md": 1.0})
     monkeypatch.setattr(planner, "_history_weight", lambda root: 0.0)
     task = _task(plan(project, [TaskSpec("T1", seeds=("pkg/gamma.py",))]), "T1")
     assert "docs/notes.md" not in task.edits
@@ -252,12 +263,17 @@ def test_ranking_that_raises_anything_falls_back_to_the_walk(
     def broken(*args: Any, **kwargs: Any) -> Any:
         raise RuntimeError("ranking broke")
 
-    monkeypatch.setattr(ranking, "rank", broken)
-    monkeypatch.setattr(history, "cochange", broken)
+    monkeypatch.setattr(whatif, "graph_scores", broken)
     result = plan(project, [TaskSpec("T1", seeds=("pkg/alpha.py",))])
     assert result.road == "graph"
     assert "pkg/core.py" in _task(result, "T1").edits
-    assert any("graph walk" in n for n in result.notes)
+    assert any("graph walk" in n and "ranking broke" in n for n in result.notes)
+
+
+def test_every_plan_says_its_files_are_likely(project: Path, graph_road: None) -> None:
+    result = plan(project, [TaskSpec("T1", seeds=("pkg/alpha.py",))])
+    assert result.notes[0] == planner.LIKELY_NOTE
+    assert "likely" in planner.plan_text(result)
 
 
 # ── output and input ────────────────────────────────────────────────────────────────────────────
