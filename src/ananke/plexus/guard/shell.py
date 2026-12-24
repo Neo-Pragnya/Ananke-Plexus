@@ -38,6 +38,7 @@ GRAPH_COMMANDS = frozenset(
         "map",
         "attribute",  # parses the files that name the word (P14)
         "handlers",
+        "fileops",  # parses the files that name a callable of its table (P17)
     }
 )
 _READERS = frozenset({"cat", "less", "more", "bat", "batcat"})
@@ -101,7 +102,7 @@ _GIT_GREP_ARGS = (
 _ANANKE_VALUED = frozenset(
     {
         "--project", "--target", "--ran", "--wanted", "--fallback", "--expect", "--path", "--budget",
-        "--seed", "--depth", "-o", "--out", "--by", "--since", "--top", "--rev", "--against",
+        "--seed", "--depth", "-o", "--out", "--by", "--since", "--top", "--rev", "--against", "--kind",
     }
 )  # fmt: skip
 _HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")

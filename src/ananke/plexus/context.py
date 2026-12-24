@@ -891,7 +891,34 @@ def callers(
 
     Mentions are split: possible calls (``.name(`` in code, through an object whose type the graph does not know)
     first, then the rest, code files before documents. With nothing resolved, the first line says that is not
-    proof of no callers."""
+    proof of no callers. A Python builtin (``open``, ``builtins.open``, ``io.open``) gets its call sites by scope
+    (``fileops.builtin_callers``), and the project's definitions of the same name their own answer after it."""
+    from ananke.plexus.fileops import builtin_callers, builtin_name
+
+    if not builtin_name(name):
+        return _callers_graph(root, name, path=path, outside=outside)
+    root = root.resolve()
+    rel = _inside(root, path) if path else None
+    away = _inside(root, outside) if outside else None
+    answer = builtin_callers(root, name, rel, outside=away, limit=MAX_MENTIONS)
+    found = _matches(fresh_graph(root), name, rel) if "." not in name else []
+    if found:
+        project = _callers_graph(root, name, path=path, outside=outside)
+        places = sorted({_where(n) for n in found})
+        head = (f"{name} is a Python builtin and also the name of {len(places)} project "
+                f"definition{'s' if len(places) != 1 else ''} ({', '.join(places[:4])}"
+                f"{' ...' if len(places) > 4 else ''}): the builtin's uses first, then the callers of the "
+                "project's definitions; neither hides the other\n")  # fmt: skip
+        text = f"{head}{answer['text']}project definitions named {name}:\n{project['text']}"
+        answer = {**answer, "text": text, "resolved": project.get("resolved", 0),
+                  "project": {k: v for k, v in project.items() if k != "text"}, "found": True}  # fmt: skip
+    return _say_outside(answer, away)
+
+
+def _callers_graph(
+    root: Path, name: str, *, path: str | None = None, outside: str | None = None
+) -> dict[str, Any]:
+    """``callers`` of a name that is not a Python builtin (or of a project definition named like one)."""
     from ananke.plexus import lookup
 
     root = root.resolve()

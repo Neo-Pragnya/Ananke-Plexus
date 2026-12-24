@@ -204,6 +204,8 @@ statuses: **0** done, **1** an outcome a script must detect (named per command),
 | `context outline\|symbol\|callers … [--rev A] --against B` | the rows only at A (or the working tree), only at B, and in both; `symbol` shows a short diff of a body that differs (below) | — |
 | `context callers .NAME`, `context attribute .NAME [--path FILE]` | every use of attribute or method NAME on any object (read, write, call, delete, `getattr` with the name), grouped by file, with a count line (below) | no use found |
 | `context callers PATH.py [--path FILE]` | the import lines that bind that module file, in every form (`import helper`, `from helper import x`, `from tests import helper`, `from . import helper`), and the uses through them (below) | — (not a module: exit 2) |
+| `context callers NAME` for a Python builtin (`open`, `builtins.open`, `io.open`, `exec`, `getattr`, ...) | the builtin's calls, other uses and import lines, a bare name counted by Python's scope rules; bare uses bound to something else listed, not counted; `N sites not decided:` for the rest; project definitions of the same name after it (below) | — (nothing found is said, never `0 callers`) |
+| `context fileops [PATH] [--kind K]... [--writes] [--rev REV] [--json]` | every call in PATH of the closed table of file-system callables (open/create, remove, rename/link/copy, mode/owner/time, truncate), grouped by kind; `--writes` leaves out opens a literal mode proves read-only (below) | no call found |
 | `context ask QUESTION [--seed NAME\|FILE]... [--budget N] [--json]` | the best matching symbols with their source, then what calls them and what they call, within the budget (below) | no candidate |
 | `context map [--rank] [--seed ...] [--budget N]` | as before; with `--rank`, files and symbols ordered by PageRank (from the seeds, else global), and Rust crates listed | — |
 
@@ -275,6 +277,10 @@ with its count (`path (4: 2 reads, 2 writes)`) and its rows, 40 rows in all; fil
 counts on one line. No class is chosen: a use through any receiver is listed. `--outside` (on `callers`) leaves out
 a file or folder. `attribute NAME` with no assignment found now names this form (`every use on any object, by file:
 ananke context attribute .NAME`).
+
+**Python builtins** (0.4.0, P17). `callers NAME` for a callable of the builtins module (also written `builtins.NAME`, and `io.open`, the same function as `open`) reads the Python files whose text has the word and lists, after a first line that says it is a Python builtin with the counts and a line that states the rule: `called at`, `used at` (passed as a value, or assigned to another name: calls through that name are not followed) and `imported at` (`from builtins import open`). A bare `NAME` counts where Python's scope rules give the builtin, decided per scope: no def, class, import, assignment, parameter, loop or `with` target, except name or match capture of NAME in the scope, an enclosing function or the module; `global` and `nonlocal` are followed and a class body's names are not seen from its methods. The bare uses bound to something else are listed with what binds them (`(a parameter in its function)`) and not counted. A module with a star import leaves its bare uses not decided; with files that do not parse and files past 2000 they are counted on `N sites not decided:` and shown. When project definitions share the name, the first line says so and their own answer follows under `project definitions named NAME:`.
+
+**File operations** (0.4.0, P17). `fileops [PATH]` lists every call of the closed table in `ananke.plexus.fileops.FILE_OPERATIONS` (the same table as the commands reference, checked by a test), grouped by kind with counts. Functions are resolved by import binding, `open` by the scope rule above; method forms (`.write_text`, `.unlink`, ...) are matched by name on any receiver that is not an imported name and marked `method, by name` (receiver types are not checked); `.replace` and `.rename` count only with one positional argument. `--writes` leaves out opens whose mode proves them read-only (a literal mode without `w`, `a`, `x` or `+`, no mode at all, or `os.open` flags that are `os.O_*` names without a write flag); a mode that is not a literal counts as a write, marked `mode not literal`.
 
 **The import lines of a module, by its path** (0.4.0, P15). `callers tests/helper.py` lists the lines that import
 that module file and the uses through them. A dotted name binds the file when its parts are the file's last path
@@ -558,6 +564,12 @@ Decisions, in order:
    ```
    ananke: NAME is a symbol here. Run `ananke context callers NAME` (who uses it) or `ananke context symbol NAME` (its source).
    If that does not answer: ananke context miss "<your question>" --target NAME   — then search.
+   ```
+   When NAME is also a Python builtin, or the last name of a callable in the file-operation table, one line each
+   is added before the `If that does not answer` line (0.4.0, P17):
+   ```
+   NAME is also a Python builtin: `ananke context callers NAME` lists its calls by scope, then the project's definitions.
+   Every file operation (open, create, remove, rename, chmod, truncate): `ananke context fileops [PATH]`.
    ```
    An upper-case name in `names.txt` is refused with the constant command instead:
    ```
@@ -962,6 +974,7 @@ alone: 88 of 26,058 (the 1.5 s wall cap). With the CPU budget and no checkpoint 
 - `callers .NAME` / `attribute .NAME`: receivers are not resolved (a use through any object is listed), at most
   200 files, `getattr` only with the name as a literal; the 40-row limit cuts long answers (files past it keep their
   counts).
+- Builtins and `fileops` (P17): a call through another name bound to the builtin (`f = open; f(p)`, `from builtins import open as o`) is not followed (the assignment or import line is listed); `getattr(builtins, "open")` and `globals()` tricks are not seen; a walrus in a comprehension is taken to bind in the comprehension; the guard adds its two hint lines only to a search it already refuses (a builtin's name that no project symbol has is not refused). `fileops`: method forms are matched by name (a project method named `open` or `touch` is listed as one), an imported module's other functions (`tarfile.open` excepted, it is in the table) are not; Python files only; not on the tool server.
 - Module imports by path: `importlib`, `__import__`, star imports and `sys.path` edits are not followed; a bare name
   is taken to bind the file only from files under the module's folder.
 - Attribute sites come from the source of the files that mention the name after a dot, in an import or in

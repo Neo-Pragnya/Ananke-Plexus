@@ -229,6 +229,27 @@ def _alternatives(text: str) -> list[str]:
     return flat.split("|")
 
 
+def _builtin_lines(name: str, suffix: str) -> str:
+    """One line each when a refused name is also a Python builtin or a callable of the file-operation table
+    (graph-first.md §3.1); "" otherwise, or when the table cannot be read (the refusal stays as it was)."""
+    try:
+        from ananke.plexus.fileops import BUILTIN_NAMES, FILE_WORDS
+    except Exception:  # fails open: the refusal keeps its other lines
+        return ""
+    lines = ""
+    if name in BUILTIN_NAMES:
+        lines += (
+            f"{name} is also a Python builtin: `ananke context callers {name}{suffix}` lists its calls by scope, "
+            "then the project's definitions.\n"
+        )
+    if name in FILE_WORDS:
+        lines += (
+            "Every file operation (open, create, remove, rename, chmod, truncate): "
+            f"`ananke context fileops [PATH]{suffix}`.\n"
+        )
+    return lines
+
+
 def symbol_names(pattern: str | None) -> tuple[str, ...] | None:
     """The names a search looks for when every one of its patterns (one per line: several ``-e``) and every
     alternative in them is a bare-name form; ``None`` when any part is something else (prose, a wider regex)."""
@@ -593,7 +614,7 @@ class _Run:
         else:
             message = (
                 f"ananke: {name} is a symbol here. Run `ananke context callers {name}{self.suffix}` (who uses it) or "
-                f"`ananke context symbol {name}{self.suffix}` (its source).\n{miss}"
+                f"`ananke context symbol {name}{self.suffix}` (its source).\n{_builtin_lines(name, self.suffix)}{miss}"
             )
         return self._refuse(message, "search_refused", name)
 

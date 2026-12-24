@@ -48,6 +48,20 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
     tests folder included; a namesake function no longer hides the module a test file imports.
   - `table NAME --limit N` (P16): up to N rows (1 to 1000) instead of 20, in text and JSON (`total_rows`); the
     cut line says which `--limit` shows them all. `callers NAME --args`: every call with its arguments as written.
+  - **Builtins in `callers`** (P17): `callers open` (also `exec`, `eval`, `compile`, `__import__`, `getattr`,
+    `print`, ... and `builtins.open`, `io.open`) says it is a Python builtin and lists its calls, other uses and
+    import lines; a bare name counts where Python's scope rules give the builtin, decided per scope (parameters,
+    assignments, defs, imports, `global`/`nonlocal`, class bodies); bare uses bound to something else are listed,
+    not counted; a star import's uses are counted as `N sites not decided`. Project definitions of the same name
+    keep their own answer after it, so neither hides the other. `--path`, `--outside`, `--rev`, `--against`,
+    `--json` and the tool server as before.
+  - **`ananke context fileops [PATH] [--kind K]... [--writes] [--rev REV] [--json]`** (P17): every call of a closed,
+    documented table of file-system callables (open/create, remove, rename/link/copy, mode/owner/time, truncate),
+    grouped by kind; functions by import binding, the builtin `open` by scope, method forms (`.write_text`, ...) by
+    name on any receiver, said in the answer; `--writes` leaves out opens a literal mode proves read-only and marks
+    a mode that is not literal. A test keeps the table in the code and the one in the commands reference equal.
+    The guard's refusal of a search for a builtin's or a file operation's name names both forms; both count as
+    graph calls in `usage`.
 - **Ranking.** `context ask` ranks with BM25 over names, docstrings, paths, bodies (code names and quoted strings
   included) and facts, constants included, then a personalized PageRank from the best candidates and `--seed
   FILE|SYMBOL` for questions in plain words or with seeds. `context map --rank [--seed ...]` orders files and

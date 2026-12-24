@@ -538,6 +538,37 @@ def handlers(
     _answer(result, as_json)
 
 
+@context_app.command("fileops")
+def fileops(
+    path: str | None = typer.Argument(
+        None, help="Only in this file or folder (default: everything)"
+    ),
+    project: Path = _PROJECT,
+    kind: list[str] = typer.Option(
+        [], "--kind", help="Only this kind: open, remove, rename, mode, truncate (repeat)"
+    ),
+    writes: bool = typer.Option(
+        False, "--writes", help="Leave out opens whose literal mode proves them read-only"
+    ),
+    rev: str | None = _REV,
+    as_json: bool = _JSON,
+) -> None:
+    """Every call of a file-system operation from a closed table (open, create, remove, rename, chmod, truncate),
+    grouped by kind.
+
+    Functions are resolved by import binding and the builtin open by scope; method forms such as .write_text are
+    matched by name on any receiver."""
+    from ananke.plexus.context import ContextError
+    from ananke.plexus.fileops import fileops as run
+
+    try:
+        result = _at(project, "fileops", f"fileops {path or '.'}", rev, None,
+                     lambda _w: run(project, path, kinds=list(kind), writes=writes))  # fmt: skip
+    except ContextError as exc:
+        raise _fail(exc) from exc
+    _answer(result, as_json)
+
+
 @context_app.command("config")
 def config(key: str, project: Path = _PROJECT, as_json: bool = _JSON) -> None:
     """Code that reads a config key or an environment variable."""
