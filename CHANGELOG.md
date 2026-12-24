@@ -74,6 +74,24 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
   `examples/graph-first/` with outputs checked by `make examples-check`; acceptance scenarios for the questions, the
   cache, claims and the guard.
 
+- **Answers for recorded misses** (from misses agents logged while working graph-first; each class reproduced on a
+  synthetic fixture, `tests/fixtures/graph_first_misses/`):
+  - The resolver follows calls through instances (locals and `self` attributes bound once by a constructor call or
+    an annotation), inherited `self`/`cls` and `super()` methods, the module a function returns, functions imported
+    inside a function and module-level aliases. A base class from outside the repository leaves an inherited name
+    unknown. Both builders stay equal field for field.
+  - `callers` lists calls through a receiver of unknown type as possible calls (`possible_calls` in JSON), never as
+    edges, and with no resolved caller says `no caller resolved by the code graph (not proof of none)`.
+  - `symbol` and `callers` answer for module constants, module-level values and nested functions; `outline` lists
+    module constants; `symbol`, `callers` and `tests` take `module.name`.
+  - A name that is not a symbol gets the reason and the command that answers it (`table`, `literal`, `constant`),
+    or the count of unresolved mentions and the `git grep` that lists them.
+  - `context table NAME --writes|--reads` (and the tool's `mode`); `literal` names the constants that hold the value
+    or list it; `REG("key")(func)` is recorded as a registration (facts version `"2"`).
+  - `graph whatif --rank` shows the ranked list in the text report too.
+  - The guard allows a search confined to paths that cannot hold source (documentation folders and files).
+  - `questions.facts_index(root)` is public.
+
 ### Changed
 - `hooks install` (and the claim-check hooks) write where git reads hooks: the common git folder (also from a linked
   worktree, where hooks were written but never ran) or a repository-level `core.hooksPath`; a global `core.hooksPath`
@@ -85,6 +103,10 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
 - `work check --json`: each `outside` entry of a held file gains `until` (lease end, Unix seconds).
 - `work check` with a board that cannot be read exits 2 with `BOARD_UNREADABLE` instead of a traceback; the git hooks
   still fail open and say so.
+- `context disable --dry-run` lists each file once, as the real run acts on it.
+- An answer that found nothing ends with `(~N tokens; no file to read instead)` rather than a reading cost of ~0.
+- The first-use refusal says the build takes 1–2 s if another worktree of this repository has built a graph,
+  otherwise several seconds.
 
 ### Measured (details and sources in the reference, §4)
 - Synthetic fixture, 49 questions, `ask` recall@3: 0.827 → 1.000 (every class 1.000).
@@ -99,10 +121,10 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
 
 ### Known gaps
 - Facts are Python only (no JavaScript, TypeScript, Rust or notebooks) and are not graph nodes and edges yet.
-- A call through a module object looked up at call time is not resolved by `callers`.
-- `table` alternates writers and readers (no option for one kind); `whatif --rank` shows the ranked list in JSON
-  only; `work release --all` and the literal hint on allowed searches are not built; plan watches are stored but
-  unused.
+- Calls through values (dict tables, `getattr`), through receivers bound more than once or of unknown type
+  (parameters without annotations, `**kwargs`) are not resolved; `callers` lists the last kind as possible calls.
+  Registrations through dict subscripts inside functions are not recorded.
+- `work release --all` and the literal hint on allowed searches are not built; plan watches are stored but unused.
 - No hook adapter was run against a live assistant; four of five rest on unverified notes.
 - Shell ranges of unknown width (`tail -n +K`, `sed -n 'K,$p'`), `awk`/`bat -r` ranges, byte counts and other
   programs are not caught by the read rule. `literal`, `constant`, `table`, `refs`, `replace`, `insert` and `rename`

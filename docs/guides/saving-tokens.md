@@ -185,7 +185,7 @@ tests/test_pricing.py:13 test_order_total_sums_lines  calls
 + ananke context literal no_such_reason
 literal "no_such_reason" (contains): 0 symbols
 no code raises, compares, passes or registers "no_such_reason"
-(~40 tokens; reading the files would be ~0)
+(~40 tokens; no file to read instead)
 [exit 1]
 + ananke context ask 'what happens when stock runs low' --seed larder/events.py --budget 400
 # what happens when stock runs low
@@ -219,7 +219,7 @@ def test_low_stock_event_is_open():
 108 of 400 tokens; 8 candidates, 0 left out for the budget.
 
 eval exit status: 0
-recall 1.0 tokens 8009 reading instead 78944
+recall 1.0 tokens 8762 reading instead 78944
   config 6 1.0
   doc 6 1.0
   dynamic 6 1.0

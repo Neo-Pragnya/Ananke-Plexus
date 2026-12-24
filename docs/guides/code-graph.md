@@ -182,6 +182,7 @@ mode shared | files 16 | parsed 0 | loaded 16 | written 0
 larder/pricing.py (about 172 tokens to read)
 6-14 function apply_markdown
 17-19 function price_order
+20-20 constant LOW_MARGIN
 mode shared | files 16 | parsed 1 | loaded 15 | written 1
 cache status: mode shared | fragments 17 | writable True
 + ananke context cache prune --older-than 30d

@@ -164,10 +164,10 @@ settings.
 
 | module | interface |
 |---|---|
-| `graph/facts.py` | `extract(tree: ast.Module, rel: str) -> FileFacts` (never raises; every collection capped); `is_test_path(rel) -> bool`; frozen dataclasses `FileFacts(path, literals, constants, constant_uses, configs, tables, registrations, imports, version)` with `to_json()` / `from_json()`, `LiteralUse(text, role, symbol, line)`, `ConstantDef(name, line, members, value)`, `ConstantUse(name, symbol, line)`, `ConfigRead(key, symbol, line)`, `TableUse(name, mode, symbol, line, evidence)`, `Registration(kind, registry, key, target, line, symbol)`; `FACTS_VERSION` (`"1"`) joins the extractor stamp |
+| `graph/facts.py` | `extract(tree: ast.Module, rel: str) -> FileFacts` (never raises; every collection capped); `is_test_path(rel) -> bool`; frozen dataclasses `FileFacts(path, literals, constants, constant_uses, configs, tables, registrations, imports, version)` with `to_json()` / `from_json()`, `LiteralUse(text, role, symbol, line)`, `ConstantDef(name, line, members, value)`, `ConstantUse(name, symbol, line)`, `ConfigRead(key, symbol, line)`, `TableUse(name, mode, symbol, line, evidence)`, `Registration(kind, registry, key, target, line, symbol)`; `FACTS_VERSION` (`"2"`: registrations of the form `REG("key")(func)` added, kind `call`) joins the extractor stamp |
 | `graph/fragments.py` | `load_or_parse(root, rel, blob) -> Fragment`; `blob_hash(data) -> str`; `cache_status(root)`, `cache_prune(root, *, older_than_days=30)`, `cache_clear(root)`; `Fragment(path, blob, stamp, nodes, edges, references, facts)` |
 | `graph/history.py` | `mine(root) -> Path \| None`; `cochange(root, path, top) -> list[tuple[str, float]]`; `related(...)` (the strength the planner and ranked what-if use) |
-| `questions.py` | `literal(root, text, *, path=None, match="contains")`, `constant(root, name, *, path=None, candidates=False)`, `table(root, name)`, `config(root, key)`, `tests(root, target, *, depth=2)`, each `-> dict` with `found` (false → exit 1), `text` (ends with the cost line), `rows` and, where available, `mentions`; usage errors raise `ContextError` (exit 2) |
+| `questions.py` | `literal(root, text, *, path=None, match="contains")`, `constant(root, name, *, path=None, candidates=False)`, `table(root, name, *, mode="both")` (`"writes"`, `"reads"`), `config(root, key)`, `tests(root, target, *, depth=2)`, each `-> dict` with `found` (false → exit 1), `text` (ends with the cost line), `rows` and, where available, `mentions`; usage errors raise `ContextError` (exit 2); `facts_index(root) -> dict` (the facts of every file, loaded once) |
 | `ranking.py` | `bm25(docs, query, *, top)`; `rank(graph, seeds, *, budget, edges=DEFAULT_EDGES) -> list[Ranked]` (personalized PageRank by local push; global PageRank when no seed is in the graph; cut where the running token estimate would pass the budget); `ask_seeded(root, question, *, seeds, budget=2000)`; `ranked_map(root, *, seeds=(), budget=1500, refresh=False)` |
 | `insight/whatif.py` | `run(root, changes, depth, *, both, rank=False, top=8, w_hist=None)`; `rank_files(root, changes, *, graph, top, w_hist)`; `backtest(root, commits, depth)`; `backtest_markdown(result)` |
 | `usage.py` | `record_miss(root, question, *, ran, wanted, fallback, target, expect=(), session="", agent="") -> dict` (`id`, `target`, `text`); `misses(root, *, since=None)`; `export_misses(root, out, *, labelled_only=False) -> int`; `report(root, *, by="session", since=None) -> dict` (`groups`, `text`) |
@@ -188,18 +188,21 @@ statuses: **0** done, **1** an outcome a script must detect (named per command),
 |---|---|---|
 | `context literal TEXT [--path P] [--exact\|--prefix] [--json]` | every symbol that raises, compares, passes or registers the string, with its role and `path:line`; then text-only mentions. Default match: the string contains TEXT | nothing found |
 | `context constant NAME [--path P] [--candidates] [--json]` | where an upper-case module name is defined and what it holds, its members, who uses it (resolved), text mentions; with `--candidates`, strings of the members' shape in the definition's top folder that it does not list (and whether another constant lists them) | no such constant |
-| `context table NAME [--json]` | code that writes and reads the SQL table, with the SQL as evidence (writers and readers alternate) | no such table |
+| `context table NAME [--writes\|--reads] [--json]` | code that writes and reads the SQL table, with the SQL as evidence (writers and readers alternate; `--writes` or `--reads` shows one kind) | no such table, or none of the kind asked |
 | `context config KEY [--json]` | code that reads the config key or environment variable, then the code that calls those readers | nothing found |
 | `context tests NAME\|FILE [--depth 2] [--json]` | test functions that reach the symbol or file through resolved calls or by-name uses in test files, nearest first, with `depth` and the chain | no test reaches it |
 | `context ask QUESTION [--seed NAME\|FILE]... [--budget N] [--json]` | the best matching symbols with their source, then what calls them and what they call, within the budget (below) | no candidate |
 | `context map [--rank] [--seed ...] [--budget N]` | as before; with `--rank`, files and symbols ordered by PageRank (from the seeds, else global), and Rust crates listed | — |
 
-Every answer ends with one line naming its cost: `(~N tokens; reading the files would be ~M)`.
+Every answer ends with one line naming its cost: `(~N tokens; reading the files would be ~M)`, or `(~N tokens; no
+file to read instead)` when it found nothing to point at.
 
 How the answers are ordered: `literal` puts the same string before longer ones, code before tests, registrations
-and raises first, then text mentions; `constant` lists the definitions first, then resolved users (own file, through
+and raises first, then text mentions, and names an upper-case constant that holds the value or has it as a member
+(`also the value of constant NAME (path:line): ananke context constant NAME`), so `literal basket_full` finds
+`BASKET_FULL = "basket_full"`; `constant` lists the definitions first, then resolved users (own file, through
 imports, through the module name, or by name when only one file defines it); `table` shows writers and readers
-**alternately**, and has no option to show only one kind; `config` follows each direct reader with the code that
+**alternately** (`--writes`/`--reads`: one kind, with `(showing writers only)`); `config` follows each direct reader with the code that
 calls it; `tests` ranks by depth, resolved before by-name, aims at code rather than a namesake in a test file, and
 also takes a constant (the tests that use it, then the tests that reach its users). Every command also takes words
 instead of a name and answers for the name they describe best (word overlap on identifier parts, a light plural
@@ -319,8 +322,8 @@ question set (`tests/fixtures/graph_first/`) covering every class.
 
 `ananke graph whatif --change X [--depth N] [--both] --rank [--top 8]` adds `ranked` to the result: the seed files
 first, then up to `--top` other files scoring at least 0.3, each with `score`, `graph` (noisy-or over impacted
-symbols, 0.3 each × confidence) and `cochange` (recency-weighted strength, normalised among source files). In 0.4.0
-the ranked list is in the JSON report (`--json`) only; the text report is the same as without `--rank`.
+symbols, 0.3 each × confidence) and `cochange` (recency-weighted strength, normalised among source files). The text
+report adds a `## Likely files (ranked)` table (score, graph, co-change, file).
 
 `ananke graph whatif --backtest N [--depth D] [--json] [-o FILE]` replays the last N commits that changed several
 source files and measures the prediction; `-o` writes the report. The text gains two lines beside the existing four:
@@ -379,7 +382,9 @@ Decisions, in order:
    ananke: NAME is a constant here. Run `ananke context constant NAME` (where it is defined, its members and who uses it).
    If that does not answer: ananke context miss "<your question>" --target NAME   — then search.
    ```
-   A quoted string or plain words are allowed. In a switched-on worktree with no graph yet, see "First use" below. (The first specification also asked for an `also: ananke context
+   A quoted string or plain words are allowed. A search confined to paths that cannot hold source (every named path
+   is a non-source file, or a folder with no file of a source suffix within its first 2,000 entries: `docs/`,
+   `README.md`) is allowed and counted as a text search. In a switched-on worktree with no graph yet, see "First use" below. (The first specification also asked for an `also: ananke context
    literal "TEXT"` hint on such an allowed search; it is not built in 0.4.0.)
 7. **Edit/Write** (Edit, Write, MultiEdit, NotebookEdit, apply_patch, create) of a path, by the claim rule of
    [§2.3](#23-planner-and-claims-ananke-work-c): when this worktree's task has claims, outside the claim and held by another task →
@@ -431,7 +436,7 @@ whole read of a big source file is refused with the outline message of step 5, a
 whose pattern is a bare name is refused **once per session and agent**:
 
 ```
-ananke: this worktree has no code graph yet, so NAME may be a symbol. Run `ananke context symbol NAME` first: it builds this worktree's graph (1-2 s if another worktree built one, several seconds if not the first time) and shows NAME's source; `ananke context callers NAME` then shows who uses it.
+ananke: this worktree has no code graph yet, so NAME may be a symbol. Run `ananke context symbol NAME` first: the first time it builds this worktree's graph (1-2 s if another worktree of this repository has built one, otherwise several seconds) and shows NAME's source; `ananke context callers NAME` then shows who uses it.
 If it is plain text, search again (this is asked once), or: ananke context miss "<your question>" --target NAME   — then search.
 ```
 
@@ -583,8 +588,7 @@ entries are taken out.
 - **User-level files.** Touched only when the record, read from the common git dir and private to this user, says
   `enable --user` wrote them, or when you pass `--user`. When an untrusted record says so, `disable` leaves them and
   says to run `ananke context disable --user`.
-- `--dry-run` lists and changes nothing. (It can list a block removal for a file it also lists as put back; the
-  real run does only the restore.)
+- `--dry-run` lists and changes nothing, each file once, exactly as the real run would act on it.
 - It leaves the shared cache and the board, which are data, not configuration. Remove them with
   `ananke context cache clear` and `ananke work release TASK` for each task (`work release --all` is not built in
   0.4.0).
@@ -612,6 +616,8 @@ first 3), measured for this page on commit `af1a7c1`:
 `ask` 0.4.0 used 8,009 tokens for all 49 answers against 78,944 for reading every file that holds a question word
 (saving 0.899). The fixture is small (17 files) and its questions share words with the code, so it is a regression
 gate, not evidence of quality on real code. The "before" column was measured on the commit that added the fixture.
+With the resolver changes of P8 (§5) recall is unchanged and the 49 answers use 8,762 tokens: more callers resolve,
+so answers list more of them.
 
 **Recall on real questions** (mined from what agents searched for; expected symbol among the first 3 rows):
 
@@ -672,12 +678,24 @@ this page on commit `af1a7c1` at load 16; the others on commits `4e0dd5f` (cache
 - Facts are kept beside the graph, not as graph nodes and edges, so `callers`, `map` and `whatif` do not see them.
 - Literals: only the roles above; a string built at run time (f-strings, concatenation) is not a literal fact; text
   mentions still show it.
-- Resolution is unchanged: dispatch through values, `getattr` and attribute calls on unknown types stay "not
-  resolved (text only)". A call through a module object looked up at call time (`mod._name(...)` where `mod` is
-  bound inside a function) resolves to nothing in `callers`; `ask` usually finds such callers through body text.
-  Registrations by decorator call or dict table are recorded as facts.
-- `table` alternates writers and readers and has no option to show one kind.
-- `whatif --rank` shows the ranked list in JSON only.
+- Resolution (0.4.0, P8) follows a call through: a local or `self` attribute bound once by a constructor call or an
+  annotation (`x = Cls(...)`, `x: Cls`, `self.store = Store()`), a method inherited from a class in the repository
+  (`self.m()`, `cls.m()`, `super().m()`), the module a function returns (`mod = _load(); mod.f()`), a function
+  imported inside a function, and a module-level alias (`read = other.read`). A base class from outside the
+  repository makes an inherited name unknown, never a guess. Both builders (with and without the shared cache) stay
+  equal field for field. Still not resolved: dispatch through values (dict tables, `getattr`), receivers bound more
+  than once or by a value of unknown type (parameters without annotations, `**kwargs`), and class attributes used as
+  instances. `callers` lists calls through such a receiver as `possible call(s) through an object of unknown type
+  (not resolved)` — never as edges — then other text mentions.
+- Not found is said, never shown as zero: `symbol` and `callers` find module constants (as `constant` does),
+  module-level values and nested functions (`outer.<locals>` source and uses inside the outer function); `outline`
+  lists module constants; a name that is a table, a string, an attribute or from outside the repository gets the
+  reason, the command that answers it and the count of unresolved mentions with the `git grep` that lists them.
+  `callers` with no resolved caller says `no caller resolved by the code graph (not proof of none)`.
+- `REG("key")(func)` is recorded as a registration (kind `call`); registrations through subscripts of a dict
+  (`TABLE[key] = func` inside a function) and keys built at run time are not.
+- `literal` names constants that hold a string; a string that is only a dict key or a subscript is a text mention.
+- Who changed a name over time (history questions) is not answered by the graph; `git log -S` is the tool.
 - The planner predicts; on the private repositories measured it missed its precision and recall target. Files
   changed together are not always dependent, so recall has a ceiling below 1. Semantic conflicts between disjoint
   file sets are not detected. Plans stored with `--write` record watches, which nothing uses yet.

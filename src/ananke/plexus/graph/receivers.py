@@ -118,6 +118,7 @@ def class_receivers(cls: ast.ClassDef) -> dict[str, Receiver]:
         if not isinstance(member, _FUNCTIONS):
             continue
         for node in ast.walk(member):
+            value: ast.expr | None
             if isinstance(node, ast.Assign):
                 targets, value, annotation = node.targets, node.value, None
             elif isinstance(node, ast.AnnAssign):

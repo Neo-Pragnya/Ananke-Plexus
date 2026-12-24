@@ -581,13 +581,13 @@ def build_graph(repository_root: Path, generated: WrittenFiles | None = None) ->
         # Most of a notebook is top-level code; in a module that is import-time code, left out as before.
         call_scopes = scopes + top_level if rel_path in cell_maps else scopes
         for caller, body, cls in call_scopes:
-            function = isinstance(body, (ast.FunctionDef, ast.AsyncFunctionDef))
-            for chain, line, receiver in receivers.calls(
-                body, cls, attrs.get(cls or "", {}), function
+            in_function = isinstance(body, (ast.FunctionDef, ast.AsyncFunctionDef))
+            for chain, call_line, receiver in receivers.calls(
+                body, cls, attrs.get(cls or "", {}), in_function
             ):
                 target = symbols.resolve_call(chain, rel_path, cls, receiver)
                 if target:
-                    add(caller, target, "calls", line)
+                    add(caller, target, "calls", call_line)
         for caller, body, _ in scopes + top_level:
             for call_node in ast.walk(body):
                 if not isinstance(call_node, ast.Call):
@@ -953,14 +953,16 @@ def _python_symbols(
     ]
     call_scopes = scopes + top_level if cells is not None else scopes
     for caller, body, cls in call_scopes:
-        function = isinstance(body, (ast.FunctionDef, ast.AsyncFunctionDef))
-        for chain, line, receiver in receivers.calls(body, cls, attrs.get(cls or "", {}), function):
+        in_function = isinstance(body, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for chain, call_line, receiver in receivers.calls(
+            body, cls, attrs.get(cls or "", {}), in_function
+        ):
             ref: dict[str, Any] = {
                 "k": "call",
                 "src": caller,
                 "chain": chain,
                 "cls": cls,
-                "at": where(line),
+                "at": where(call_line),
             }
             if receiver is not None:
                 ref["recv"] = receiver

@@ -99,7 +99,7 @@ $ sh parallel.sh
 + ananke work plan tasks.json --w-hist 0
 wave 1: T1
 wave 2: T2
-T1  likely edits: larder/store.py, larder/errors.py, larder/kinds.py  (watch 1)
+T1  likely edits: larder/store.py, larder/handlers.py, larder/errors.py, larder/kinds.py  (watch 1)
 T2  likely edits: larder/pricing.py, larder/kinds.py, tests/test_pricing.py
 conflict T1 ~ T2: larder/kinds.py
 chain: T1 -> T2
@@ -494,7 +494,7 @@ ananke: larder/store.py has 50 lines. Run `ananke context outline larder/store.p
 If the outline does not help: ananke context miss "<what you need>" --target larder/store.py   — then read it.
 exit 2
 + ananke-guard claude-code < event.json   # Grep emit_low_stock
-ananke: this worktree has no code graph yet, so emit_low_stock may be a symbol. Run `ananke context symbol emit_low_stock` first: it builds this worktree's graph (1-2 s if another worktree built one, several seconds if not the first time) and shows emit_low_stock's source; `ananke context callers emit_low_stock` then shows who uses it.
+ananke: this worktree has no code graph yet, so emit_low_stock may be a symbol. Run `ananke context symbol emit_low_stock` first: the first time it builds this worktree's graph (1-2 s if another worktree of this repository has built one, otherwise several seconds) and shows emit_low_stock's source; `ananke context callers emit_low_stock` then shows who uses it.
 If it is plain text, search again (this is asked once), or: ananke context miss "<your question>" --target emit_low_stock   — then search.
 exit 2
 + ananke-guard claude-code < event.json   # Grep emit_low_stock, again
