@@ -121,7 +121,10 @@ fragments), the question commands read them directly, and co-change stays in `hi
 ### 1.2 The board (C, D)
 
 One SQLite database: `<common-git-dir>/ananke/board.sqlite`, WAL mode, every write in `BEGIN IMMEDIATE`, busy
-timeout 2 s (a hook opens it with 100 ms: a busy board loses one count, never the answer). Schema version in
+timeout 2 s (a hook opens it with 100 ms: a busy board loses one count, never the answer). A hook's connection does
+not checkpoint when it closes: the last connection to close otherwise checkpoints and deletes the WAL under an
+exclusive lock, and every hook opening the board meanwhile waits (measured: waits of 0.2–1.8 s with 4–16 hooks at
+once). Commits still checkpoint passively, and other commands' connections checkpoint on close. Schema version in
 `PRAGMA user_version` (1).
 
 | table | columns |
@@ -189,10 +192,11 @@ statuses: **0** done, **1** an outcome a script must detect (named per command),
 |---|---|---|
 | `context literal TEXT [--path P] [--exact\|--prefix] [--json]` | every symbol that raises, compares, passes or registers the string, with its role and `path:line`; then text-only mentions. Default match: the string contains TEXT | nothing found |
 | `context constant NAME [--path P] [--candidates] [--json]` | where an upper-case module name is defined and what it holds, its members, who uses it (resolved), text mentions; with `--candidates`, strings of the members' shape in the definition's top folder that it does not list (and whether another constant lists them) | no such constant |
-| `context table NAME [--writes\|--reads] [--verb V] [--column C] [--json]` | code that writes and reads the SQL table, with the SQL as evidence (writers and readers alternate; `--writes` or `--reads` shows one kind; `--verb`/`--column` filter on the evidence, below) | no such table, or none of the kind asked |
+| `context table NAME [--writes\|--reads] [--verb V] [--column C] [--limit N] [--json]` | code that writes and reads the SQL table, with the SQL as evidence (writers and readers alternate; `--writes` or `--reads` shows one kind; `--verb`/`--column` filter on the evidence, below); 20 rows, or up to N (1 to 1000) with `--limit`; past the rows shown, `... and K more (--limit M shows them all)`; JSON `total_rows` | no such table, or none of the kind asked |
 | `context attribute NAME [--class C] [--path FILE] [--json]` | where an attribute gets its value: each assignment with the value as written, the default when there is exactly one, then its reads inside and outside the class (below) | no assignment found, or no such class assigns it |
 | `context handlers EXC [--path FILE] [--broad] [--json]` | every `except` clause that catches the exception, with the relation and what the handler does (below) | no clause names it or a related class |
 | `context callers NAME --with KW[=VALUE] [--json]` | only the calls passing that keyword (and literal value); the first line counts the calls filtered out and those it cannot tell (below) | no call passes it |
+| `context callers NAME --args [--outside PATH] [--json]` | every call of NAME (by its last name, as `--with` finds them) with the call as written, its arguments by position and by keyword (80 characters at most), one row each; 20 rows | no call |
 | `context config KEY [--json]` | code that reads the config key or environment variable, then the code that calls those readers | nothing found |
 | `context tests NAME\|FILE [--path FILE] [--depth 2] [--json]` | test functions and fixtures that reach the symbol or file through resolved calls, a fixture they request or a helper, or by-name uses in test files, nearest first, with `depth`, the chain and the fixtures in force (below) | no test reaches it |
 | `context outline FILE [--rev REV]`, `context symbol NAME [--path P] [--rev REV]` | as before; with `--rev`, the file or symbol as it is at that commit (below); a Python file holding merge conflict markers gives each side (below) | — (not found: exit 2, as before) |
@@ -397,7 +401,7 @@ and is not scored until labelled. It prints `N cases written to OUT.json`.
 
 `ananke context usage [--by session|agent|worktree|day] [--since YYYY-MM-DD] [--json]` prints, per group: graph
 calls by command, whole reads (refused / allowed / after outline / after miss), ranged reads, code-name searches
-(refused / after miss), text searches, edits, misses the hooks saw, hook failures, and the **graph share** = graph
+(refused / after miss), text searches, edits, misses the hooks saw, hook failures, time-outs, and the **graph share** = graph
 calls ÷ (graph calls + whole reads + code-name searches), every whole read and code-name search counted whether
 refused or not. A last line gives `misses recorded in the board: N` (the command-line `miss` carries no session).
 Exit 0.
@@ -405,7 +409,13 @@ Exit 0.
 Ledger events: `graph_call` (name = the command), `read_refused`, `read_allowed`, `read_after_outline`,
 `read_unlocked`, `read_advised`, `ranged_read`, `search_refused`, `search_unlocked`, `search_advised`,
 `text_search`, `edit`, `edit_refused`, `edit_advised`, `miss`, `hook_failure` (name = the exception class;
-`GuardTimeout` past 120 ms).
+`GuardTimeout` when the guard passed its time budget, §3.1, and allowed).
+
+Time-outs are shown apart: each group's line `misses M, hook failures F, time-outs T (allowed)` counts the
+`GuardTimeout` failures as time-outs and every other exception as a hook failure, and a line before the last gives
+the whole board: `total: guard calls counted N: time-outs T (allowed, P % of calls), hook failures F` (N is every
+counted event, the failures included; JSON key `total`). `ananke context status --guard` prints the same totals
+line when the repository has a board, and opens none that is not there.
 
 ### 2.3 Planner and claims: `ananke work` (C)
 
@@ -514,7 +524,15 @@ builds or loads `graph.json`; it reads `.ananke/context/names.txt`, the settings
 
 Decisions, in order:
 
-1. Anything fails → **allow**, count `hook_failure`. The guard stops its own work at 120 ms and allows.
+1. Anything fails → **allow**, count `hook_failure`. The guard stops and allows (counting `hook_failure` named
+   `GuardTimeout`) when its **own CPU time** passes **120 ms** (`time.process_time()`: user and system time of the
+   guard's process, from the import of `ananke.plexus.guard`), or when **1.5 s of wall time** pass from the same
+   point. Time spent waiting for a busy core is not the guard's work, so a loaded machine does not turn refusals into
+   allows; the wall cap still ends a hung disk or lock in an allow, well inside the 10 s a hook entry gives the
+   guard. Both clocks are checked at fixed points of the decision; on the main thread of a POSIX process a timer
+   also raises at the wall cap inside a wait. The board is opened with `HOOK_BUSY_TIMEOUT_MS` (100 ms) for writes,
+   so a busy board loses one count, never the answer. Both limits are constants in the code: no setting or
+   environment variable loosens them.
 2. Not in a git worktree, not **switched on** (below), `enforce = off`, or the path matches `exempt` → allow.
    (Graph commands and misses are still counted, steps 3–4.)
 3. A graph command (`ananke context outline P`, `symbol`, `callers`, `literal`, `constant`, … as a shell command or a
@@ -598,8 +616,9 @@ options outside its closed list are not taken as searches.
 reading side of a pipe, reads the pipe and is judged by what feeds it: allowed (`pytest 2>&1 | grep -E 'FAILED|name'`,
 `git log --oneline | grep name`), unless an earlier command of the pipeline is on this closed list of commands that
 pass source text through, which keep their judgement: `cat`, `less`, `more`, `bat`, `nl`, `head`, `tail`, `sed`,
-`awk` printing a file (a code name then follows the whole-read rule of step 5 for that file; plain text is a text
-search); `git show REV:path` and `git cat-file … REV:path` (a search of that path); `git blame`/`annotate` (a search
+`awk` printing a file, and `sort`, `tac`, `uniq`, `cut`, `strings`, `xxd`, `od` given a file and `tr … < F` (a code
+name then follows the whole-read rule of step 5 for that file; plain text is a text search; `xxd -l N` and
+`od -N N` print a counted number of bytes and are not judged, like other byte counts); `git show REV:path` and `git cat-file … REV:path` (a search of that path); `git blame`/`annotate` (a search
 of the file); patch output of `git diff` or `git show` (unless `--stat`, `--name-only`, `-s` and the like),
 `git log -p`/`-L`, `git format-patch --stdout` (a search of the project); `find … -exec cat` and `xargs cat` (a search of
 find's paths, or of the project). Outside a pipe nothing changes: `grep`, `egrep` and `fgrep` with no operand read
@@ -915,6 +934,15 @@ Both guard replays refused no ranged read and no plain-text search. The claim an
 this page on commit `af1a7c1` at load 16; the others on commits `4e0dd5f` (cache), `10afda0` (guard), `30bc848`
 (questions) and `481e3de` (`ask`), at the loads given in brackets where known.
 
+**The guard under load** (P16). A seeded scratch repository of 400 Python files (8,695 names), the guard run 1, 4,
+8 and 16 at once for 20 s per event kind (a refused read, a ranged read, an edit of a held file, an alternation
+search, a `cat F | grep NAME` pipe, and the first call of a new session), on a 32-core machine at a load average of 16–51 (mostly other work). The guard's own work, from its package import
+to its answer, used at most 67 ms of CPU time at the 99th percentile of any row; its wall time reached 1.8 s. With the old budget of 120 ms of wall time, 369 of 35,205 calls timed out and
+allowed (1.8 % at 1 at once, 3.1 % at 4, 0.7 % at 8, 0.6 % at 16). The waits were SQLite lock waits on opening the
+board, behind the exclusive lock a closing connection takes to checkpoint and delete the WAL. With the CPU budget
+alone: 88 of 26,058 (the 1.5 s wall cap). With the CPU budget and no checkpoint when a hook's connection closes:
+0 of 39,020 (0 of 19,532 at 16 at once); wall P95 44–124 ms, P99 at most 823 ms, the longest call 1.42 s.
+
 ## 5. Limits and known gaps
 
 - Python is extracted fully. JavaScript, TypeScript and Rust get symbols and calls as before; **facts (literals,
@@ -991,7 +1019,7 @@ this page on commit `af1a7c1` at load 16; the others on commits `4e0dd5f` (cache
   such a hook gets a project hook beside it, which `status --guard` shows. `enable` never removes a project hook
   an earlier run wrote when a user-level hook appears later.
 - A search reading a pipe is allowed after any producer outside the closed list, also one that prints a file
-  (`sort F`, `diff A B`, `strings F`); of several files given to `cat` only the first is judged, and in a worktree
+  (`diff A B`, `paste F`, `python -c …`); of several files given to `cat` only the first is judged, and in a worktree
   with no graph yet `cat F | grep NAME` is asked once like any bare-name search, not judged by the read rule.
 - `attribute`, `handlers` and `callers --with` read Python files only, at most 200 files whose text has the word,
   at question time (not graph edges or facts). `attribute` does not follow a value through a local variable,
@@ -1005,8 +1033,14 @@ this page on commit `af1a7c1` at load 16; the others on commits `4e0dd5f` (cache
   matched …`).
 - `table --verb/--column` reads the evidence the facts keep: one statement per table, kind and symbol, cut at 120
   characters; a second statement of the same kind in the same symbol is not seen.
-- An inverted pipe search is judged by its producers alone; a producer outside the guard's rules (`sort F`) is
+- An inverted pipe search is judged by its producers alone; a producer outside the guard's rules (`diff A B`) is
   allowed, as for any pipe search.
+- The guard's time budget is its own CPU time; the wall cap of 1.5 s is checked at fixed points and, on the main
+  thread of a POSIX process, by a timer that interrupts a sleep or a read. A wait inside one SQLite call (its busy
+  handler, at most 2 s when the board is opened, 100 ms after) or a disk the kernel does not let go of ends at the
+  next check, so in the worst case later than 1.5 s, still inside the hook entry's own timeout. On Windows only the
+  checks bound it. A time-out whose count cannot be written (a busy board, or the cap passing while it is written)
+  is not counted.
 - The ledger counts what passes through hooks; sessions without hooks are invisible to it.
 - Four of the five hook adapters rest on unverified notes (§3.2); none was run against a live client.
 - Not examined in the build: Windows (link checks are skipped there), repositories with submodules or sparse

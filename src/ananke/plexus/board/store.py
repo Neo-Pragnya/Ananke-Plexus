@@ -265,6 +265,12 @@ class Board:
             isolation_level=None,
         )
         try:
+            if busy_timeout_ms < BUSY_TIMEOUT_MS and hasattr(conn, "setconfig"):
+                # a hook's short-lived connection: closing it does not checkpoint and delete the WAL, which takes
+                # an exclusive lock that every hook opening the board then waits on (P16: up to seconds when many
+                # agents run at once). Commits still checkpoint passively; a longer-lived connection checkpoints.
+                with suppress(AttributeError, sqlite3.Error):
+                    conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
             conn.row_factory = sqlite3.Row
             conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
             _enable_wal(conn)

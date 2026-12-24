@@ -18,7 +18,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from ananke.plexus.guard.core import find_root, worktree_id
+from ananke.plexus.guard.core import GuardTimeout, find_root, worktree_id
 
 _SPEC = "docs/reference/graph-first.md"
 
@@ -33,6 +33,9 @@ _WHOLE = {
     "read_unlocked": "after_miss",
     "read_advised": "advised",
 }
+TIMEOUT_NAME = (
+    GuardTimeout.__name__
+)  # a ``hook_failure`` of this name: the guard passed its time budget, allowed
 _CODE = {"search_refused": "refused", "search_unlocked": "after_miss", "search_advised": "advised"}
 _EDIT = {"edit": "allowed", "edit_refused": "refused", "edit_advised": "advised"}
 
@@ -143,6 +146,7 @@ def _empty_group(key: str) -> dict[str, Any]:
         "edits": {"total": 0, **dict.fromkeys(_EDIT.values(), 0)},
         "misses": 0,
         "hook_failures": 0,
+        "timeouts": 0,
         "graph_share": None,
     }
 
@@ -167,6 +171,8 @@ def _add(group: dict[str, Any], event: str, name: str, n: int) -> None:
         group["text_searches"] += n
     elif event == "miss":
         group["misses"] += n
+    elif event == "hook_failure" and name == TIMEOUT_NAME:
+        group["timeouts"] += n  # the guard passed its time budget and allowed (§3.1)
     elif event == "hook_failure":
         group["hook_failures"] += n
 
@@ -192,9 +198,37 @@ def _line(group: dict[str, Any], by: str) -> str:
             f"  edits {edits['total']}: refused {edits['refused']}"
             + (f", advised {edits['advised']}" if edits["advised"] else "")
         )
-    lines.append(f"  misses {group['misses']}, hook failures {group['hook_failures']}")
+    lines.append(
+        f"  misses {group['misses']}, hook failures {group['hook_failures']}, "
+        f"time-outs {group['timeouts']} (allowed)"
+    )
     lines.append("  graph share " + ("-" if share is None else f"{share:.2f}"))
     return "\n".join(lines)
+
+
+def guard_totals(rows: Sequence[Any]) -> dict[str, Any]:
+    """Over ledger rows: guard calls counted (every event, failures included), time-outs, other hook failures and
+    the time-outs' share of the calls (``None`` when nothing was counted)."""
+    calls = timeouts = failures = 0
+    for row in rows:
+        n = int(row["count"])
+        calls += n
+        if row["event"] == "hook_failure":
+            if row["name"] == TIMEOUT_NAME:
+                timeouts += n
+            else:
+                failures += n
+    share = timeouts / calls if calls else None
+    return {"calls": calls, "timeouts": timeouts, "hook_failures": failures, "timeout_share": share}
+
+
+def totals_line(total: dict[str, Any]) -> str:
+    share = total["timeout_share"]
+    return (
+        f"guard calls counted {total['calls']}: time-outs {total['timeouts']} (allowed"
+        + ("" if share is None else f", {100 * share:.2f} % of calls")
+        + f"), hook failures {total['hook_failures']}"
+    )
 
 
 def report(root: Path, *, by: GroupBy = "session", since: date | None = None) -> dict[str, Any]:
@@ -207,6 +241,7 @@ def report(root: Path, *, by: GroupBy = "session", since: date | None = None) ->
     if board is None:
         return {
             "groups": [],
+            "total": guard_totals([]),
             "misses_recorded": 0,
             "text": "no usage recorded for this repository yet\n",
         }
@@ -224,9 +259,11 @@ def report(root: Path, *, by: GroupBy = "session", since: date | None = None) ->
         graph = group["graph_calls"]["total"]
         denominator = graph + group["whole_reads"]["total"] + group["code_searches"]["total"]
         group["graph_share"] = graph / denominator if denominator else None
+    total = guard_totals(rows)
     if not ordered:
         text = "no usage recorded for this repository yet\n"
     else:
         text = "\n".join(_line(g, by) for g in ordered) + "\n"
+        text += f"total: {totals_line(total)}\n"
     text += f"misses recorded in the board: {recorded}\n"
-    return {"groups": ordered, "misses_recorded": recorded, "text": text}
+    return {"groups": ordered, "total": total, "misses_recorded": recorded, "text": text}

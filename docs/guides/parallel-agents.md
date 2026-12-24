@@ -317,7 +317,9 @@ first week of collecting misses; `enforce = "off"` turns the guard off without r
 The guard is a small program that imports only the standard library: on a copy of Ananke's repository, 1,000
 replayed events took 57 ms at the median and 71 ms at the 95th percentile from process start to exit, and none of
 them refused a ranged read or a plain-text search. If anything inside it fails, it allows the action and counts the
-failure.
+failure. It also allows when its own work passes 120 ms of CPU time or 1.5 s of wall time; a time-out is counted
+apart (`context usage`, `status --guard`). The budget is CPU time, not wall time, so a machine busy with many
+agents does not turn refusals into allows: waiting for a core is not the guard's work.
 
 The guard acts only in a worktree where Ananke is **switched on**: its graph was built there, the settings name
 `enforce`, or `enable` was run (with or without flags) in any worktree of the repository. Everywhere else it allows
@@ -419,8 +421,9 @@ session s1
   code-name searches 3: refused 2, after miss 1
   text searches 1
   edits 2: refused 1
-  misses 1, hook failures 0
+  misses 1, hook failures 0, time-outs 0 (allowed)
   graph share 0.14
+total: guard calls counted 13: time-outs 0 (allowed, 0.00 % of calls), hook failures 0
 misses recorded in the board: 1
 + ananke context misses
 #1  which code builds the low-stock event, through the dispatch table  [emit_low_stock]
@@ -672,8 +675,10 @@ learns to answer stays answered.
 
 `ananke context usage` reports, per session (or `--by agent`, `worktree`, `day`): graph calls by command, whole reads
 (refused, allowed, after outline, after miss), ranged reads, code-name searches (refused, after miss), text searches,
-edits, misses and hook failures, and the **graph share**: graph calls ÷ (graph calls + whole reads + code-name
-searches). The ledger holds counts, command names and repository-relative paths only: no file contents, prompts or
+edits, misses, hook failures, the guard's time-outs, and the **graph share**: graph calls ÷ (graph calls + whole reads
++ code-name searches). A `total:` line counts the guard calls of the whole board and how many ended in a time-out
+(the guard allowed them): a share above zero means some refusals were missed. `ananke context status --guard` shows
+the same line. The ledger holds counts, command names and repository-relative paths only: no file contents, prompts or
 search patterns. Sessions without hooks are invisible to it.
 
 ### Switch it off again

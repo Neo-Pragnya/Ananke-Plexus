@@ -823,6 +823,21 @@ def _find_exec(words: list[str], base: str | None) -> ShellAction | None:
 _RECURSIVE = frozenset({"--recursive", "--dereference-recursive", "--recurse"})
 _INPUTS = frozenset({"<", "<<", "<<<", "<<-", "<>", "<&"})
 _PASSERS = _READERS | {"nl", "head", "tail", "sed", "awk", "gawk"}  # print a file they are given
+# more commands that print a file into a pipe, with the options that take a value (the value is not a file);
+# ``xxd -l``/``od -N`` print a counted number of bytes, a bounded read, and are not judged (as byte counts elsewhere)
+_PRODUCERS: dict[str, frozenset[str]] = {
+    "sort": frozenset({"-k", "-t", "-o", "-S", "-T", "--key", "--field-separator", "--output", "--buffer-size",
+                       "--temporary-directory", "--parallel"}),
+    "tac": frozenset({"-s", "--separator"}),
+    "uniq": frozenset({"-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars"}),
+    "cut": frozenset({"-b", "-c", "-d", "-f", "--bytes", "--characters", "--delimiter", "--fields",
+                      "--output-delimiter"}),
+    "strings": frozenset({"-n", "-t", "-e", "--bytes", "--radix", "--encoding"}),
+    "xxd": frozenset({"-c", "-g", "-s", "-o", "-n", "-cols", "-groupsize", "-seek", "-offset", "-name"}),
+    "od": frozenset({"-A", "-j", "-t", "-w", "--address-radix", "--skip-bytes", "--format", "--width"}),
+    "tr": frozenset(),
+}  # fmt: skip
+_BOUNDED = frozenset({"-l", "-len", "-N", "--read-bytes"})
 _NO_PATCH = frozenset({"--stat", "--numstat", "--shortstat", "--name-only", "--name-status", "--summary",
                        "--dirstat", "--compact-summary", "--raw", "-s", "--no-patch", "--quiet"})  # fmt: skip
 _PATCH = re.compile(
@@ -846,6 +861,8 @@ def _fed(feeding: list[list[str]], base: str | None, found: ShellAction) -> Shel
         head = posixpath.basename(words[0])
         if head in _PASSERS and (files := _passer_files(head, words[1:])):
             # a whole read through the pipe: the read rule of that file decides for a code name (core.search)
+            return replace(found, path=_join(base, _expand(files[0])), piped_read=True)
+        if head in _PRODUCERS and (files := _producer_files(head, words[1:])):
             return replace(found, path=_join(base, _expand(files[0])), piped_read=True)
         if head == "git" and (sub := _git_sub(words, base)) is not None:
             where, command, rest = sub
@@ -881,6 +898,26 @@ def _fed(feeding: list[list[str]], base: str | None, found: ShellAction) -> Shel
         if run is not None and posixpath.basename(run) in _PASSERS:
             return _within(found, scope) if scope is not None else found
     return _OTHER
+
+
+def _producer_files(head: str, args: list[str]) -> list[str]:
+    """The file a command of ``_PRODUCERS`` prints: after an input redirect ``<``, else its operands (``tr`` reads
+    only its input; ``uniq``'s second operand is its output). None for a bounded byte count."""
+    if any(a.partition("=")[0] in _BOUNDED or (a.startswith("-l") and head == "xxd") for a in args):
+        return []
+    if "<" in args and args.index("<") + 1 < len(args):
+        return [args[args.index("<") + 1]]
+    operands, i, takes = [], 0, _PRODUCERS[head]
+    while i < len(args):
+        arg = args[i]
+        i += 1
+        if arg in takes or arg in _REDIRECTS:
+            i += 1  # an option's value, or the target of ``> out``, ``2> err``: not an input
+        elif arg != "-" and not arg.startswith("-") and not arg.isdigit():
+            operands.append(arg)
+    if head == "tr":
+        return []
+    return operands[:1] if head == "uniq" else operands
 
 
 def _passer_files(head: str, args: list[str]) -> list[str]:

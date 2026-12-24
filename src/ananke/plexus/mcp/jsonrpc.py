@@ -109,6 +109,7 @@ TOOL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
                 "mode": {"type": "string", "enum": ["both", "writes", "reads"]},
                 "verb": _S,
                 "column": _S,
+                "limit": {"type": "integer", "minimum": 1, "maximum": 1000},
                 "rev": _S,
             },
             ["name"],

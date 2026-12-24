@@ -52,6 +52,7 @@ LiteralMatch = Literal["exact", "prefix", "contains"]
 
 FACTS_FILE = "facts.json"
 MAX_ROWS = 20
+MAX_LIMIT = 1000  # ``table --limit N``: the most rows one answer shows
 MAX_MENTIONS = 10
 MAX_CANDIDATES = 20
 MAX_QUERY_CHARS = 400
@@ -961,11 +962,17 @@ def table(
     mode: Literal["both", "writes", "reads"] = "both",
     verb: str | None = None,
     column: str | None = None,
+    limit: int | None = None,
 ) -> dict[str, Any]:
-    """``context table NAME [--writes|--reads] [--verb V] [--column C]``: symbols that read and write the SQL table,
-    with evidence (writers and readers alternate; ``mode`` keeps one kind: a row that both writes and reads counts
-    as a writer). ``verb``/``column`` filter on the SQL evidence the facts keep (``_sql_filter``)."""
+    """``context table NAME [--writes|--reads] [--verb V] [--column C] [--limit N]``: symbols that read and write
+    the SQL table, with evidence (writers and readers alternate; ``mode`` keeps one kind: a row that both writes and
+    reads counts as a writer). ``verb``/``column`` filter on the SQL evidence the facts keep (``_sql_filter``).
+    ``limit`` shows up to N rows (1 to :data:`MAX_LIMIT`; default :data:`MAX_ROWS`)."""
     from ananke.plexus.context import ContextError
+
+    if limit is not None and not 1 <= limit <= MAX_LIMIT:
+        raise ContextError("INVALID_REQUEST", f"limit is a number of rows from 1 to {MAX_LIMIT}")
+    cap = MAX_ROWS if limit is None else limit
 
     if mode not in ("both", "writes", "reads"):
         raise ContextError("INVALID_REQUEST", "mode is both, writes or reads")
@@ -1044,7 +1051,7 @@ def table(
             ordered += pair
         longer = writers if len(writers) > len(readers) else readers
         ordered += longer[min(len(writers), len(readers)) :]
-    shown = ordered[:MAX_ROWS]
+    shown = ordered[:cap]
     label = ", ".join(names) if names else query
     only = (
         "" if mode == "both" else f" (showing {'writers' if mode == 'writes' else 'readers'} only)"
@@ -1061,8 +1068,11 @@ def table(
             f"{_where(row)} {_label(row['symbol'])}  {row['role']}  {row['evidence']}"
             + ("  (test)" if row["test"] else "")
         )
-    if len(ordered) > MAX_ROWS:
-        lines.append(f"... and {len(ordered) - MAX_ROWS} more")
+    if len(ordered) > cap:
+        more = min(len(ordered), MAX_LIMIT)
+        lines.append(
+            f"... and {len(ordered) - cap} more (--limit {more} shows {'them all' if more == len(ordered) else more})"
+        )
     if not ordered and left_out and not rows:
         lines = [
             f"no {verb or 'statement'} of {label}{' naming ' + column if column else ''}; {lines[0]}"
@@ -1078,7 +1088,14 @@ def table(
         root,
         lines,
         [r["path"] for r in shown],
-        {"found": bool(ordered), "query": query, "tables": names, "rows": shown, "mode": mode},
+        {
+            "found": bool(ordered),
+            "query": query,
+            "tables": names,
+            "rows": shown,
+            "mode": mode,
+            "total_rows": len(ordered),
+        },
     )
 
 

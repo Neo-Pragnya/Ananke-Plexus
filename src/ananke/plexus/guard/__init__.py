@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import time
 
-_STARTED = time.monotonic()  # as early as the package allows: the 120 ms budget counts from here
+# as early as the package allows: the 120 ms CPU budget and the 1.5 s wall cap (core.arm) count from here
+_STARTED = time.monotonic()
+_STARTED_CPU = time.process_time()
 
 import json  # noqa: E402
 import sys  # noqa: E402
 from collections.abc import Mapping, Sequence  # noqa: E402
+from contextlib import suppress  # noqa: E402
 from typing import Any  # noqa: E402
 
 _SPEC = "docs/reference/graph-first.md"
@@ -82,23 +85,29 @@ def main(argv: Sequence[str] | None = None) -> int:
     payload: Any = {}
     decision: Any = None
     try:
-        from ananke.plexus.guard import clients, core
+        try:
+            from ananke.plexus.guard import clients, core
 
-        # as a console script the budget counts from process start; called as a function, from the call
-        core.arm(_STARTED if argv is None else time.monotonic())
-        raw = sys.stdin.buffer.read(MAX_INPUT_BYTES)
-        payload = json.loads(raw.decode("utf-8", "replace")) if raw.strip() else {}
-        decision = core.decide(clients.parse(client, payload))
-    except Exception as exc:
-        _record_failure(client, payload, exc)
-    try:
+            # as a console script the budget counts from the package import; called as a function, from the call
+            if argv is None:
+                core.arm(_STARTED, _STARTED_CPU)
+            else:
+                core.arm(time.monotonic(), time.process_time())
+            raw = sys.stdin.buffer.read(MAX_INPUT_BYTES)
+            payload = json.loads(raw.decode("utf-8", "replace")) if raw.strip() else {}
+            decision = core.decide(clients.parse(client, payload))
+        except Exception as exc:
+            decision = None
+            _record_failure(client, payload, exc)  # still under the wall cap's timer
         from ananke.plexus.guard import clients, core
 
         core.disarm()
-
         answer = clients.answer(client, decision if decision is not None else core.ALLOW)
     except Exception:
         return 0
+    finally:
+        with suppress(Exception):
+            sys.modules["ananke.plexus.guard.core"].disarm()
     if answer.stdout:
         sys.stdout.write(answer.stdout if answer.stdout.endswith("\n") else answer.stdout + "\n")
     if answer.stderr:

@@ -46,6 +46,8 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
   - `callers .NAME` / `attribute .NAME` (P15): every use of an attribute or method on any object, grouped by file
     with a count line. `callers PATH.py`: the import lines of a module file in every form, test helpers under the
     tests folder included; a namesake function no longer hides the module a test file imports.
+  - `table NAME --limit N` (P16): up to N rows (1 to 1000) instead of 20, in text and JSON (`total_rows`); the
+    cut line says which `--limit` shows them all. `callers NAME --args`: every call with its arguments as written.
 - **Ranking.** `context ask` ranks with BM25 over names, docstrings, paths, bodies (code names and quoted strings
   included) and facts, constants included, then a personalized PageRank from the best candidates and `--seed
   FILE|SYMBOL` for questions in plain words or with seeds. `context map --rank [--seed ...]` orders files and
@@ -182,6 +184,12 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
   source text through keeps its judgement: a file printed by `cat`, `nl`, `sed`, `awk` and the like (`cat F | grep
   NAME` now follows the whole-read rule of F), `git show REV:path`, `git cat-file`, `git blame`, patch output of
   `git diff`/`log -p`/`show`, and `find … -exec cat` / `xargs cat`.
+  `sort`, `tac`, `uniq`, `cut`, `strings`, `xxd` and `od` given a file, and `tr … < F`, join that list (P16).
+- **The guard's time budget is its own CPU time** (P16): it stops and allows when its CPU time passes 120 ms, or at
+  a wall-clock cap of 1.5 s (a timer ends a hung wait). Before, 120 ms of wall time from its start: on a loaded
+  machine, waiting for a core turned 0.1–6.6 % of refusals into allows (measured with 1–16 guards at once). Every
+  time-out is shown apart from hook failures: `context usage` per group (`time-outs T (allowed)`) and in a `total:`
+  line with the share of calls, and `context status --guard`.
 - An inverted pipe search (`git diff | grep -v NAME`, `--invert-match`) is judged as its producer alone would be
   (`git diff` allowed; `cat F | grep -v NAME` by the read rule of F), not as a search for NAME. Before,
   `git diff | grep -v test | grep NAME` was allowed by the first grep; it is now refused like `git diff | grep NAME`.

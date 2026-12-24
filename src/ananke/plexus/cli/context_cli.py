@@ -130,6 +130,7 @@ def callers(
     with_: str | None = typer.Option(
         None, "--with", help="Only the calls passing this keyword: KW or KW=VALUE (a literal)"
     ),
+    args: bool = typer.Option(False, "--args", help="Every call, with its arguments as written"),
     rev: str | None = _REV,
     against: str | None = _AGAINST,
     as_json: bool = _JSON,
@@ -146,6 +147,13 @@ def callers(
 
             result = _at(project, "callers", f"callers {name}", rev, against,
                          lambda _w: keyword_calls(project, name, with_, path=path, outside=outside))  # fmt: skip
+            _answer(result, as_json)
+            return
+        if args:
+            from ananke.plexus.shapes import call_lines
+
+            result = _at(project, "callers", f"callers {name}", rev, against,
+                         lambda _w: call_lines(project, name, path=path, outside=outside))  # fmt: skip
             _answer(result, as_json)
             return
         result = _at(project, "callers", f"callers {name}", rev, against,
@@ -460,6 +468,9 @@ def table(
         None, "--verb", help="Only statements of this verb (UPDATE, ...)"
     ),
     column: str | None = typer.Option(None, "--column", help="Only statements naming this column"),
+    limit: int | None = typer.Option(
+        None, "--limit", help="Show up to N rows (default 20, at most 1000)"
+    ),
     rev: str | None = _REV,
     as_json: bool = _JSON,
 ) -> None:
@@ -475,7 +486,7 @@ def table(
             "writes" if writes else "reads" if reads else "both"
         )
         result = _at(project, "table", f"table {name}", rev, None,
-                     lambda _w: run(project, name, mode=mode, verb=verb, column=column))  # fmt: skip
+                     lambda _w: run(project, name, mode=mode, verb=verb, column=column, limit=limit))  # fmt: skip
     except ContextError as exc:
         raise _fail(exc) from exc
     _answer(result, as_json)

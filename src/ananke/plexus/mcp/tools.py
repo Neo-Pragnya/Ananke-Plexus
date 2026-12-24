@@ -167,6 +167,7 @@ def _question_tool(
             mode=mode if mode in ("writes", "reads") else "both",
             verb=_opt(args, "verb"),
             column=_opt(args, "column"),
+            limit=args["limit"] if isinstance(args.get("limit"), int) else None,
         )
     elif name == "attribute":
         result = shapes.attribute(

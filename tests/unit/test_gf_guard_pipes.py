@@ -170,3 +170,45 @@ def test_inverted_match_after_an_outline_follows_the_read_rule(repo: Path) -> No
 
 def test_prose_through_a_source_cat_stays_a_text_search(repo: Path) -> None:
     assert decide(repo, "cat src/ledger.py | grep -n 'return x'", session="p1") is True
+
+
+# P16: more commands that print a file into a pipe, each judged as a read of that file (the read rule decides)
+PRODUCERS = [
+    f"sort src/ledger.py | grep {N}",
+    f"sort -t : -k 2 src/ledger.py | grep {N}",
+    f"tac src/ledger.py | grep {N}",
+    f"uniq src/ledger.py out.txt | grep {N}",
+    f"cut -d ' ' -f 2 src/ledger.py | grep {N}",
+    f"cut -c1-40 src/ledger.py | grep {N}",
+    f"tr -d '\\r' < src/ledger.py | grep {N}",
+    f"strings src/ledger.py | grep {N}",
+    f"strings -n 8 src/ledger.py | grep {N}",
+    f"xxd src/ledger.py | grep {N}",
+    f"od -c src/ledger.py | grep {N}",
+    f"sort < src/ledger.py | grep {N}",
+]
+PRODUCERS_ALLOWED = [
+    "sort src/small.py | grep parse_row",  # a small file: the read rule allows it
+    f"sort docs/notes.md | grep {N}",  # not source
+    f"pytest -q | sort | uniq -c | grep {N}",  # no file: the pipe's text
+    f"xxd -l 64 src/ledger.py | grep {N}",  # a counted number of bytes: a bounded read
+    f"od -N 32 -c src/ledger.py | grep {N}",
+    f"tr a-z A-Z | grep {N}",  # reads only its input
+    "sort src/ledger.py | grep -n 'return x'",  # plain text stays a text search
+]
+
+
+@pytest.mark.parametrize("command", PRODUCERS)
+def test_more_producers_are_judged_as_a_read_of_their_file(repo: Path, command: str) -> None:
+    assert decide(repo, command, session=f"p{PRODUCERS.index(command)}") is False
+
+
+@pytest.mark.parametrize("command", PRODUCERS_ALLOWED)
+def test_more_producers_allow_what_the_read_rule_allows(repo: Path, command: str) -> None:
+    assert decide(repo, command, session=f"q{PRODUCERS_ALLOWED.index(command)}") is True
+
+
+def test_a_producer_after_an_outline_follows_the_read_rule(repo: Path) -> None:
+    assert decide(repo, f"strings src/ledger.py | grep {N}", session="po") is False
+    assert decide(repo, "ananke context outline src/ledger.py", session="po") is True
+    assert decide(repo, f"strings src/ledger.py | grep {N}", session="po") is True

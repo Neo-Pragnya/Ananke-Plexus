@@ -654,6 +654,35 @@ def _same(node: ast.AST, value: str) -> bool | None:
     return ast.unparse(node) == value or str(literal) == value or repr(literal) == value
 
 
+def call_lines(root: Path, name: str, *, path: str | None = None,
+               outside: str | None = None) -> dict[str, Any]:  # fmt: skip
+    """``context callers NAME --args``: every call of NAME (by its last name, as ``--with`` finds them), one row each
+    with the call as written: its arguments, positional and by keyword (80 characters at most)."""
+    from ananke.plexus.context import _inside, _left_out
+
+    root, _, parts = _start(root, path, name, "a function name")
+    away = _inside(root, outside) if outside else None
+    short = parts[-1]
+    files, _ = _files(root, [short], None)
+    rows = [
+        f"{p}:{line} {symbol or '(module level)'}  {_one(node)}"
+        for p, node, symbol, _, _, line in _nodes(root, files)
+        if isinstance(node, ast.Call)
+        and _chain(node.func).rsplit(".", 1)[-1] == short
+        and not _left_out(p, away)
+    ]
+    rows.sort(key=_place)
+    lines = [f"{_s(len(rows), 'call')} of {short}, with the arguments as written (calls by name, receivers not "
+             "checked):", *_rows(rows)]  # fmt: skip
+    if not rows:
+        lines.append(f"(looked at: {_s(len(files), 'Python file')} whose text has the word {short}"
+                     + (f", leaving out {away}" if away else "") + ")")  # fmt: skip
+    shown = rows[:MAX_ROWS]
+    return _done(
+        root, lines, [r.split(":", 1)[0] for r in shown], {"found": bool(rows), "calls": len(rows)}
+    )
+
+
 def keyword_calls(root: Path, name: str, keyword: str, *, path: str | None = None,
                   outside: str | None = None) -> dict[str, Any]:  # fmt: skip
     """``context callers NAME --with KW[=VALUE]``: only the calls that pass the keyword (with that literal value);

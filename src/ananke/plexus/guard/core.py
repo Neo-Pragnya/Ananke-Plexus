@@ -56,10 +56,16 @@ MODES = ("deny", "advise", "off")
 HOOK_BUSY_TIMEOUT_MS = (
     100  # a hook never waits long behind another writer; past this one count is lost
 )
-BUDGET_SECONDS = 0.120  # §3.1: the guard aborts its own work at 120 ms and allows
-_deadline: float | None = (
-    None  # set by :func:`arm` (the console script); a library call has no deadline
+# §3.1: the guard stops and allows when its own CPU time (this process, user + system, from the guard package's
+# import) passes BUDGET_SECONDS, or when WALL_CAP_SECONDS of wall time pass. Waiting for a busy core is not the
+# guard's work; the wall cap still ends a hung disk or lock in an allow, well inside a hook entry's own 10 s timeout.
+# Both are constants: no setting or environment variable loosens them.
+BUDGET_SECONDS = 0.120
+WALL_CAP_SECONDS = 1.5
+_deadline: tuple[float, float] | None = (
+    None  # (CPU deadline, wall deadline), set by :func:`arm`; a library call has no deadline
 )
+_alarm: Any = None  # the SIGALRM handler :func:`arm` replaced, while its wall-cap timer is set
 NAMES_FILE = Path(".ananke") / "context" / "names.txt"
 GRAPH_NEEDED = (
     "graph_needed"  # ledger event: this agent was told once that the worktree has no graph yet
@@ -261,20 +267,49 @@ def documents_only(filters: tuple[str, ...], suffixes: tuple[str, ...]) -> bool:
     return True
 
 
-def arm(started: float, budget: float = BUDGET_SECONDS) -> None:
-    """Give this process a deadline ``budget`` seconds after ``started`` (a ``time.monotonic()`` value)."""
-    global _deadline
-    _deadline = started + budget
+def _on_alarm(signum: int, frame: Any) -> None:
+    if _deadline is not None:  # disarmed in the meantime: nothing to stop
+        raise GuardTimeout("guard wall-clock cap passed")
+
+
+def arm(started: float, started_cpu: float | None = None) -> None:
+    """Give this process its deadlines: :data:`BUDGET_SECONDS` of CPU time after ``started_cpu`` (a
+    ``time.process_time()`` value, default now) and :data:`WALL_CAP_SECONDS` of wall time after ``started`` (a
+    ``time.monotonic()`` value). :func:`check_budget` checks both; on the main thread of a POSIX process a timer
+    also raises :class:`GuardTimeout` at the wall cap inside a wait (a sleep, a read), not only at a check."""
+    global _deadline, _alarm
+    disarm()
+    cpu = time.process_time() if started_cpu is None else started_cpu
+    _deadline = (cpu + BUDGET_SECONDS, started + WALL_CAP_SECONDS)
+    left = _deadline[1] - time.monotonic()
+    try:
+        import signal
+
+        previous = signal.signal(signal.SIGALRM, _on_alarm)  # ValueError off the main thread
+        _alarm = previous if previous is not None else signal.SIG_DFL
+        signal.setitimer(signal.ITIMER_REAL, max(left, 0.001))
+    except (ImportError, AttributeError, ValueError, OSError):
+        pass  # no timer here (Windows, a thread): the checks alone bound the guard's work
 
 
 def disarm() -> None:
-    global _deadline
+    global _deadline, _alarm
     _deadline = None
+    if _alarm is not None:
+        import signal
+
+        previous, _alarm = _alarm, None
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def check_budget() -> None:
-    if _deadline is not None and time.monotonic() > _deadline:
-        raise GuardTimeout("guard time budget passed")
+    if _deadline is None:
+        return
+    if time.process_time() > _deadline[0]:
+        raise GuardTimeout("guard CPU budget passed")
+    if time.monotonic() > _deadline[1]:
+        raise GuardTimeout("guard wall-clock cap passed")
 
 
 # ── the decision ────────────────────────────────────────────────────────────────────────────────

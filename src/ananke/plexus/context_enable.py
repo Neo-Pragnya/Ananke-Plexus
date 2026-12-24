@@ -1027,6 +1027,22 @@ def enable_status(root: Path) -> str:
     return "unknown" if "unreadable" in found else "off"
 
 
+def _timeouts_line(top: Path) -> str:
+    """The guard's time-outs (allowed) and their share of the calls the board counted; empty when there is no board.
+    Opens an existing board only (``create=False``), as ``context usage`` does."""
+    try:
+        from ananke.plexus.board.store import Board
+        from ananke.plexus.usage import guard_totals, totals_line
+
+        board = Board.open(top, create=False)
+        if board is None:
+            return ""
+        with board:
+            return totals_line(guard_totals(board.counters()))
+    except Exception as exc:  # status must answer even with a broken board
+        return f"guard calls: the board can't be read ({type(exc).__name__})"
+
+
 def guard_status(root: Path) -> dict[str, Any]:
     """Is the guard on here, and why; which hooks would run it. Read-only (``ananke context status --guard``).
 
@@ -1073,6 +1089,9 @@ def guard_status(root: Path) -> dict[str, Any]:
         lines.append(f"hook: {h['client']}, {h['level']} level, {h['file']}: {what}")
     if not running:
         lines.append("hooks: none runs ananke-guard, so nothing is checked even when switched on")
+    timeouts = _timeouts_line(top)
+    if timeouts:
+        lines.append(timeouts)
     for client in sorted({h["client"] for h in running}):
         count = sum(h["client"] == client for h in running)
         if count > 1:
