@@ -191,7 +191,7 @@ def test_long_strings_are_not_literal_facts() -> None:
 def test_symbols_name_the_enclosing_graph_symbol() -> None:
     found = of(
         """
-        X = {"type": "at.module"}
+        XS = {"type": "at.module"}
 
         def outer():
             def inner():
@@ -215,7 +215,7 @@ def test_symbols_name_the_enclosing_graph_symbol() -> None:
     assert by_text["in.class.body"] == "Cart"
     assert by_text["in.inner.class"] == "Cart"
     # inside a module-level constant, the constant is the symbol
-    assert by_text["at.module"] == "X"
+    assert by_text["at.module"] == "XS"
 
 
 def test_literals_are_ordered_by_line_and_deduplicated_per_symbol_and_role() -> None:
@@ -479,12 +479,38 @@ def test_facts_of_an_older_shape_still_load() -> None:
 # ── hostile and odd source: never raises, bounded in time ───────────────────────────────────────
 
 
+def _located(tree: ast.Module) -> ast.Module:
+    """``ast.fix_missing_locations`` without recursion (it can't take these depths)."""
+    for node in _all_nodes(tree):
+        if "lineno" in node._attributes:
+            node.lineno = node.end_lineno = 1  # type: ignore[attr-defined]
+            node.col_offset = node.end_col_offset = 0  # type: ignore[attr-defined]
+    return tree
+
+
+def _all_nodes(tree: ast.AST) -> list[ast.AST]:
+    found, pending = [], [tree]
+    while pending:
+        node = pending.pop()
+        found.append(node)
+        pending.extend(ast.iter_child_nodes(node))
+    return found
+
+
+def _with_text(source: str, text: str) -> ast.Module:
+    """A parsed module whose one ``"PLACEHOLDER"`` string holds ``text`` (which ``ast.parse`` can't take)."""
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and node.value == "PLACEHOLDER":
+            node.value = text
+    return tree
+
+
 def _deep_binop(depth: int) -> ast.Module:
     node: ast.expr = ast.Constant("a_b")
     for _ in range(depth):
         node = ast.BinOp(left=node, op=ast.Add(), right=ast.Constant("c_d"))
-    tree = ast.Module(body=[ast.Expr(value=node)], type_ignores=[])
-    return ast.fix_missing_locations(tree)
+    return _located(ast.Module(body=[ast.Expr(value=node)], type_ignores=[]))
 
 
 def _deep_lists(depth: int) -> ast.Module:
@@ -492,7 +518,7 @@ def _deep_lists(depth: int) -> ast.Module:
     for _ in range(depth):
         node = ast.List(elts=[node], ctx=ast.Load())
     assign = ast.Assign(targets=[ast.Name("DEEP", ast.Store())], value=node)
-    return ast.fix_missing_locations(ast.Module(body=[assign], type_ignores=[]))
+    return _located(ast.Module(body=[assign], type_ignores=[]))
 
 
 def _deep_functions(depth: int) -> ast.Module:
@@ -511,7 +537,7 @@ def _deep_functions(depth: int) -> ast.Module:
                 **({"type_params": []} if sys.version_info >= (3, 12) else {}),
             )
         ]
-    return ast.fix_missing_locations(ast.Module(body=body, type_ignores=[]))
+    return _located(ast.Module(body=body, type_ignores=[]))
 
 
 def _parse(text: str) -> ast.Module:
@@ -532,8 +558,8 @@ HOSTILE: dict[str, Any] = {
     "lone surrogates": lambda: _parse(
         'def f(x):\n    raise E("bad\\udcff_word")\n    if x == "a_\\udc80": pass\n'
     ),
-    "not utf-8, decoded with surrogateescape": lambda: _parse(
-        b"def f():\n    raise E('caf\xe9_x')\n".decode("utf-8", "surrogateescape")
+    "not utf-8, decoded with surrogateescape": lambda: _with_text(
+        'def f(x):\n    raise E("PLACEHOLDER")\n', b"caf\xe9_x".decode("utf-8", "surrogateescape")
     ),
     "null bytes": lambda: _parse('def f():\n    raise E("a\\x00_b")\n'),
     "empty module": lambda: _parse(""),

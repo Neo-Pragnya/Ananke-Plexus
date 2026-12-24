@@ -8,7 +8,6 @@ writer processes that exactly one wins).
 
 from __future__ import annotations
 
-import ast
 import json
 import multiprocessing
 import os
@@ -163,7 +162,6 @@ def test_a_mutating_work_tool_is_refused_without_allow_mutations(tmp_path: Path)
 @pytest.mark.parametrize(
     ("tool", "section"),
     [
-        ("ananke.context.literal", "§2.1"),
         ("ananke.context.miss", "§2.2"),
         ("ananke.work.list", "§2.3"),
     ],
@@ -179,8 +177,8 @@ def test_new_tools_delegate_to_the_stubs(tmp_path: Path, tool: str, section: str
 
 
 def _stubs() -> list[tuple[str, Callable[[], object], str]]:
-    from ananke.plexus import planner, questions, ranking, usage
-    from ananke.plexus.graph import facts, history
+    from ananke.plexus import planner, ranking, usage
+    from ananke.plexus.graph import history
     from ananke.plexus.graph.models import GraphSnapshot
     from ananke.plexus.guard import core, shell
     from ananke.plexus.guard import main as guard_main
@@ -190,15 +188,8 @@ def _stubs() -> list[tuple[str, Callable[[], object], str]]:
     root = Path(".")
     event = GuardEvent(client="claude-code", tool="Read", action="read", cwd=".")
     return [
-        ("facts.extract", lambda: facts.extract(ast.parse("x = 1"), "a.py"), "§1.1"),
-        ("facts.is_test_path", lambda: facts.is_test_path("tests/test_a.py"), "§1.1"),
         ("history.cochange", lambda: history.cochange(root, "a.py", 5), "§1.1"),
         ("history.mine", lambda: history.mine(root), "§1.1"),
-        ("questions.literal", lambda: questions.literal(root, "x"), "§2.1"),
-        ("questions.constant", lambda: questions.constant(root, "X"), "§2.1"),
-        ("questions.table", lambda: questions.table(root, "t"), "§2.1"),
-        ("questions.config", lambda: questions.config(root, "K"), "§2.1"),
-        ("questions.tests", lambda: questions.tests(root, "f"), "§2.1"),
         (
             "ranking.rank",
             lambda: ranking.rank(GraphSnapshot(snapshot_id="s"), {"a": 1.0}, budget=100),
