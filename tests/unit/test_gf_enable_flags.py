@@ -676,3 +676,61 @@ def test_enable_names_each_client_whose_hook_format_is_not_verified(tmp_path: Pa
     assert not any(
         "not verified" in n for n in enable(root, clients=["codex"], tool_server=True)["notes"]
     )
+
+
+# ── home-folder files: only from a trusted state, or with disable --user ─────────────────────────────────────
+
+
+def _user_enable(root: Path, home: Path) -> Path:
+    cursor = home / ".cursor" / "mcp.json"
+    cursor.parent.mkdir(parents=True)
+    cursor.write_text('{"mcpServers": {"theirs": {"command": "t"}}}\n', encoding="utf-8")
+    enable(root, clients=["cursor"], tool_server=True, user=True)
+    assert '"ananke"' in cursor.read_text(encoding="utf-8")
+    return cursor
+
+
+def test_an_untrusted_state_saying_user_leaves_home_files_and_says_so(
+    tmp_path: Path, home: Path
+) -> None:
+    root = plain_folder(tmp_path)
+    cursor = _user_enable(root, home)
+    state = json.loads((root / ".ananke" / "enable.json").read_text(encoding="utf-8"))
+    assert state["user"] is True
+    before = cursor.read_bytes()
+    out = disable(root)
+    assert cursor.read_bytes() == before
+    assert context_enable.USER_LEFT_NOTE in out["notes"]
+    assert any(i.startswith("~/.cursor/mcp.json: ") for i in out.get("ignored", []))
+
+
+def test_a_planted_state_saying_user_never_reaches_home_files(tmp_path: Path, home: Path) -> None:
+    root = plain_folder(tmp_path)
+    cursor = home / ".cursor" / "mcp.json"
+    cursor.parent.mkdir(parents=True)
+    ours = (
+        '{\n  "mcpServers": {\n    "ananke": {"command": "ananke", "args": ["serve-mcp"]}\n  }\n}\n'
+    )
+    cursor.write_text(ours, encoding="utf-8")
+    _plant(root, {"~/.cursor/mcp.json": _remove_record(ours.encode())}, ["~/.cursor"], user=True)
+    out = disable(root)
+    assert cursor.read_text(encoding="utf-8") == ours
+    assert context_enable.USER_LEFT_NOTE in out["notes"]
+    assert "~/.cursor/mcp.json: " + context_enable.IGNORED_NOTE in out["ignored"]
+
+
+def test_a_trusted_state_saying_user_removes_home_entries(tmp_path: Path, home: Path) -> None:
+    root = repo(tmp_path / "r")
+    cursor = _user_enable(root, home)
+    out = disable(root)
+    assert cursor.read_text(encoding="utf-8") == '{"mcpServers": {"theirs": {"command": "t"}}}\n'
+    assert context_enable.USER_LEFT_NOTE not in out.get("notes", [])
+
+
+def test_outside_git_disable_user_removes_home_entries(tmp_path: Path, home: Path) -> None:
+    root = plain_folder(tmp_path)
+    cursor = _user_enable(root, home)
+    out = disable(root, user=True)
+    text = cursor.read_text(encoding="utf-8")
+    assert '"ananke"' not in text and "theirs" in text
+    assert context_enable.USER_LEFT_NOTE not in out.get("notes", [])

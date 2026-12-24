@@ -320,12 +320,13 @@ def _listed_target(root: Path, relative: str, gate: _Gate, ignored: list[str]) -
     return path
 
 
-def disable(root: Path, *, dry_run: bool = False) -> dict[str, Any]:
+def disable(root: Path, *, dry_run: bool = False, user: bool = False) -> dict[str, Any]:
     """Remove exactly what ``enable`` added, shared or local, for every client, and leave everything else.
 
     Graph-first entries (§3.5): a file ``enable`` wrote and nobody changed since is put back byte for byte (or removed
     when ``enable`` created it); otherwise only our guard hooks and ``ananke`` tool-server entries are taken out.
-    User-level files are touched only when ``enable --user`` wrote them. ``dry_run`` lists and changes nothing.
+    User-level files are touched only when a trusted state (in the common git dir, private to this user) says
+    ``enable --user`` wrote them, or with ``user`` (``disable --user``). ``dry_run`` lists and changes nothing.
 
     Every write, unlink and rmdir goes through one :class:`_Gate`, which allows only the files of
     :func:`_allowed_files`; a state entry naming anything else is reported under ``ignored`` and left alone.
@@ -337,8 +338,10 @@ def disable(root: Path, *, dry_run: bool = False) -> dict[str, Any]:
     state = _load_state(root)
     found = c._git(root, "rev-parse", "--git-path", "info/exclude")
     exclude = root / found.strip() if found is not None else None
-    gate = _Gate(root, state["user"], extra=(exclude,) if exclude is not None else ())
+    gate = _Gate(root, state["user"] or user, extra=(exclude,) if exclude is not None else ())
     notes = _undo_graph_first(root, state, gate, changes, ignored, dry_run=dry_run)
+    if state["says_user"] and not (state["user"] or user):
+        notes.append(USER_LEFT_NOTE)
     places = {v[0]: v[1] for v in c.CLIENTS.values()} | {c.LOCAL_CLAUDE: ""}
     for relative, header in places.items():
         target = _listed_target(root, relative, gate, ignored)
@@ -704,6 +707,10 @@ STRUCTURAL_NOTE = (
     "rewrote keeps its new layout"
 )
 IGNORED_NOTE = "ignored: not a file enable writes"
+USER_LEFT_NOTE = (
+    "user-level entries were left: this state is not trusted to name files in the home folder; run "
+    "`ananke context disable --user` to remove ananke's entries from them"
+)
 
 
 def _in_common_dir(root: Path) -> bool:
@@ -715,7 +722,14 @@ def _in_common_dir(root: Path) -> bool:
 
 
 def _empty_state() -> dict[str, Any]:
-    return {"version": STATE_VERSION, "user": False, "files": {}, "dirs": [], "trusted": False}
+    return {
+        "version": STATE_VERSION,
+        "user": False,
+        "says_user": False,
+        "files": {},
+        "dirs": [],
+        "trusted": False,
+    }
 
 
 def _hex64(value: object) -> bool:
@@ -799,7 +813,9 @@ def _load_state(root: Path) -> dict[str, Any]:
         and not info.st_mode & (stat.S_IRWXG | stat.S_IRWXO)
     )
     state["trusted"] = trusted
-    state["user"] = loaded.get("user") is True
+    # an untrusted state (in the project, or not a private file of this user) never widens the list to home files
+    state["says_user"] = loaded.get("user") is True
+    state["user"] = trusted and state["says_user"]
     files = loaded.get("files")
     if isinstance(files, dict):
         for key, record in files.items():
@@ -1240,7 +1256,9 @@ def _record_state(
     """
     private = _in_common_dir(root)
     state = _load_state(root)
-    state["user"] = state["user"] or user
+    state["user"] = (
+        state["user"] or state["says_user"] or user
+    )  # only recorded: read back, it is trusted or not
     labels = {path: label for label, path in _allowed_files(root, state["user"]).items()}
     files: dict[str, Any] = {k: v for k, v in state["files"].items() if not v.get("invalid")}
     structural = False
