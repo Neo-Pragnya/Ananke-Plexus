@@ -151,7 +151,7 @@ def calls(
     body: ast.AST, cls: str | None, attrs: dict[str, Receiver], function: bool
 ) -> Iterator[tuple[list[str], int, Receiver | None]]:
     """Every call in ``body`` as (chain, line, receiver), in ``ast.walk`` order; calls with no chain are left out,
-    except ``super().name(...)`` inside a class."""
+    except ``super().name(...)`` inside a class and ``Made().name(...)`` (chain ``["()", name]``)."""
     local = local_receivers(body) if function else {}
     for node in ast.walk(body):
         if not isinstance(node, ast.Call):
@@ -168,6 +168,12 @@ def calls(
                 and func.value.func.id == "super"
             ):
                 yield ["super", func.attr], line, ["super"]
+            elif isinstance(func, ast.Attribute) and (made := _value_receiver(func.value)):
+                yield (
+                    ["()", func.attr],
+                    line,
+                    made,
+                )  # ``Kiln().stack()``: the method of what the call makes
             continue
         receiver: Receiver | None = None
         if len(chain) == 2 and chain[0] in local and chain[0] not in ("self", "cls"):

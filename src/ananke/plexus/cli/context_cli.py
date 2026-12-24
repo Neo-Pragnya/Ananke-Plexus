@@ -418,6 +418,9 @@ def literal(
     path: str | None = typer.Option(None, "--path", help="Only in this file or folder"),
     exact: bool = typer.Option(False, "--exact", help="The whole string, not a part of it"),
     prefix: bool = typer.Option(False, "--prefix", help="Strings that start with TEXT"),
+    history: bool = typer.Option(
+        False, "--history", help="The commits where its count in tracked files changed (from git)"
+    ),
     rev: str | None = _REV,
     as_json: bool = _JSON,
 ) -> None:
@@ -429,6 +432,11 @@ def literal(
         typer.echo("error: use --exact or --prefix, not both (INVALID_REQUEST)", err=True)
         raise typer.Exit(2)
     try:
+        if history:
+            from ananke.plexus.questions import literal_history
+
+            _answer(literal_history(project, text, path=path, rev=rev), as_json)
+            return
         match: Literal["exact", "prefix", "contains"] = (
             "exact" if exact else "prefix" if prefix else "contains"
         )
@@ -447,16 +455,72 @@ def constant(
     candidates: bool = typer.Option(
         False, "--candidates", help="Also strings of the same shape in this package that it lacks"
     ),
+    key: str | None = typer.Option(None, "--key", help="What it maps this key to (its entry)"),
+    value: str | None = typer.Option(
+        None, "--value", help="Only the entries whose value holds this text"
+    ),
+    keys: bool = typer.Option(False, "--keys", help="Every entry, one line each (bounded)"),
     rev: str | None = _REV,
     as_json: bool = _JSON,
 ) -> None:
-    """Where an upper-case constant is defined, its members and who uses it."""
+    """Where an upper-case constant is defined, its members and who uses it; --keys, --key, --value: its entries."""
     from ananke.plexus.context import ContextError
     from ananke.plexus.questions import constant as run
 
     try:
         result = _at(project, "constant", f"constant {name}", rev, None,
-                     lambda _w: run(project, name, path=path, candidates=candidates))  # fmt: skip
+                     lambda _w: run(project, name, path=path, candidates=candidates, key=key,
+                                    value=value, keys=keys))  # fmt: skip
+    except ContextError as exc:
+        raise _fail(exc) from exc
+    _answer(result, as_json)
+
+
+@context_app.command("inherits")
+def inherits(
+    name: str = typer.Argument(
+        ..., help="CLASS, CLASS.METHOD, or .METHOD (every class that defines it)"
+    ),
+    project: Path = _PROJECT,
+    path: str | None = typer.Option(None, "--path", help="Only the class in this file or folder"),
+    rev: str | None = _REV,
+    as_json: bool = _JSON,
+) -> None:
+    """A class's bases (library ones named, marked external), method order and subclasses at every level.
+
+    CLASS.METHOD: what it overrides, who overrides it, and where its super() call goes for each class below."""
+    from ananke.plexus.context import ContextError
+    from ananke.plexus.inheritance import inherits as run
+
+    try:
+        result = _at(project, "inherits", f"inherits {name}", rev, None,
+                     lambda _w: run(project, name, path=path))  # fmt: skip
+    except ContextError as exc:
+        raise _fail(exc) from exc
+    _answer(result, as_json)
+
+
+@context_app.command("params")
+def params(
+    name: str = typer.Argument(..., help="A parameter name"),
+    project: Path = _PROJECT,
+    annotation: str | None = typer.Option(
+        None, "--annotation", help="Only when its annotation holds this text"
+    ),
+    default: str | None = typer.Option(
+        None, "--default", help="Only when its default holds this text"
+    ),
+    path: str | None = typer.Option(None, "--path", help="Only in this file or folder"),
+    rev: str | None = _REV,
+    as_json: bool = _JSON,
+) -> None:
+    """Which functions and methods take a parameter of this name, and which calls pass it by keyword."""
+    from ananke.plexus.context import ContextError
+    from ananke.plexus.params import params as run
+
+    try:
+        result = _at(project, "params", f"params {name}", rev, None,
+                     lambda _w: run(project, name, annotation=annotation, default=default, path=path))  # fmt: skip
     except ContextError as exc:
         raise _fail(exc) from exc
     _answer(result, as_json)

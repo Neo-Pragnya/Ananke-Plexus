@@ -236,6 +236,65 @@ def _pair(item: object) -> bool:
     return isinstance(item, list) and len(item) == 2 and isinstance(item[0], str)
 
 
+MAX_HISTORY = 20  # ``literal TEXT --history``: the most commits one answer lists
+
+
+def _count_at(root: Path, text: str, rev: str, scope: str | None) -> int:
+    from ananke.plexus.context import _git
+
+    out = _git(root, "grep", "-c", "-F", "-I", "-e", text, rev, "--", scope or ".") or ""
+    return sum(int(n) for n in (row.rpartition(":")[2] for row in out.splitlines()) if n.isdigit())
+
+
+def literal_history(
+    root: Path, text: str, *, path: str | None = None, rev: str | None = None
+) -> dict[str, Any]:
+    """``context literal TEXT --history``: the commits (newest first, at most MAX_HISTORY) where the number of
+    times TEXT occurs in tracked files changed, with the count before and after; from git alone (``log -S``)."""
+    from ananke.plexus.context import _git
+
+    root = _root(root)
+    query = _query(text, "literal")
+    scope = _under(root, path)
+    head = rev or "HEAD"
+    if _git(root, "rev-parse", "--verify", "--quiet", f"{head}^{{commit}}") is None:
+        raise _error_of(f"{head} is not a commit here")
+    log = _git(root, "log", f"--max-count={MAX_HISTORY + 1}", "-S", query, "--format=%H%x09%h%x09%ad%x09%s",
+               "--date=short", head, "--", scope or ".") or ""  # fmt: skip
+    commits = [row.split("\t", 3) for row in log.splitlines() if row.count("\t") >= 3]
+    now = _count_at(root, query, head, scope)
+    lines = [f'"{query}" is on {now} line{"" if now == 1 else "s"} of tracked files at {head}'
+             + (f" under {scope}" if scope else "") + " (counts below are lines too)"]  # fmt: skip
+    rows: list[dict[str, Any]] = []
+    for i, (sha, short, day, subject) in enumerate(commits[:MAX_HISTORY]):
+        after = _count_at(root, query, sha, scope)
+        parent = _git(root, "rev-parse", "--verify", "--quiet", f"{sha}^") is not None
+        before = _count_at(root, query, f"{sha}^", scope) if parent else 0
+        mark = ""
+        if before == 0 and after and i == len(commits) - 1:
+            mark = "  first seen"
+        elif after == 0 and i == 0 and now == 0:
+            mark = "  last removed"
+        title = subject if len(subject) <= 60 else subject[:57] + "..."
+        lines.append(f"{short} {day} {before} -> {after}{mark}  {title}")
+        rows.append({"commit": sha, "date": day, "before": before, "after": after})
+    if len(commits) > MAX_HISTORY:
+        lines.append(f"... and older commits (first {MAX_HISTORY} shown; narrow with --path)")
+    if not commits:
+        lines.append(f"no commit reachable from {head} changed how often it occurs")
+    lines.insert(
+        1, f"commits where that count changed ({len(rows)}, newest first):" if rows else ""
+    )
+    lines = [line for line in lines if line]
+    return _finish(root, lines, [], {"found": bool(rows), "query": query, "rows": rows})
+
+
+def _error_of(message: str) -> Exception:
+    from ananke.plexus.context import ContextError
+
+    return ContextError("INVALID_REQUEST", message)
+
+
 # ── shared helpers ──────────────────────────────────────────────────────────────────────────────
 
 
@@ -871,11 +930,57 @@ def _candidates(index: _Index, target: _Def, defs: dict[str, list[_Def]]) -> lis
     return list(found.values())
 
 
+MAX_KEYS = 40  # ``constant NAME --keys``: the most entries one answer lists
+
+
+def _entry_answer(
+    root: Path, found: list[_Def], key: str | None, value: str | None
+) -> dict[str, Any]:
+    """``constant NAME --keys | --key K | --value V``: the entries of each definition, one line each, bounded."""
+    lines: list[str] = []
+    rows: list[dict[str, Any]] = []
+    for d in found:
+        const = d.constant
+        lines.append(f"{_at(d.path, const.line)} {const.name} = {const.value or 'expression'}")
+        entries = const.entries
+        if key is not None:
+            picked = [e for e in entries if e[0] == key or e[0].startswith(key + ".")]
+        elif value is not None:
+            picked = [e for e in entries if value in e[1] or (not e[1] and value in e[0])]
+        else:
+            picked = list(entries)
+        for k, v in picked[:MAX_KEYS]:
+            lines.append(f"  {k}: {v}" if v else f"  {k}")
+        if len(picked) > MAX_KEYS:
+            lines.append(f"  ... and {len(picked) - MAX_KEYS} more (narrow with --key or --value)")
+        asked = f"key {key}" if key is not None else f"a value holding {value!r}" if value else ""
+        if asked and not picked:
+            lines.append(f"  no entry with {asked} among its {len(entries)} entries")
+        if const.note:
+            lines.append(f"  {const.note}")
+        if not entries and not const.note:
+            lines.append("  no entries: not a dict, list, tuple or set written as a literal")
+        rows += [{"symbol": const.name, "path": d.path, "line": const.line, "key": k, "value": v}
+                 for k, v in picked]  # fmt: skip
+    if not rows and any(d.constant.note or not d.constant.entries for d in found):
+        lines.append("The graph cannot answer this from the literal; if you need it, record a miss "
+                     "(`ananke context miss`) before reading the file.")  # fmt: skip
+    return _finish(root, lines, [d.path for d in found], {"found": bool(rows), "rows": rows})
+
+
 def constant(
-    root: Path, name: str, *, path: str | None = None, candidates: bool = False
+    root: Path,
+    name: str,
+    *,
+    path: str | None = None,
+    candidates: bool = False,
+    key: str | None = None,
+    value: str | None = None,
+    keys: bool = False,
 ) -> dict[str, Any]:
     """``context constant NAME [--path P] [--candidates]``: definition, members, resolved users, and with
-    ``candidates`` the same-shape literals of the package that are not listed."""
+    ``candidates`` the same-shape literals of the package that are not listed. With ``keys`` (all entries), ``key``
+    (what NAME maps K to) or ``value`` (entries whose value text holds V): the entries alone, one line each."""
     root = _root(root)
     query = _query(name, "constant name")
     scope = _under(root, path)
@@ -884,6 +989,8 @@ def constant(
     if not found:
         lines = [f"no constant named {query}" + (f" in {scope}" if scope else "")]
         return _finish(root, lines, [], {"found": False, "query": query, "rows": [], "members": []})
+    if keys or key is not None or value is not None:
+        return _entry_answer(root, found, key, value)
     defs = _all_defs(index)
     def_rows = [
         {"symbol": d.constant.name, "path": d.path, "line": d.constant.line, "role": "defines"}

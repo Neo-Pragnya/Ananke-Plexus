@@ -21,12 +21,14 @@ from typing import Any
 _SPEC = "docs/reference/graph-first.md"
 
 # Bump when ``extract`` changes what it produces; it is part of the fragment cache's extractor stamp (§1.1).
-FACTS_VERSION = "2"
+# "3": a constant carries its entries (key, value text) and a note when it is not a literal.
+FACTS_VERSION = "3"
 
 # ``LiteralUse.role``: "raises" | "compares" | "keyword:<name>" | "dict:<key>" | "decorator" | "match" | "argument"
 LITERAL_ROLES = ("raises", "compares", "keyword", "dict", "decorator", "match", "argument")
 MAX_LITERAL_CHARS = 200
 MAX_MEMBERS = 500
+MAX_ENTRY_CHARS = 160  # one entry's value text, on one line
 MAX_FACTS = 20_000  # of each kind, per file
 MAX_SQL_CHARS = 200_000
 # Keyword arguments and dict keys whose string value is a fact whatever its shape (§1.1, plus words of the same kind).
@@ -67,6 +69,12 @@ class ConstantDef:
         str, ...
     ] = ()  # string/name members of a list, tuple, set, frozenset, or dict keys
     value: str = ""  # what it holds, in short: "str 'x'", "int 5", "list of 3", "frozenset of 2", "f(...)", "= NAME"
+    # (key, value as written on one line) of a dict, a tuple/list of pairs or ``dict(k=v)``; (member, "") of a list,
+    # tuple or set; a dict value that is itself a dict adds "key.inner" rows (one level)
+    entries: tuple[tuple[str, str], ...] = ()
+    note: str = (
+        ""  # "not a literal: built by A | B", or what ``**A`` / ``*A`` adds that is not listed
+    )
 
 
 @dataclass(frozen=True)
@@ -138,6 +146,8 @@ class FileFacts:
                 values = dict(item)
                 if "members" in values:
                     values["members"] = tuple(values["members"])
+                if "entries" in values:
+                    values["entries"] = tuple((str(k), str(v)) for k, v in values["entries"])
                 out.append(kind(**values))
             return tuple(out)
 
@@ -273,6 +283,69 @@ def _members(value: ast.expr) -> tuple[str, ...]:
         if member is not None:
             out.append(member)
     return tuple(out)
+
+
+def _one_line(node: ast.AST) -> str:
+    try:
+        text = " ".join(ast.unparse(node).split())
+    except (RecursionError, MemoryError, ValueError):  # nested too deeply to print
+        return "..."
+    return text if len(text) <= MAX_ENTRY_CHARS else text[: MAX_ENTRY_CHARS - 3] + "..."
+
+
+def _key_text(node: ast.AST) -> str:
+    text = _text(node) if isinstance(node, ast.Constant) else None
+    return text if text is not None else _one_line(node)
+
+
+def _entries(value: ast.expr) -> tuple[tuple[tuple[str, str], ...], str]:
+    """A collection constant's entries (see :class:`ConstantDef`) and its note. Never evaluates: what is not written
+    as a literal (``A | B``, ``{**A}``, a comprehension) is named in the note, not guessed."""
+    inner = _unwrap(value)
+    rows: list[tuple[str, str]] = []
+    spread: list[str] = []
+
+    def add(key: str, text: str, nested: ast.expr | None = None) -> None:
+        if len(rows) < MAX_MEMBERS:
+            rows.append((key, text))
+        sub = _unwrap(nested) if nested is not None else None
+        if isinstance(sub, ast.Dict):
+            for k2, v2 in zip(sub.keys, sub.values, strict=False):
+                if k2 is not None and len(rows) < MAX_MEMBERS:
+                    rows.append((f"{key}.{_key_text(k2)}", _one_line(v2)))
+
+    if isinstance(inner, ast.Call) and _dotted(inner.func) == "dict" and not inner.args:
+        for kw in inner.keywords:
+            if kw.arg is None:
+                spread.append(f"**{_one_line(kw.value)}")
+            else:
+                add(kw.arg, _one_line(kw.value), kw.value)
+    elif isinstance(inner, ast.Dict):
+        for k, v in zip(inner.keys, inner.values, strict=False):
+            if k is None:
+                spread.append(f"**{_one_line(v)}")
+            else:
+                add(_key_text(k), _one_line(v), v)
+    elif isinstance(inner, (ast.List, ast.Tuple, ast.Set)):
+        items = [e for e in inner.elts if not isinstance(e, ast.Starred)]
+        spread = [_one_line(e) for e in inner.elts if isinstance(e, ast.Starred)]
+        pairs = bool(items) and all(
+            isinstance(e, (ast.Tuple, ast.List)) and len(e.elts) == 2 for e in items
+        )
+        for e in items:
+            if pairs:
+                first, second = e.elts  # type: ignore[attr-defined]
+                add(_key_text(first), _one_line(second), second)
+            else:
+                add(_key_text(e), "")
+    elif isinstance(inner, (ast.BinOp, ast.DictComp, ast.ListComp, ast.SetComp)):
+        return (), f"not a literal: built by {_one_line(value)}"
+    note = (
+        f"also adds {', '.join(spread)}, whose entries are not listed (not a literal here)"
+        if spread
+        else ""
+    )
+    return tuple(rows), note
 
 
 def _walk(node: ast.AST) -> Iterator[ast.AST]:
@@ -420,9 +493,15 @@ class _Reader:
                 if text is not None and len(self.strings) < MAX_FACTS:
                     self.strings[target.id] = text
                 if _is_constant_name(target.id, single=True) and len(self.constants) < MAX_FACTS:
+                    entries, note = _entries(item.value)
                     self.constants.append(
                         ConstantDef(
-                            target.id, item.lineno, _members(item.value), _describe(item.value)
+                            target.id,
+                            item.lineno,
+                            _members(item.value),
+                            _describe(item.value),
+                            entries,
+                            note,
                         )
                     )
 
