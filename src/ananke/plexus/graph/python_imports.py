@@ -156,6 +156,41 @@ class ModuleIndex:
         return self.module_at(posixpath.join(_parent(package_file), name))
 
 
+@dataclass(frozen=True)
+class ImportStatement:
+    """One ``import`` or ``from ... import`` as written, with nothing resolved: what a file's cache entry keeps.
+
+    ``names`` holds ``(name, asname)`` pairs; ``top`` says whether the statement sits directly in the module body.
+    """
+
+    is_from: bool
+    module: str | None
+    level: int
+    names: tuple[tuple[str, str | None], ...]
+    line: int
+    top: bool
+
+
+def import_statements(tree: ast.Module) -> list[ImportStatement]:
+    """Imports anywhere in a file, in the order :func:`read_imports` meets them, before any resolution."""
+    top_level = {id(item) for item in tree.body}
+    found: list[ImportStatement] = []
+    for item in ast.walk(tree):
+        if isinstance(item, (ast.Import, ast.ImportFrom)):
+            is_from = isinstance(item, ast.ImportFrom)
+            found.append(
+                ImportStatement(
+                    is_from=is_from,
+                    module=item.module if isinstance(item, ast.ImportFrom) else None,
+                    level=(item.level or 0) if isinstance(item, ast.ImportFrom) else 0,
+                    names=tuple((alias.name, alias.asname) for alias in item.names),
+                    line=item.lineno,
+                    top=id(item) in top_level,
+                )
+            )
+    return found
+
+
 def _bind(imports: FileImports, top: bool, local: str, value: tuple[str, str | None]) -> None:
     if top:
         imports.top_level[local] = value
@@ -163,21 +198,17 @@ def _bind(imports: FileImports, top: bool, local: str, value: tuple[str, str | N
         imports.nested.setdefault(local, value)
 
 
-def _read_import(
-    index: ModuleIndex, rel: str, item: ast.Import, imports: FileImports, top: bool
-) -> None:
-    for alias in item.names:
-        found = index.resolve_absolute(rel, alias.name)
-        imports.links.append(
-            ImportLink(f"module:{alias.name}", found.file, found.ambiguous, item.lineno)
-        )
+def _read_import(index: ModuleIndex, rel: str, item: ImportStatement, imports: FileImports) -> None:
+    for name, asname in item.names:
+        found = index.resolve_absolute(rel, name)
+        imports.links.append(ImportLink(f"module:{name}", found.file, found.ambiguous, item.line))
         if not found.file:
             continue
-        if alias.asname:
-            _bind(imports, top, alias.asname, (found.file, None))
+        if asname:
+            _bind(imports, item.top, asname, (found.file, None))
             continue
-        imports.dotted[alias.name] = found.file
-        parts = alias.name.split(".")
+        imports.dotted[name] = found.file
+        parts = name.split(".")
         for end in range(1, len(parts)):  # ``import a.b.c`` makes ``a`` and ``a.b`` usable too
             prefix = ".".join(parts[:end])
             parent = index.resolve_absolute(rel, prefix)
@@ -186,10 +217,11 @@ def _read_import(
 
 
 def _read_from_import(
-    index: ModuleIndex, rel: str, item: ast.ImportFrom, imports: FileImports, top: bool
+    index: ModuleIndex, rel: str, item: ImportStatement, imports: FileImports
 ) -> None:
+    top = item.top
     written = f"{'.' * item.level}{item.module or ''}"  # as in the source, so it needs no root
-    line = item.lineno
+    line = item.line
     ambiguous = False
     base_file = ""
     base_path: str | None = None
@@ -202,49 +234,55 @@ def _read_from_import(
 
     from_module = False  # does the statement take anything from the module itself?
     submodules: list[ImportLink] = []
-    for alias in item.names:
-        if alias.name == "*":
+    for alias_name, alias_as in item.names:
+        if alias_name == "*":
             from_module = True
             if base_file:
                 imports.stars.append(base_file)
             continue
-        local = alias.asname or alias.name
-        name = f"module:{written}{'' if written.endswith('.') else '.'}{alias.name}"
+        local = alias_as or alias_name
+        name = f"module:{written}{'' if written.endswith('.') else '.'}{alias_name}"
         submodule = ""
         sub_ambiguous = False
         if base_path is not None:
-            submodule = index.module_at(posixpath.join(base_path, alias.name))
+            submodule = index.module_at(posixpath.join(base_path, alias_name))
         elif base_file:
-            submodule = index.submodule(base_file, alias.name)
+            submodule = index.submodule(base_file, alias_name)
         elif item.module and not item.level and not ambiguous:
             # a folder without __init__.py is still a namespace
-            sub = index.resolve_absolute(rel, f"{item.module}.{alias.name}")
+            sub = index.resolve_absolute(rel, f"{item.module}.{alias_name}")
             submodule, sub_ambiguous = sub.file, sub.ambiguous
         if submodule and submodule != rel:
             submodules.append(ImportLink(name, submodule, False, line))
             # the package may define this name itself; if not, it is the submodule
-            _bind(imports, top, local, (base_file, alias.name) if base_file else (submodule, None))
+            _bind(imports, top, local, (base_file, alias_name) if base_file else (submodule, None))
         elif sub_ambiguous:
             submodules.append(ImportLink(name, "", True, line))
         else:
             from_module = True
             if base_file:
-                _bind(imports, top, local, (base_file, alias.name))
+                _bind(imports, top, local, (base_file, alias_name))
     if from_module and base_file != rel:
         imports.links.append(ImportLink(f"module:{written}", base_file, ambiguous, line))
     imports.links.extend(submodules)
 
 
+def resolve_imports(
+    index: ModuleIndex, rel: str, statements: Iterable[ImportStatement]
+) -> FileImports:
+    """What a file's import statements mean in this repository: the second half of :func:`read_imports`."""
+    imports = FileImports()
+    for item in statements:
+        if item.is_from:
+            _read_from_import(index, rel, item, imports)
+        else:
+            _read_import(index, rel, item, imports)
+    return imports
+
+
 def read_imports(index: ModuleIndex, rel: str, tree: ast.Module) -> FileImports:
     """Imports anywhere in a file: at the top, inside ``try``, under ``TYPE_CHECKING``, or in a function."""
-    imports = FileImports()
-    top_level = {id(item) for item in tree.body}
-    for item in ast.walk(tree):
-        if isinstance(item, ast.Import):
-            _read_import(index, rel, item, imports, id(item) in top_level)
-        elif isinstance(item, ast.ImportFrom):
-            _read_from_import(index, rel, item, imports, id(item) in top_level)
-    return imports
+    return resolve_imports(index, rel, import_statements(tree))
 
 
 class Symbols:
