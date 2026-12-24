@@ -28,6 +28,7 @@ import os
 import re
 import warnings
 from collections.abc import Iterable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -50,6 +51,9 @@ _SPEC = "docs/reference/graph-first.md"
 
 LiteralMatch = Literal["exact", "prefix", "contains"]
 
+# The facts file's own version: FACTS_VERSION, and ".sides" since a conflicted file is read per side (an older
+# file kept such a file's facts empty under the same content key).
+_INDEX_VERSION = f"{FACTS_VERSION}.sides"
 FACTS_FILE = "facts.json"
 MAX_ROWS = 20
 MAX_LIMIT = 1000  # ``table --limit N``: the most rows one answer shows
@@ -119,8 +123,48 @@ def _read_facts(root: Path, rel: str) -> FileFacts:
         try:
             tree = ast.parse(data, filename=rel)
         except (SyntaxError, ValueError, RecursionError, MemoryError, UnicodeError):
-            return FileFacts(path=rel)
+            return _side_facts(data, rel)
     return extract(tree, rel)
+
+
+def _side_facts(data: bytes, rel: str) -> FileFacts:
+    """A file that does not parse because of merge conflict markers: the facts of each side (``ours``, ``base``
+    when the markers carry one, ``theirs``), each parsed alone, with the line numbers of the file on disk. A line
+    outside the regions comes once. Any other file that does not parse has no facts."""
+    from dataclasses import replace
+
+    from ananke.plexus import sides
+
+    text = data.decode("utf-8", "replace")
+    found = sides.conflicted(text, rel)
+    if not found:
+        return FileFacts(path=rel)
+    kinds = (
+        "literals",
+        "constants",
+        "constant_uses",
+        "configs",
+        "tables",
+        "registrations",
+        "imports",
+    )
+    merged: dict[str, dict[Any, None]] = {kind: {} for kind in kinds}
+    for which in sides.present_sides(found):
+        side_text, where = sides.side(text, found, which)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            try:
+                tree = ast.parse(side_text, filename=rel)
+            except (SyntaxError, ValueError, RecursionError, MemoryError):
+                continue  # this side does not parse alone: the others still answer
+        facts = extract(tree, rel)
+        for kind in kinds:
+            for row in getattr(facts, kind):
+                disk = where[row.line - 1] if 0 < row.line <= len(where) else row.line
+                merged[kind].setdefault(replace(row, line=disk), None)
+    return FileFacts(
+        path=rel, **{kind: tuple(sorted(merged[kind], key=lambda r: r.line)) for kind in kinds}
+    )
 
 
 def _kept_facts(raw: object, rel: str) -> FileFacts | None:
@@ -138,6 +182,7 @@ def _index(root: Path) -> _Index:
     from ananke.plexus import context
     from ananke.plexus.graph.fragments import worktree_keys
 
+    _QUESTION_ROOT.set(root)
     tree = context.REV_TREE.get()
     if tree is not None:  # at a revision: the facts of its blobs, written nowhere in the work tree
         return _Index(root, f"rev:{tree.sha}", tree.facts())
@@ -146,7 +191,7 @@ def _index(root: Path) -> _Index:
         root, FACTS_FILE
     )  # a stale one still serves the files that didn't change
     entries: dict[str, Any] = {}
-    if isinstance(saved, dict) and saved.get("facts_version") == FACTS_VERSION:
+    if isinstance(saved, dict) and saved.get("facts_version") == _INDEX_VERSION:
         found = saved.get("files")
         entries = found if isinstance(found, dict) else {}
         if saved.get("source_state") == state:
@@ -169,7 +214,7 @@ def _index(root: Path) -> _Index:
         files_now[rel] = facts
         out[rel] = [key, facts.to_json()]
     context._write_cache(
-        root, FACTS_FILE, {"source_state": state, "facts_version": FACTS_VERSION, "files": out}
+        root, FACTS_FILE, {"source_state": state, "facts_version": _INDEX_VERSION, "files": out}
     )
     return _Index(root, state, files_now)
 
@@ -293,6 +338,13 @@ def _finish(
     from ananke.plexus.context import estimate_tokens
 
     body = "\n".join(lines) + "\n"
+    for row in result.get("rows") or ():
+        if (
+            isinstance(row, dict)
+            and isinstance(row.get("line"), int)
+            and (side := _side(str(row.get("path", "")), row["line"]))
+        ):
+            row["side"] = side  # in a file holding merge conflict markers
     read = 0
     from ananke.plexus.context import REV_TREE
 
@@ -315,7 +367,29 @@ def _int(value: object) -> int:
 
 
 def _where(row: dict[str, Any]) -> str:
-    return f"{row['path']}:{row['line']}"
+    return _at(row["path"], int(row["line"]))
+
+
+def _at(path: str, line: int) -> str:
+    """``path:line``, and in a file holding merge conflict markers the side the line stands on."""
+    side = _side(path, line)
+    return f"{path}:{line} [{side}]" if side else f"{path}:{line}"
+
+
+# The root of the question being answered (set by ``_index``), so a row can say its side of a merge conflict.
+_QUESTION_ROOT: ContextVar[Path | None] = ContextVar("ananke_question_root", default=None)
+
+
+def _side(path: str, line: int) -> str:
+    """``ours``, ``base``, ``theirs`` or ``outside the conflict`` for a line of a conflicted Python file; ''
+    for any other file, and at a revision (a commit holds no conflict)."""
+    from ananke.plexus import sides
+    from ananke.plexus.context import REV_TREE
+
+    root = _QUESTION_ROOT.get()
+    if root is None or REV_TREE.get() is not None:
+        return ""
+    return sides.label_at(root, path, line)
 
 
 def _label(symbol: str) -> str:
@@ -811,7 +885,7 @@ def constant(
         more = f", ... ({len(d.constant.members)} in all)" if len(d.constant.members) > 30 else ""
         held = f" = {d.constant.value}" if d.constant.value else ""
         count = f": {listed}{more}" if d.constant.members else ""
-        lines.append(f"{d.path}:{d.constant.line} {d.constant.name}{held}{count}")
+        lines.append(f"{_at(d.path, d.constant.line)} {d.constant.name}{held}{count}")
     lines.append(f"used by {len(users)}:" if users else "no resolved users")
     for row in rows[len(def_rows) :]:
         lines.append(f"{_where(row)} {_label(row['symbol'])}" + ("  (test)" if row["test"] else ""))
@@ -854,7 +928,7 @@ def constant(
         for c in extra:
             also = f"  (in {', '.join(c['listed_in'])})" if c["listed_in"] else ""
             lines.append(
-                f'{c["path"]}:{c["line"]} "{c["text"]}" {_label(c["symbol"])}  {c["role"]}{also}'
+                f'{_at(c["path"], c["line"])} "{c["text"]}" {_label(c["symbol"])}  {c["role"]}{also}'
             )
         paths += [c["path"] for c in extra]
     return _finish(root, lines, paths, result)
@@ -1006,9 +1080,13 @@ def table(
                 if users:
                     continue
             found.append((rel, use, ""))
-    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    rows: dict[tuple[str, ...], dict[str, Any]] = {}
     for rel, use, through in found:
-        key = (rel, use.symbol)
+        key = (
+            rel,
+            use.symbol,
+            _side(rel, use.line),
+        )  # each side of a merge conflict is its own row
         row = rows.setdefault(
             key,
             {
@@ -1437,6 +1515,17 @@ def _test_targets(
     return ids, stand_ins, label
 
 
+def _conflict_definers(index: _Index, name: str) -> list[str]:
+    """Files holding merge conflict markers where one side or the other defines ``name``."""
+    from ananke.plexus import sides
+
+    return [
+        rel
+        for rel, text, found in sides.conflicted_files(index.root, index.graph(), None)
+        if sides.conflict_symbol(index.root, rel, text, found, name)
+    ]
+
+
 def _place(walker: _Tests, node_id: str) -> str:
     node = walker.nodes[node_id]
     return f"{node.path}:{_int(node.metadata.get('line'))}"
@@ -1463,6 +1552,13 @@ def tests(root: Path, target: str, *, depth: int = 2, path: str | None = None) -
     walker = _Tests(index)
     ids, stand_ins, label = _test_targets(index, walker, query)
     notes: list[str] = []
+    if not ids and not stand_ins and not _is_words(query) and _IDENT.fullmatch(query):
+        held = _conflict_definers(index, query)
+        if held:  # the graph has no node for a name defined only in a file that does not parse
+            short = query.rsplit(".", 1)[-1]
+            stand_ins = {short: f"conflict:{held[0]}:{short}"}
+            notes.append(f"{query} is defined in {', '.join(held)}, which holds merge conflict markers, so the "
+                         f"graph has no node for it; the tests below reach it by its name")  # fmt: skip
     if path and ids:
         rel = _inside(root, path)
         kept = [i for i in ids if walker.nodes[i].path == rel]

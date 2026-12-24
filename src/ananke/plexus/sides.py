@@ -114,6 +114,13 @@ def side(text: str, found: list[Region], which: str) -> tuple[str, list[int]]:
     return "".join(line for _, line in picked), [n for n, _ in picked]
 
 
+def present_sides(found: list[Region]) -> tuple[str, ...]:
+    """The sides a conflicted file holds: ``ours`` and ``theirs``, and ``base`` when every region carries one."""
+    return (
+        ("ours", "base", "theirs") if found and all(r.base for r in found) else ("ours", "theirs")
+    )
+
+
 def side_of(found: list[Region], line: int) -> str:
     """Which side a line on disk of a conflicted file stands on: ``ours``, ``base``, ``theirs``, or outside them all."""
     for region in found:
@@ -122,6 +129,35 @@ def side_of(found: list[Region], line: int) -> str:
             if low <= line <= high:
                 return which
     return "outside the conflict"
+
+
+_REGIONS: dict[tuple[str, str, int, int], list[Region]] = {}
+_MAX_KEPT = 256
+
+
+def label_at(root: Path, rel: str, line: int) -> str:
+    """``ours``, ``base``, ``theirs`` or ``outside the conflict`` for a line on disk of a Python file holding merge
+    conflict markers; '' for any other file. The regions are kept by the file's size and time."""
+    import os
+
+    if not rel.endswith(".py"):
+        return ""
+    try:
+        info = os.stat(root / rel)
+    except OSError:
+        return ""
+    key = (str(root), rel, info.st_mtime_ns, info.st_size)
+    if key not in _REGIONS:
+        try:
+            data = (root / rel).read_bytes() if info.st_size <= 4_000_000 else b""
+        except OSError:
+            data = b""
+        text = data.decode("utf-8", "replace") if b"<<<<<<<" in data else ""
+        if len(_REGIONS) >= _MAX_KEPT:
+            _REGIONS.clear()
+        _REGIONS[key] = conflicted(text, rel) if text else []
+    found = _REGIONS[key]
+    return side_of(found, line) if found else ""
 
 
 def conflicted(text: str, rel: str) -> list[Region]:
@@ -298,6 +334,19 @@ def conflict_symbol(root: Path, rel: str, text: str, found: list[Region], name: 
                 f"{rel}:{s.start}-{s.end} {s.kind} {s.name} (the same on both sides)\n{_cut(s.source)}"
             )
         return "\n".join(parts)
+    base_parts: list[str] = []
+    if "base" in present_sides(found):  # diff3 markers: what both sides started from
+        base_text, where = side(text, found, "base")
+        base = symbols(root, rel, base_text.encode("utf-8"), where)
+        base_hits = [s for s in base or [] if _named(s, name, rel)][:MAX_BODIES]
+        if base is None:
+            base_parts.append("--- base: does not parse alone")
+        elif not base_hits:
+            base_parts.append(f"--- base: no {name} on this side")
+        base_parts += [
+            f"--- base: {rel}:{s.start}-{s.end} (lines on disk) {s.kind} {s.name}\n{_cut(s.source)}"
+            for s in base_hits
+        ]
     for which, syms in hits.items():
         other = "theirs" if which == "ours" else "ours"
         if not syms:
@@ -311,7 +360,7 @@ def conflict_symbol(root: Path, rel: str, text: str, found: list[Region], name: 
                 f"--- {names[which]}{only}: {rel}:{s.start}-{s.end} (lines on disk) {s.kind} {s.name}\n"
                 f"{_cut(s.source)}"
             )
-    return "\n".join(p for p in parts if p)
+    return "\n".join(p for p in parts + base_parts if p)
 
 
 def conflicted_files(

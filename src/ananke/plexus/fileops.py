@@ -9,7 +9,7 @@
 - :func:`fileops`: ``context fileops [PATH]``: every call site of the closed table :data:`FILE_OPERATIONS`,
   grouped by kind. Method forms (``.write_text`` ...) are matched by name on any receiver.
 
-Nothing is stored; Python files only; a file with conflict markers is read on its "ours" side.
+Nothing is stored; Python files only; a file with conflict markers is read per side, each row saying its side.
 """
 
 from __future__ import annotations
@@ -354,7 +354,7 @@ _STAR = re.compile(r"^[ \t]*from[ \t]+\S+[ \t]+import[ \t(]*\*", re.MULTILINE)
 
 
 def _sources(root: Path, rel: str, words: list[str]) -> list[_Source]:
-    """The file parsed once (a file with conflict markers: its "ours" side, read whole); [] when it does not parse."""
+    """The file parsed once (a file with conflict markers: each side, read whole); [] when it does not parse."""
     from ananke.plexus.context import source_text
 
     try:
@@ -363,9 +363,7 @@ def _sources(root: Path, rel: str, words: list[str]) -> list[_Source]:
             warnings.simplefilter("ignore")
             tree = ast.parse(text)
     except (OSError, SyntaxError, ValueError, RecursionError, MemoryError):
-        return [
-            _Source(path, tree, where, None, None) for path, tree, where in _trees(root, rel)[:1]
-        ]
+        return [_Source(path, tree, where, None, None) for path, tree, where in _trees(root, rel)]
     pattern = re.compile(r"\b(?:" + "|".join(re.escape(w) for w in words) + r")\b")
     hits: list[int] = []
     line, at = 1, 0
@@ -470,8 +468,16 @@ def _s(n: int, word: str) -> str:
     return f"{n} {word}" + ("" if n == 1 else "s")
 
 
-def _row(use: Use) -> str:
-    return f"{use.path}:{use.line} {use.symbol or '(module level)'}  {use.written}"
+def _row(use: Use, root: Path | None = None) -> str:
+    return f"{_at(root, use.path, use.line)} {use.symbol or '(module level)'}  {use.written}"
+
+
+def _at(root: Path | None, path: str, line: int) -> str:
+    """``path:line``, and in a file holding merge conflict markers the side the line stands on."""
+    from ananke.plexus.sides import label_at
+
+    side = label_at(root, path, line) if root is not None else ""
+    return f"{path}:{line} [{side}]" if side else f"{path}:{line}"
 
 
 def builtin_callers(root: Path, name: str, rel: str | None, *, outside: str | None = None,
@@ -514,7 +520,7 @@ def builtin_callers(root: Path, name: str, rel: str | None, *, outside: str | No
         group = groups[how]
         if group:
             lines.append(f"{how} at ({len(group)}):")
-            lines += [_row(u) for u in group[:limit]]
+            lines += [_row(u, root) for u in group[:limit]]
             if len(group) > limit:
                 lines.append(f"... and {len(group) - limit} more")
     if groups["shadowed"]:
@@ -702,7 +708,7 @@ def _file_sites(source: _Source, kinds: set[str]) -> list[Site]:
     return found
 
 
-def _site_row(site: Site) -> str:
+def _site_row(site: Site, root: Path | None = None) -> str:
     extra = []
     if site.mode:
         extra.append(f"mode {site.mode!r}" if site.callable != "os.open" else f"flags {site.mode}")
@@ -711,7 +717,9 @@ def _site_row(site: Site) -> str:
     if site.kind == "open" and not site.write:
         extra.append("read-only")
     tail = f"  ({'; '.join(extra)})" if extra else ""
-    return f"{site.path}:{site.line} {site.symbol or '(module level)'}  {site.written}{tail}"
+    return (
+        f"{_at(root, site.path, site.line)} {site.symbol or '(module level)'}  {site.written}{tail}"
+    )
 
 
 def fileops(root: Path, path: str | None = None, *, kinds: list[str] | None = None, writes: bool = False,
@@ -745,7 +753,9 @@ def fileops(root: Path, path: str | None = None, *, kinds: list[str] | None = No
             extra = _renamed(source)
             if extra:  # from os import unlink as drop: its calls are written as drop
                 source = _sources(root, each, words + extra)[0]
-            sites += _file_sites(source, wanted)
+            sites += [
+                s for s in _file_sites(source, wanted) if s not in sites
+            ]  # outside a conflict: once
     decided = [s for s in sites if s.kind != "undecided"]
     left = [s for s in decided if writes and not s.write]
     shown = [s for s in decided if not (writes and not s.write)]
@@ -770,12 +780,12 @@ def fileops(root: Path, path: str | None = None, *, kinds: list[str] | None = No
         if not group:
             continue
         lines.append(f"{KIND_LABELS[kind]} ({len(group)}):")
-        lines += [_site_row(s) for s in group[:limit]]
+        lines += [_site_row(s, root) for s in group[:limit]]
         if len(group) > limit:
             lines.append(f"... and {len(group) - limit} more: narrow with a PATH, --kind or --json")
     if undecided:
         lines.append(f"{undecided} sites not decided:")
-        lines += [f"{_site_row(s)}" for s in sorted(open_, key=lambda s: (s.path, s.line))[:limit]]
+        lines += [_site_row(s, root) for s in sorted(open_, key=lambda s: (s.path, s.line))[:limit]]
         if unparsed:
             lines.append(
                 f"{_s(len(unparsed), 'file')} not parsed (syntax error): {', '.join(unparsed[:4])}"

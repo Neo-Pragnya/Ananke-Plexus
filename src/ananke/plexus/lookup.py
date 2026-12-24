@@ -454,7 +454,7 @@ def _trees(root: Path, rel: str) -> list[tuple[str, ast.Module, list[int] | None
         return []
     found = sides.conflicted(text, rel)
     out: list[tuple[str, ast.Module, list[int] | None]] = []
-    for which in ("ours", "theirs") if found else ():
+    for which in sides.present_sides(found) if found else ():
         side_text, where = sides.side(text, found, which)
         try:
             with warnings.catch_warnings():
