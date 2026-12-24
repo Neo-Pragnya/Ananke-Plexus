@@ -34,13 +34,15 @@ _CHECKOUT_ANANKE = (
 )
 
 
-def _checkout_listing() -> list[tuple[str, int, int]]:
+def _checkout_listing() -> list[str]:
     if not _CHECKOUT_ANANKE.is_dir():
         return []
     return sorted(
-        (p.relative_to(_CHECKOUT_ANANKE).as_posix(), p.stat().st_size, p.stat().st_mtime_ns)
+        # names only: the board there is shared with live hooks of other sessions, so its size and time move
+        p.relative_to(_CHECKOUT_ANANKE).as_posix()
         for p in _CHECKOUT_ANANKE.rglob("*")
         if p.relative_to(_CHECKOUT_ANANKE).parts[:1] != ("cache",)
+        and not p.name.startswith("board.sqlite-")
     )
 
 
