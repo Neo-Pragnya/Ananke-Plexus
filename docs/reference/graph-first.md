@@ -124,8 +124,9 @@ One SQLite database: `<common-git-dir>/ananke/board.sqlite`, WAL mode, every wri
 timeout 2 s (a hook opens it with 100 ms: a busy board loses one count, never the answer). A hook's connection does
 not checkpoint when it closes: the last connection to close otherwise checkpoints and deletes the WAL under an
 exclusive lock, and every hook opening the board meanwhile waits (measured: waits of 0.2–1.8 s with 4–16 hooks at
-once). Commits still checkpoint passively, and other commands' connections checkpoint on close. Schema version in
-`PRAGMA user_version` (1).
+once). Commits still checkpoint passively, and other commands' connections checkpoint on close. This needs Python
+3.12 or later (`sqlite3.Connection.setconfig`); on Python 3.11 a hook's connection checkpoints on close as before,
+so many agents at once wait longer there. Schema version in `PRAGMA user_version` (1).
 
 | table | columns |
 |---|---|
