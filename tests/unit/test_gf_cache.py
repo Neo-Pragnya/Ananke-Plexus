@@ -180,6 +180,11 @@ def fragment_files(repo: Path) -> list[Path]:
     return sorted((cache_root(repo) / "files").glob("*/*.json"))
 
 
+def drop_packs(repo: Path) -> None:
+    """Packs serve fragments before their files are opened; tests of the files themselves remove them."""
+    shutil.rmtree(cache_root(repo) / "packs", ignore_errors=True)
+
+
 # ── golden equality ─────────────────────────────────────────────────────────────────────────────
 
 
@@ -343,6 +348,7 @@ def test_a_linked_fragment_is_never_followed(tmp_path: Path) -> None:
     path = fragments.fragment_path(cache_root(repo), keys["shop/util.py"])
     path.unlink()
     path.symlink_to(victim)
+    drop_packs(repo)
     got, stats = fragments.build(repo)
     assert victim.read_text() == "keep me"
     assert stats.damaged == 1 and stats.parsed == 1
@@ -512,6 +518,7 @@ def test_a_damaged_fragment_is_rebuilt_and_counted(tmp_path: Path, case: str) ->
     keys = fragments.worktree_keys(repo)
     path = fragments.fragment_path(cache_root(repo), keys["shop/util.py"])
     path.write_bytes(DAMAGE[case](repo))
+    drop_packs(repo)
     got, stats = fragments.build(repo)
     assert stats.mode == "shared"
     assert stats.damaged == 1 and stats.parsed == 1
@@ -526,12 +533,64 @@ def test_a_huge_fragment_is_not_read(tmp_path: Path, monkeypatch: pytest.MonkeyP
     repo = make_repo(tmp_path / "repo")
     fragments.build(repo)
     monkeypatch.setattr(fragments, "MAX_FRAGMENT_BYTES", 10)
+    drop_packs(repo)
     got, stats = fragments.build(repo)
     assert stats.loaded == 0 and stats.damaged == stats.files
     assert_same_graph(build_graph(repo), got)
 
 
 # ── load_or_parse, facts ────────────────────────────────────────────────────────────────────────
+
+
+def test_a_pack_serves_a_build_and_a_damaged_pack_is_only_skipped(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "repo")
+    _, first = fragments.build(repo)
+    assert first.pack and (cache_root(repo) / "packs" / f"{first.pack}.json").is_file()
+    head = git(repo, "rev-parse", "HEAD").strip()
+    assert (cache_root(repo) / "packs" / "heads" / head).read_text() == first.pack
+    _, again = fragments.build(repo)
+    assert again.packed == again.loaded == first.parsed and again.pack == first.pack
+    # a new worktree at the same commit finds the pack through the commit
+    other = tmp_path / "other"
+    git(repo, "worktree", "add", "-q", str(other), "-b", "feature")
+    got, stats = fragments.build(other)
+    assert stats.packed == stats.files and stats.parsed == 0
+    assert_same_graph(build_graph(other), got)
+    # one damaged entry: that file comes from its fragment file
+    pack_file = cache_root(repo) / "packs" / f"{first.pack}.json"
+    body = json.loads(pack_file.read_bytes())
+    key = fragments.worktree_keys(repo)["shop/util.py"]
+    body["fragments"][key]["nodes"] = "broken"
+    pack_file.write_text(json.dumps(body))
+    got, stats = fragments.build(repo)
+    assert stats.damaged == 1 and stats.parsed == 0 and stats.packed == stats.files - 1
+    assert_same_graph(build_graph(repo), got)
+    # a pack that isn't JSON at all: skipped, every fragment from its file
+    pack_file.write_bytes(b"{garbage")
+    got, stats = fragments.build(repo)
+    assert stats.packed == 0 and stats.parsed == 0 and stats.loaded == stats.files
+    assert_same_graph(build_graph(repo), got)
+    assert stats.pack and stats.pack != ""  # a fresh pack was written
+
+
+def test_a_new_branch_starts_from_the_latest_pack_and_packs_stay_few(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = make_repo(tmp_path / "repo")
+    fragments.build(repo)
+    write(repo, {"shop/extra.py": "def extra(): ...\n"})
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "more")
+    _, stats = fragments.build(
+        repo
+    )  # a new commit: its files mostly in the latest pack, so no new pack
+    assert stats.parsed == 1 and stats.packed == stats.files - 1
+    assert len(list((cache_root(repo) / "packs").glob("*.json"))) == 1
+    monkeypatch.setattr(fragments, "MAX_PACKS", 2)
+    for n in range(4):  # a new stamp each time: every build writes a pack
+        monkeypatch.setattr(fragments, "extractor_stamp", lambda n=n: f"{n:016x}")
+        fragments.build(repo)
+    assert len(list((cache_root(repo) / "packs").glob("*.json"))) == 2
 
 
 def test_load_or_parse_returns_the_file_s_fragment(tmp_path: Path) -> None:

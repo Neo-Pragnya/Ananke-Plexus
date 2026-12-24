@@ -28,6 +28,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import stat
@@ -57,9 +58,14 @@ FORMAT = 1
 FOLDER = "ananke"
 MAX_FRAGMENT_BYTES = 64_000_000  # a larger file is not read: no real source file makes one
 MAX_INDEX_BYTES = 64_000_000
+MAX_PACK_BYTES = 512_000_000
+MAX_PACKS = 8  # each holds one whole tree's fragments; older ones go when a new one is written
+_PACK_NAME = re.compile(r"[0-9a-f]{24}")
+_HEAD = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _REFRESH_SECONDS = 12 * 3600  # a fragment's last-used time is rewritten at most this often
 _STALE_TEMP_SECONDS = 3600
 _SYMBOL_KINDS = ("function", "method", "class")
+_NAME = re.compile(r"\S+")
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
 _O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
@@ -91,6 +97,8 @@ class BuildStats:
     parsed: int = 0
     damaged: int = 0
     written: int = 0
+    packed: int = 0  # of ``loaded``, how many came from the pack
+    pack: str = ""
     seconds: float = 0.0
 
 
@@ -147,36 +155,58 @@ def fragment_path(cache_dir: Path, key: str) -> Path:
     return cache_dir / "files" / key[:2] / f"{key}.json"
 
 
-def _git_bytes(root: Path, *args: str) -> bytes | None:
+def _git_many(root: Path, *commands: list[str]) -> list[bytes | None]:
+    """Git commands run side by side (each about 10 ms on a large index): their outputs, ``None`` on failure."""
+    procs: list[subprocess.Popen[bytes]] = []
     try:
-        done = subprocess.run(  # noqa: S603 - fixed argv
-            ["git", "-C", str(root), *args],  # noqa: S607 - git from PATH, like the rest of the harness
-            capture_output=True,
-            timeout=30,
-            check=False,
-        )
+        for args in commands:
+            procs.append(
+                subprocess.Popen(  # noqa: S603 - fixed argv
+                    ["git", "-C", str(root), *args],  # noqa: S607 - git from PATH, like the rest of the harness
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    stdin=subprocess.DEVNULL,
+                )
+            )
+        outs: list[bytes | None] = []
+        for proc in procs:
+            out, _ = proc.communicate(timeout=30)
+            outs.append(out if proc.returncode == 0 else None)
+        return outs
     except (OSError, subprocess.SubprocessError):
-        return None
-    return done.stdout if done.returncode == 0 else None
+        for proc in procs:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                proc.kill()
+                proc.wait(timeout=5)
+        return [None] * len(commands)
 
 
 def _index_blobs(root: Path) -> dict[str, str]:
+    return _git_state(root)[0]
+
+
+def _git_state(root: Path) -> tuple[dict[str, str], str]:
     """Blob hashes git already knows for files whose bytes match the index: tracked, regular, unchanged.
 
     Anything else (modified, staged then edited, untracked, ignored, a link, assume-unchanged, skip-worktree, a
     conflict) is left out and gets hashed. Without git nothing is known, and every file is hashed. Paths are relative
     to ``root``, which may be a folder inside the work tree.
     """
-    listed = _git_bytes(root, "ls-files", "-s", "-v", "-z")
-    modified = _git_bytes(root, "ls-files", "-m", "-z")
+    listed, modified, head_out = _git_many(
+        root,
+        ["ls-files", "-s", "-v", "-z"],
+        ["ls-files", "-m", "-z"],
+        ["rev-parse", "-q", "--verify", "HEAD"],
+    )
+    head = head_out.decode("ascii", "replace").strip() if head_out else ""
     if listed is None or modified is None:
-        return {}
+        return {}, head
     dirty = {os.fsdecode(p) for p in modified.split(b"\0") if p}
     blobs: dict[str, str] = {}
     unsure: set[str] = set()
     for entry in listed.split(b"\0"):
-        head, tab, raw = entry.partition(b"\t")
-        parts = head.split(b" ")
+        meta, tab, raw = entry.partition(b"\t")
+        parts = meta.split(b" ")
         if not tab or len(parts) != 4:
             continue
         tag, mode, blob, stage = parts
@@ -187,7 +217,7 @@ def _index_blobs(root: Path) -> dict[str, str]:
         blobs[rel] = blob.decode("ascii", "replace")
     for rel in unsure:
         blobs.pop(rel, None)
-    return blobs
+    return blobs, head
 
 
 def _read(path: Path) -> bytes | None:
@@ -341,38 +371,55 @@ def _rows(value: object, check: Callable[[list[Any]], bool]) -> bool:
 
 
 def _python_ref(ref: object) -> bool:
-    if not isinstance(ref, dict):
+    """One ``import``, ``base``, ``call`` or ``data`` record of the right shape (kept cheap: about 45,000 a build)."""
+    if type(ref) is not dict:
         return False
     kind = ref.get("k")
-    if kind == "import":
+    if kind == "call":
+        chain = ref.get("chain")
+        cls = ref.get("cls")
         return (
-            isinstance(ref.get("from"), bool)
-            and isinstance(ref.get("top"), bool)
-            and _opt_str(ref.get("module"))
-            and _int(ref.get("level"))
-            and _int(ref.get("line"))
-            and _is_str(ref.get("at"))
-            and _rows(ref.get("names"), lambda r: len(r) == 2 and _is_str(r[0]) and _opt_str(r[1]))
+            type(ref.get("src")) is str
+            and type(ref.get("at")) is str
+            and (cls is None or type(cls) is str)
+            and type(chain) is list
+            and bool(chain)
+            and all(type(part) is str for part in chain)
+        )
+    if kind == "import":
+        names = ref.get("names")
+        module = ref.get("module")
+        return (
+            type(ref.get("from")) is bool
+            and type(ref.get("top")) is bool
+            and (module is None or type(module) is str)
+            and type(ref.get("level")) is int
+            and type(ref.get("line")) is int
+            and type(ref.get("at")) is str
+            and type(names) is list
+            and all(
+                type(pair) is list
+                and len(pair) == 2
+                and type(pair[0]) is str
+                and (pair[1] is None or type(pair[1]) is str)
+                for pair in names
+            )
         )
     if kind == "base":
+        chain = ref.get("chain")
         return (
-            _is_str(ref.get("src"))
-            and _strs(ref.get("chain"), nonempty=True)
-            and _is_str(ref.get("at"))
-        )
-    if kind == "call":
-        return (
-            _is_str(ref.get("src"))
-            and _strs(ref.get("chain"), nonempty=True)
-            and _opt_str(ref.get("cls"))
-            and _is_str(ref.get("at"))
+            type(ref.get("src")) is str
+            and type(ref.get("at")) is str
+            and type(chain) is list
+            and bool(chain)
+            and all(type(part) is str for part in chain)
         )
     if kind == "data":
         return (
-            _is_str(ref.get("src"))
+            type(ref.get("src")) is str
             and ref.get("access") in ("reads", "writes")
-            and _is_str(ref.get("raw"))
-            and _is_str(ref.get("at"))
+            and type(ref.get("raw")) is str
+            and type(ref.get("at")) is str
         )
     return False
 
@@ -480,11 +527,14 @@ def _open_regular(path: Path, limit: int) -> bytes | None:
     return data
 
 
-def _decode_fragment(data: bytes, rel: str, blob: str, stamp: str, kind: FileKind) -> Fragment:
+def _json(data: bytes) -> Any:
     try:
-        obj = json.loads(data)
+        return json.loads(data)
     except (ValueError, RecursionError, MemoryError) as exc:
         raise _Damaged from exc
+
+
+def _from_obj(obj: Any, rel: str, blob: str, stamp: str, kind: FileKind) -> Fragment:
     _need(isinstance(obj, dict) and obj.get("format") == FORMAT)
     _need(obj.get("path") == rel and obj.get("blob") == blob and obj.get("stamp") == stamp)
     raw_nodes, raw_edges, refs = obj.get("nodes"), obj.get("edges"), obj.get("references")
@@ -504,18 +554,21 @@ def _decode_fragment(data: bytes, rel: str, blob: str, stamp: str, kind: FileKin
     return Fragment(rel, blob, stamp, nodes, edges, refs, facts)
 
 
-def _encode_fragment(fragment: Fragment) -> bytes:
-    payload = {
+def _payload(fragment: Fragment) -> dict[str, Any]:
+    return {
         "format": FORMAT,
         "path": fragment.path,
         "blob": fragment.blob,
         "stamp": fragment.stamp,
-        "nodes": [n.model_dump(mode="json") for n in fragment.nodes],
-        "edges": [e.model_dump(mode="json") for e in fragment.edges],
+        "nodes": [n.model_dump(mode="json", exclude_defaults=True) for n in fragment.nodes],
+        "edges": [e.model_dump(mode="json", exclude_defaults=True) for e in fragment.edges],
         "references": fragment.references,
         "facts": fragment.facts.to_json() if fragment.facts is not None else None,
     }
-    return json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+
+
+def _dumps(obj: Any) -> bytes:
+    return json.dumps(obj, ensure_ascii=True, separators=(",", ":")).encode("ascii")
 
 
 def write_atomic(folder: Path, name: str, data: bytes) -> bool:
@@ -544,14 +597,13 @@ def _facts(tree: ast.Module | None, rel: str) -> FileFacts | None:
         return None
     try:
         return facts_module.extract(tree, rel)
-    except (
-        NotImplementedError
-    ):  # REMOVE when P2 Facts lands: graph.facts.extract is a stub until then
+    # REMOVE when P2 Facts lands: graph.facts.extract is a stub until then
+    except NotImplementedError:
         return None
 
 
 class _Store:
-    """One build's view of the cache folder: shard folders checked once, counters kept."""
+    """One build's view of the cache folder: shard folders checked once, an open pack, counters kept."""
 
     def __init__(self, cache: Path | None, *, write: bool, stats: BuildStats) -> None:
         self.cache = cache
@@ -560,6 +612,57 @@ class _Store:
         self.stamp = extractor_stamp()
         self._shards: dict[str, str] = {}  # shard name → "ok", "missing" or "bad"
         self.used: list[str] = []
+        self.raw: dict[str, dict[str, Any]] = {}  # key → fragment as JSON, for a new pack
+        self.pack: dict[str, Any] = {}
+        self.pack_name = ""
+
+    def open_pack(self, names: list[str]) -> None:
+        """Use the first of these packs that is whole and of this stamp; a damaged pack is only skipped."""
+        if self.cache is None:
+            return
+        for name in names:
+            if not _PACK_NAME.fullmatch(name):
+                continue
+            try:
+                data = _open_regular(self.cache / "packs" / f"{name}.json", MAX_PACK_BYTES)
+                if data is None:
+                    continue
+                obj = _json(data)
+                _need(
+                    isinstance(obj, dict)
+                    and obj.get("format") == FORMAT
+                    and obj.get("stamp") == self.stamp
+                )
+                entries = obj.get("fragments")
+                _need(isinstance(entries, dict))
+            except _Damaged:
+                self.stats.damaged += 1
+                continue
+            self.pack, self.pack_name = entries, name
+            return
+
+    def write_pack(self, head: str) -> str:
+        """Save this build's fragments as one pack (one file to open instead of hundreds), and point ``head`` at it."""
+        if not self.write or self.cache is None or not self.raw:
+            return self.pack_name
+        name = hashlib.sha256("\n".join(sorted(self.raw)).encode()).hexdigest()[:24]
+        packs = self.cache / "packs"
+        if _safe_dir(packs, create=True):
+            return self.pack_name
+        if name != self.pack_name:
+            body = {
+                "format": FORMAT,
+                "stamp": self.stamp,
+                "fragments": dict(sorted(self.raw.items())),
+            }
+            if not write_atomic(packs, f"{name}.json", _dumps(body)):
+                return self.pack_name
+        if head and _HEAD.fullmatch(head) and not _safe_dir(packs / "heads", create=True):
+            write_atomic(packs / "heads", head, name.encode())
+        if name != self.pack_name:
+            write_atomic(packs, "latest", name.encode())
+            _trim_packs(packs, keep=name)
+        return name
 
     def _shard(self, key: str, *, create: bool) -> tuple[Path | None, str]:
         if self.cache is None:
@@ -577,6 +680,17 @@ class _Store:
         if self.cache is None:
             return None
         key = fragment_key(rel, blob, self.stamp, virtual=virtual)
+        packed = self.pack.get(key)
+        if packed is not None:
+            try:
+                fragment = _from_obj(packed, rel, blob, self.stamp, kind)
+            except _Damaged:
+                self.stats.damaged += 1
+            else:
+                self.stats.packed += 1
+                self.raw[key] = packed
+                self.used.append(key)
+                return fragment
         folder, state = self._shard(key, create=False)
         if folder is None:
             if state == "bad":  # a link or a file where a shard folder should be: never followed
@@ -586,10 +700,12 @@ class _Store:
             data = _open_regular(folder / f"{key}.json", MAX_FRAGMENT_BYTES)
             if data is None:
                 return None
-            fragment = _decode_fragment(data, rel, blob, self.stamp, kind)
+            obj = _json(data)
+            fragment = _from_obj(obj, rel, blob, self.stamp, kind)
         except _Damaged:
             self.stats.damaged += 1
             return None
+        self.raw[key] = obj
         self.used.append(key)
         return fragment
 
@@ -597,10 +713,12 @@ class _Store:
         if not self.write:
             return
         key = fragment_key(fragment.path, fragment.blob, fragment.stamp, virtual=virtual)
+        payload = _payload(fragment)
         folder, _ = self._shard(key, create=True)
-        if folder is not None and write_atomic(folder, f"{key}.json", _encode_fragment(fragment)):
+        if folder is not None and write_atomic(folder, f"{key}.json", _dumps(payload)):
             self.stats.written += 1
             self.used.append(key)
+            self.raw[key] = payload
 
     def parse(
         self, rel: str, kind: FileKind, data: bytes | None, blob: str, virtual: str | None
@@ -639,9 +757,8 @@ class _Store:
             if data is None:
                 return None
             actual = blob_hash(data)
-            if (
-                actual != blob
-            ):  # the bytes on disk aren't the index's (a filter, a race): key by what is parsed
+            # the bytes on disk aren't the index's (a filter, a race): key by what is parsed
+            if actual != blob:
                 blob = actual
                 found = self.load(rel, blob, kind, virtual=False)
         if found is not None:
@@ -744,8 +861,9 @@ def _build_shared(
         return None
     stats.cache = str(cache)
     sources = graph_sources(root)
-    blobs = _index_blobs(root)
+    blobs, head = _git_state(root)
     store = _Store(cache, write=write, stats=stats)
+    store.open_pack([_last_pack(root), _head_pack(cache, head), _latest_pack(cache)])
     kept: dict[str, Fragment] = {}
 
     def fetch(rel: str, path: Path, kind: FileKind, virtual: str | None) -> FilePart:
@@ -765,10 +883,67 @@ def _build_shared(
         for c in f.facts.constants
         if c.name.isupper()
     }
+    stats.pack = store.pack_name
     if write:
+        if not store.pack or stats.files - stats.packed > max(16, stats.files // 10):
+            stats.pack = store.write_pack(head)
         with contextlib.suppress(OSError):
             _touch(cache, store.used, stats.damaged)
+            _touch_pack(cache, stats.pack)
     return graph, constants
+
+
+def _last_pack(root: Path) -> str:
+    """The pack this worktree's last build used (from ``.ananke/context/build.json``)."""
+    with contextlib.suppress(_Damaged, OSError):
+        data = _open_regular(root / ".ananke" / "context" / "build.json", 1_000_000)
+        obj = _json(data) if data else None
+        if isinstance(obj, dict) and isinstance(obj.get("pack"), str):
+            return str(obj["pack"])
+    return ""
+
+
+def _head_pack(cache: Path, head: str) -> str:
+    """The pack last written by any worktree at commit ``head``."""
+    if not _HEAD.fullmatch(head):
+        return ""
+    with contextlib.suppress(_Damaged, OSError):
+        data = _open_regular(cache / "packs" / "heads" / head, 100)
+        if data:
+            return data.decode("ascii", "replace").strip()
+    return ""
+
+
+def _latest_pack(cache: Path) -> str:
+    """The pack written last by any worktree: most of a new branch's files are in it."""
+    with contextlib.suppress(_Damaged, OSError):
+        data = _open_regular(cache / "packs" / "latest", 100)
+        if data:
+            return data.decode("ascii", "replace").strip()
+    return ""
+
+
+def _trim_packs(packs: Path, *, keep: str) -> None:
+    """At most ``MAX_PACKS`` packs, the most recently used kept. A worktree whose pack goes reads fragment files."""
+    found = []
+    for entry in os.scandir(packs):
+        name = entry.name.removesuffix(".json")
+        if entry.is_file(follow_symlinks=False) and _PACK_NAME.fullmatch(name) and name != keep:
+            with contextlib.suppress(OSError):
+                found.append((entry.stat(follow_symlinks=False).st_mtime, entry.path))
+    for _, path in sorted(found, reverse=True)[MAX_PACKS - 1 :]:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+
+
+def _touch_pack(cache: Path, name: str) -> None:
+    """A pack's modification time is its last use, refreshed at most every 12 hours."""
+    if not _PACK_NAME.fullmatch(name):
+        return
+    path = cache / "packs" / f"{name}.json"
+    info = os.lstat(path)
+    if stat.S_ISREG(info.st_mode) and time.time() - info.st_mtime > _REFRESH_SECONDS:
+        os.utime(path)
 
 
 def names_of(graph: GraphSnapshot, constants: Collection[str] = ()) -> list[str]:
@@ -778,7 +953,7 @@ def names_of(graph: GraphSnapshot, constants: Collection[str] = ()) -> list[str]
     for node in graph.nodes:
         if node.kind in _SYMBOL_KINDS:
             names.add(node.name.rsplit(".", 1)[-1].rsplit("::", 1)[-1])
-    return sorted(n for n in names if n and not any(ch.isspace() for ch in n))
+    return sorted(n for n in names if _NAME.fullmatch(n))
 
 
 def build(
@@ -864,6 +1039,8 @@ def cache_status(root: Path) -> dict[str, Any]:
         "bytes": 0,
         "damaged": 0,
         "index_entries": 0,
+        "packs": 0,
+        "pack_bytes": 0,
     }
     if cache is not None:
         files = _fragment_files(cache)
@@ -875,8 +1052,23 @@ def cache_status(root: Path) -> dict[str, Any]:
         index = _read_index(cache)
         report["damaged"] = index["damaged"]
         report["index_entries"] = len(index["used"])
+        packs = _pack_files(cache)
+        report["packs"] = len(packs)
+        report["pack_bytes"] = sum(p.lstat().st_size for p in packs)
     report["worktree"] = _worktree_report(root)
     return report
+
+
+def _pack_files(cache: Path) -> list[Path]:
+    try:
+        entries = sorted(os.scandir(cache / "packs"), key=lambda e: e.name)
+    except OSError:
+        return []
+    return [
+        Path(e.path)
+        for e in entries
+        if e.is_file(follow_symlinks=False) and _PACK_NAME.fullmatch(e.name.removesuffix(".json"))
+    ]
 
 
 def cache_prune(root: Path, *, older_than_days: int = 30) -> dict[str, Any]:
@@ -917,7 +1109,33 @@ def cache_prune(root: Path, *, older_than_days: int = 30) -> dict[str, Any]:
     index["used"] = {k: v for k, v in index["used"].items() if k in live}
     with contextlib.suppress(OSError):
         _write_index(cache, index)
-    return {"mode": "shared", "path": str(cache), "removed": removed, "bytes": freed, "kept": kept}
+    # packs: by last use, never the one this worktree's last build used or the one its commit points to
+    _, head = _git_state(root)
+    keep_packs = {_last_pack(root), _head_pack(cache, head)}
+    packs_removed = 0
+    for path in _pack_files(cache):
+        with contextlib.suppress(OSError):
+            info = path.lstat()
+            if path.name.removesuffix(".json") not in keep_packs and info.st_mtime < cutoff:
+                os.unlink(path)
+                packs_removed += 1
+                freed += info.st_size
+    alive = {p.name.removesuffix(".json") for p in _pack_files(cache)}
+    heads = cache / "packs" / "heads"
+    if heads.is_dir() and not heads.is_symlink():
+        for pointer in heads.iterdir():
+            with contextlib.suppress(_Damaged, OSError):
+                data = _open_regular(pointer, 100)
+                if data is not None and data.decode("ascii", "replace").strip() not in alive:
+                    os.unlink(pointer)
+    return {
+        "mode": "shared",
+        "path": str(cache),
+        "removed": removed,
+        "packs_removed": packs_removed,
+        "bytes": freed,
+        "kept": kept,
+    }
 
 
 def cache_clear(root: Path) -> dict[str, Any]:

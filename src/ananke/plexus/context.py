@@ -355,6 +355,23 @@ def repo_map(root: Path, *, budget: int = DEFAULT_BUDGET, refresh: bool = False)
     return {**result, "cached": False}
 
 
+_STATE_HEAD = re.compile(rb'^\{"source_state": "([0-9a-f]+)"')
+
+
+def _may_match(root: Path, name: str, state: str) -> bool:
+    """False when a kept file's first bytes show another source state, so a stale 10 MB graph isn't read for nothing."""
+    target = _cache_file(root, name)
+    if target is None:
+        return False
+    try:
+        with open(target, "rb") as handle:
+            head = handle.read(64)
+    except OSError:
+        return False
+    found = _STATE_HEAD.match(head)
+    return found is None or found.group(1).decode() == state
+
+
 def build_graph(root: Path) -> GraphSnapshot:
     """The code graph of ``root`` as ``graph.service.build_graph`` gives it, built through the per-file fragments every
     worktree of the repository shares (``graph.fragments.build``; today's build when they can't be used). Writes
@@ -371,7 +388,7 @@ def fresh_graph(root: Path, *, save: bool = True) -> GraphSnapshot:
     """
     root = root.resolve()
     state = source_state(root)
-    saved = _read_cache(root, "graph.json")
+    saved = _read_cache(root, "graph.json") if _may_match(root, "graph.json", state) else None
     if isinstance(saved, dict) and saved.get("source_state") == state:
         try:
             graph = GraphSnapshot.model_validate(saved["graph"])

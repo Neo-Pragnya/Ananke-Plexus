@@ -1137,22 +1137,43 @@ class GraphSources:
         return out
 
 
+def _walk_sources(repository_root: Path) -> tuple[list[Path], list[Path], list[Path], list[Path]]:
+    """Python files, notebooks, scripts and Rust files, as four ``_iter_project_files`` calls list them, in one walk."""
+    python: list[Path] = []
+    notebooks: list[Path] = []
+    scripts: list[Path] = []
+    rust: list[Path] = []
+    top = str(repository_root)
+    for folder, directories, files in os.walk(repository_root):
+        if "pyvenv.cfg" in files:
+            directories.clear()
+            continue
+        directories[:] = [d for d in directories if not d.startswith(".") and d not in _SKIP_DIRS]
+        parts = set(folder[len(top) :].split(os.sep)) if folder != top else set()
+        js_ok = not parts & JS_SKIP_DIRS
+        rust_ok = not parts & RUST_SKIP_DIRS
+        for name in files:
+            if name.endswith(".py"):
+                python.append(Path(folder, name))
+            elif name.endswith(".ipynb"):
+                notebooks.append(Path(folder, name))
+            elif name.endswith(JS_SUFFIXES):
+                if js_ok:
+                    scripts.append(Path(folder, name))
+            elif name.endswith(RUST_SUFFIXES) and rust_ok:
+                rust.append(Path(folder, name))
+    return sorted(python), sorted(notebooks), sorted(scripts), sorted(rust)
+
+
 def graph_sources(repository_root: Path, generated: WrittenFiles | None = None) -> GraphSources:
+    """The files ``build_graph`` reads, in its order (one walk of the tree instead of its five)."""
     repository_root = repository_root.resolve()
-    notebooks = _iter_project_files(repository_root, (".ipynb",))
+    python, notebooks, scripts, rust = _walk_sources(repository_root)
     if generated is None:
         generated = find_written(repository_root, notebooks)
     virtual = {repository_root / rel: item for rel, item in generated.files.items()}
-    python = sorted(
-        {*_iter_python_files(repository_root), *(p for p in virtual if p.suffix == ".py")}
-    )
-    scripts = sorted(
-        {
-            *_iter_project_files(repository_root, JS_SUFFIXES, JS_SKIP_DIRS),
-            *(p for p in virtual if p.name.endswith(JS_SUFFIXES)),
-        }
-    )
-    rust = _iter_project_files(repository_root, RUST_SUFFIXES, RUST_SKIP_DIRS)
+    python = sorted({*python, *(p for p in virtual if p.suffix == ".py")})
+    scripts = sorted({*scripts, *(p for p in virtual if p.name.endswith(JS_SUFFIXES))})
     return GraphSources(generated, virtual, python, notebooks, scripts, rust)
 
 
