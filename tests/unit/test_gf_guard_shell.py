@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from ananke.plexus.guard.shell import ShellAction, classify, patch_paths
@@ -55,12 +57,15 @@ def test_reads(command: str, expected: ShellAction) -> None:
     ],
 )
 def test_searches(command: str, pattern: str, path: str | None) -> None:
-    assert classify(command) == ShellAction("search", path=path, pattern=pattern)
+    # include filters (--include, -t, -g) are pinned in test_gf_guard_search_names.py
+    assert replace(classify(command), filters=()) == ShellAction(
+        "search", path=path, pattern=pattern
+    )
 
 
-def test_search_with_two_patterns_is_plain_text() -> None:
+def test_search_with_two_patterns_keeps_both_one_per_line() -> None:
     found = classify("grep -e Board -e claim src")
-    assert found.action == "search" and found.pattern is None
+    assert found.action == "search" and found.pattern == "Board\nclaim"
 
 
 def test_search_pattern_from_file_is_not_known() -> None:

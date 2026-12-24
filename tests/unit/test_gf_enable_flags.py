@@ -65,6 +65,14 @@ def guard_installed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(context_enable, "_guard_on_path", lambda: True)
 
 
+@pytest.fixture(autouse=True)
+def scratch_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test here reads or writes a real user-level file: enable --hooks reads the user-level hook files."""
+    folder = tmp_path / "scratch-home"
+    folder.mkdir()
+    monkeypatch.setenv("HOME", str(folder))
+
+
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     folder = tmp_path / "home"

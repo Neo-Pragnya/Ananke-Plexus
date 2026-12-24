@@ -410,8 +410,9 @@ Decisions, in order:
    T is estimated from the file's definition lines, M = (characters + 3) ÷ 4. A big file with no definition line
    is allowed (an outline would show nothing).
    This applies whether or not the worktree has a graph yet.
-6. **Search** (the Grep tool, or shell `grep`, `egrep`, `fgrep`, `rg`, `ag`, `ack`, `git grep`) whose pattern is
-   exactly a name in `names.txt` (optionally with `def `/`class ` or a trailing `(`), not unlocked → **refuse**:
+6. **Search** (the Grep tool, or shell `grep`, `egrep`, `fgrep`, `rg`, `ag`, `ack`, `git grep`, also run by
+   `find … -exec` or `find …|xargs`) that is a **bare-name search** (below) naming at least one name in
+   `names.txt`, not unlocked → **refuse** (the first such name is named):
    ```
    ananke: NAME is a symbol here. Run `ananke context callers NAME` (who uses it) or `ananke context symbol NAME` (its source).
    If that does not answer: ananke context miss "<your question>" --target NAME   — then search.
@@ -421,7 +422,10 @@ Decisions, in order:
    ananke: NAME is a constant here. Run `ananke context constant NAME` (where it is defined, its members and who uses it).
    If that does not answer: ananke context miss "<your question>" --target NAME   — then search.
    ```
-   A quoted string or plain words are allowed. A search confined to paths that cannot hold source (every named path
+   A quoted string or plain words are allowed. A search whose include filters all keep it to documents
+   (`--include '*.md'`, `-g '*.md'`, `-t md`, the Grep tool's `glob`/`type`: a glob `[DIR/]*.EXT` or `NAME.EXT`
+   whose suffix is not a source suffix, or a type among `md`, `markdown`, `txt`, `rst`, `adoc`, `asciidoc`, `org`,
+   `tex`) is allowed. A search confined to paths that cannot hold source (every named path
    is a non-source file, or a folder with no file of a source suffix within its first 2,000 entries: `docs/`,
    `README.md`) is allowed and counted as a text search. A path that does not exist but holds `*`, `?` or `[` is a glob
    the shell expands (`docs/plan/*.md`): it is judged by the paths it matches, and refused when it matches none or
@@ -452,6 +456,19 @@ P is always repository-relative. When the session does not run in the worktree's
 another repository's worktree), every command in a refusal text gets ` --project <worktree>` so it works from
 there, and the guard reads `--project` back when the agent runs it.
 
+**Bare-name searches.** A closed list. Every pattern of the search (several `-e`/`--regexp` are read one per line,
+as grep reads them; `-f FILE` is unknown and allowed) and every alternative in it (`A|B`, `A\|B`, and
+`PRE(A|B)POST` with `(?:…)` or `\(…\)`) must take this form, after `\b`, `\<`, `\>`, a leading `^` and a trailing
+`$` are dropped and `\s*`, `\s+`, `[[:space:]]*`, ` *` read as one space: an optional keyword (`def`, `async def`,
+`class`, `fn`, `func`, `function`, `import`), an optional receiver (`self.`, `cls.`, `this.` or `.`, the dot escaped
+or not), the name, an optional `(` or `\(`. So `grep -rnE 'load|save'`, `rg -e a -e b`, `'\b(a|b)\b'`,
+`'^\s*def name\s*('` and `'self\.name'` are bare-name searches; `'name.*other'`, `'name ='`, `'[nN]ame'`,
+`'name\w*'` and plain words are not. `|` counts as alternation in every searcher (in a basic `grep` it is a literal
+bar; a search for that text is rare and a miss unlocks it). A miss for any of the names found unlocks the search.
+`find P… -exec SEARCHER … {} +` and `find P… [-name G] | xargs SEARCHER …` (also `git ls-files [P…] |`) search
+the producer's paths, with `-name`/`-iname` globs as include filters; other producers (`ls | xargs grep`) and xargs
+options outside its closed list are not taken as searches.
+
 **Switched on.** The guard hook may be installed at user level, so it runs before tool calls in every repository on
 the machine. It refuses (or advises) only in a worktree where Ananke is switched on; one function decides
 (`ananke.plexus.guard.core.switched_on`), for reads, searches and edits alike. A worktree is switched on when any of
@@ -462,10 +479,14 @@ these holds:
    `[tool.ananke.context]` or `.ananke/config.toml` `[context]`. Another setting alone (`read_limit`, say) does not
    switch it on.
 3. **`ananke context enable` recorded state for the repository**: a file `enable-<worktree>.json` in
-   `<common-git-dir>/ananke/`, written by `enable` with `--hooks`, `--tool-server`, `--git-hooks`, `--enforce` or
-   `--user`, for this worktree **or any other worktree of the repository**, so a new agent worktree of an enabled
-   repository is guarded from its first call. A plain `enable` records no state and does not switch anything on;
-   `disable` removes the state.
+   `<common-git-dir>/ananke/`, written by every `enable` but a dry run (with or without flags, also when no file
+   had to change), for this worktree **or any other worktree of the repository**, so a new agent worktree of an
+   enabled repository is guarded from its first call. `disable` removes the state. Outside git nothing is recorded
+   (there is no worktree for the guard to switch on).
+
+`ananke context status --guard` answers "is it on here, and why?" without changing any file: switched on or not, by
+which source, the enforce mode, and every hook file that runs the guard (user level and project level, judged by the
+rule of §3.2), with a note when one client runs it from more than one file.
 
 Anywhere else every read, search and edit is allowed, with no board created and no file written. An enable state
 file that is there but cannot be read (not JSON, wrong version, a link, no permission) does not switch the worktree
@@ -551,7 +572,9 @@ Measured answer time: see [§4](#4-measured).
 
 ### 3.2 What `context enable` writes per client
 
-New flags; without them `enable` does exactly what it did before (its result keys unchanged).
+New flags; without them `enable` writes the files it did before (its result keys unchanged, plus `notes` when no
+file had to change). Every `enable` but a dry run records the enable state (§3.1, "Switched on"); run twice, the
+second run changes no byte and says `already switched on here: nothing changed`.
 
 | flag | effect |
 |---|---|
@@ -560,6 +583,7 @@ New flags; without them `enable` does exactly what it did before (its result key
 | `--git-hooks` | `pre-commit` and `pre-push` claim checks (§3.3) |
 | `--enforce` | all three, and a stronger instruction block (replacing the plain one between the same markers) that names the read rule, the `read_limit` and the miss command |
 | `--user` | write the clients' user-level files instead of the project's; refused (`INVALID_REQUEST`) without `--hooks`, `--tool-server` or `--enforce` |
+| `--project-hooks` | with `--hooks`: write the project hook even when a user-level hook already runs the guard (below); refused without `--hooks` or `--enforce` |
 
 | client | `--hooks` writes | refusal | `--tool-server` writes |
 |---|---|---|---|
@@ -582,6 +606,19 @@ prints a note per client, and these points rest on notes, not on a run:
 | cursor | the fields of the hook input (`hook_event_name`, `conversation_id`, `workspace_roots`, `command`, `file_path`); reports that `beforeReadFile` does not fire in one of its agent modes |
 
 Every adapter reads several spellings of each field and treats anything it cannot read as `other` (allowed).
+
+**One hook, not two.** Before it writes a project hook, `enable --hooks` reads (never writes) the client's
+user-level hook file (`~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.copilot/hooks/ananke.json`,
+`~/.kiro/hooks/ananke-guard.json`, `~/.cursor/hooks.json`). When a hook there already runs the guard for every tool
+the project hook would cover, no project hook is written and `skipped` names the file. "Runs the guard" is a closed
+rule: an entry at the place the project hook would take (claude-code and codex `hooks.PreToolUse[].hooks[]` of type
+`command`, with its `matcher`; copilot `hooks.preToolUse[].bash`; kiro `hooks[]` with trigger `PreToolUse` and
+`action.command`, per category; cursor `hooks.<event>[].command` for each of its three events) whose command's
+first word is `ananke-guard` or a path whose last part is `ananke-guard`, and whose second word is this client.
+Another program with a similar name, a wrapper (`sh -c …`, `env …`), an entry under another key, a hook on other
+tools only, `disableAllHooks: true`, or another client's name do not count, and the project hook is written. A user
+file that cannot be read (not a regular file, over 1 MiB, not UTF-8, not a JSON object) counts as no usable hook,
+with a note.
 
 With `--user`, the same entries go to the user-level files under `$HOME`. Claude Code keeps its user-level tool
 servers in a file the client manages itself, so that one entry is skipped with the client's own command named. A
@@ -790,6 +827,11 @@ this page on commit `af1a7c1` at load 16; the others on commits `4e0dd5f` (cache
   graph` commands other than `build` were not examined for it.
 - A worktree that is not switched on (§3.1) is not guarded at all, even with the hook installed at user level; where
   claims are used without switching the guard on, only the git hooks enforce them.
+- Bare-name searches are the closed list of §3.1; a name built by a wider regex (`'name\w*'`, `'[nN]ame'`), a search
+  read from a file (`-f`), and searches run through other programs or producers (`ls | xargs grep`, `sudo grep`)
+  are allowed as text. "Runs the guard" (§3.2) does not look through wrappers (`sh -c`, `env`) or managed settings;
+  such a hook gets a project hook beside it, which `status --guard` shows. `enable` never removes a project hook
+  an earlier run wrote when a user-level hook appears later.
 - The ledger counts what passes through hooks; sessions without hooks are invisible to it.
 - Four of the five hook adapters rest on unverified notes (§3.2); none was run against a live client.
 - Not examined in the build: Windows (link checks are skipped there), repositories with submodules or sparse

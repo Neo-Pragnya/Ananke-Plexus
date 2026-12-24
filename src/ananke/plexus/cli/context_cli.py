@@ -154,6 +154,11 @@ def enable(
     user: bool = typer.Option(
         False, "--user", help="Write the assistants' user-level files instead of the project's"
     ),
+    project_hooks: bool = typer.Option(
+        False,
+        "--project-hooks",
+        help="With --hooks: write the project hook even when a user-level hook already runs ananke-guard",
+    ),
 ) -> None:
     """Make this project use the graph by default, for the assistants you use."""
     from ananke.plexus.context import ContextError
@@ -173,6 +178,7 @@ def enable(
                     git_hooks=git_hooks,
                     enforce=enforce,
                     user=user,
+                    project_hooks=project_hooks,
                 ),
                 indent=1,
             )
@@ -202,8 +208,20 @@ def disable(
 
 
 @context_app.command("status")
-def status(project: Path = _PROJECT) -> None:
+def status(
+    project: Path = _PROJECT,
+    guard: bool = typer.Option(
+        False,
+        "--guard",
+        help="Instead: is the guard switched on here, by which source, and which hooks run it (changes nothing)",
+    ),
+) -> None:
     """Which tools are ready, what each is for, and how to get the missing ones."""
+    if guard:
+        from ananke.plexus.context_enable import guard_status
+
+        typer.echo(guard_status(project)["text"], nl=False)
+        return
     from ananke.plexus.context import status as read
 
     typer.echo(json.dumps(read(project), indent=1))

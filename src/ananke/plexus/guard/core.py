@@ -105,6 +105,7 @@ class GuardEvent:
     )
     raw: Mapping[str, Any] = field(default_factory=dict)  # the client's payload, never stored
     more_paths: tuple[str, ...] = ()  # a shell search's other folders or files, after ``path``
+    filters: tuple[str, ...] = ()  # a search's include filters: globs, or ``type:NAME``
 
 
 @dataclass(frozen=True)
@@ -181,6 +182,80 @@ def symbol_name(pattern: str | None) -> str | None:
     text = text.replace(r"\s+", " ").replace(r"\s*", " ").strip()
     found = _NAME_PATTERN.fullmatch(text)
     return found.group(1) if found else None
+
+
+# A bare-name search (graph-first.md §3.1, "Bare-name searches"): the CLOSED list of forms one alternative may take,
+# after ``\b``, ``\<``, ``\>``, a leading ``^`` and a trailing ``$`` are dropped and whitespace classes (``\s*``,
+# ``\s+``, ``[[:space:]]*``, `` *``) read as one space: an optional keyword (_KEYWORDS), an optional receiver
+# (``self.``, ``cls.``, ``this.``, ``.``, the dot escaped or not), the name, an optional call ``(`` or ``\(``.
+_KEYWORDS = ("async def", "def", "class", "fn", "func", "function", "import")
+_BARE = re.compile(
+    rf"(?:(?:{'|'.join(_KEYWORDS)}) )?(?:(?:self|cls|this)?\\?\.)?([A-Za-z_][A-Za-z0-9_]*) ?(?:\\?\()?"
+)
+_SPACE = re.compile(r"\\s[*+]?|\[\[:space:\]\][*+]?| [*+]")
+
+
+def _bare(text: str) -> str | None:
+    for marker in (r"\b", r"\<", r"\>"):
+        text = text.replace(marker, "")
+    text = text.strip().removeprefix("^").removesuffix("$")
+    text = " ".join(_SPACE.sub(" ", text).split())
+    found = _BARE.fullmatch(text)
+    return found.group(1) if found else None
+
+
+def _alternatives(text: str) -> list[str]:
+    """``A|B`` (also ``A\\|B``), or ``PRE(A|B)POST`` (also ``(?:``, ``\\(…\\)``) as ``[PRE A POST, PRE B POST]``.
+    ``|`` is read as alternation in every searcher (in a basic grep it is a literal bar: stated in the docs)."""
+    flat = text.replace("\\|", "|")
+    if "|" not in flat:
+        return [text]
+    start = flat.find("(")
+    end = flat.find(")", start + 1)
+    if start != -1 and end != -1:
+        pre, inner, post = flat[:start], flat[start + 1 : end], flat[end + 1 :]
+        inner = inner.removeprefix("?:").removesuffix("\\")
+        if "|" in inner and "|" not in pre + post:
+            return [pre.removesuffix("\\") + alt + post for alt in inner.split("|")]
+    return flat.split("|")
+
+
+def symbol_names(pattern: str | None) -> tuple[str, ...] | None:
+    """The names a search looks for when every one of its patterns (one per line: several ``-e``) and every
+    alternative in them is a bare-name form; ``None`` when any part is something else (prose, a wider regex)."""
+    if not pattern or not pattern.strip():
+        return None
+    names: list[str] = []
+    for part in pattern.split("\n"):
+        for alt in _alternatives(part.strip()):
+            name = _bare(alt)
+            if name is None:
+                return None
+            names.append(name)
+    return tuple(dict.fromkeys(names))
+
+
+# A search filter (``--include``, ``-g``, ``--glob``, ``-t``/``--type``, the Grep tool's ``glob``/``type``) that
+# keeps a search to documents. A CLOSED rule: a glob ``[DIR/]*.EXT`` or ``[DIR/]NAME.EXT`` (no braces or other
+# wildcards in the last part) whose ``.EXT`` is not a source suffix, or a type named in _DOC_TYPES.
+_DOC_TYPES = {"md": ".md", "markdown": ".md", "txt": ".txt", "rst": ".rst", "adoc": ".adoc", "asciidoc": ".adoc",
+              "org": ".org", "tex": ".tex"}  # fmt: skip
+_DOC_GLOB = re.compile(r"(?:\*|[A-Za-z0-9_\-]+)(\.[A-Za-z0-9]+)")
+
+
+def documents_only(filters: tuple[str, ...], suffixes: tuple[str, ...]) -> bool:
+    """True when a search has include filters and every one of them keeps it to non-source files."""
+    if not filters:
+        return False
+    for item in filters:
+        if item.startswith("type:"):
+            suffix = _DOC_TYPES.get(item[5:])
+        else:
+            found = _DOC_GLOB.fullmatch(item.rsplit("/", 1)[-1])
+            suffix = found.group(1) if found else None
+        if suffix is None or suffix in suffixes:
+            return False
+    return True
 
 
 def arm(started: float, budget: float = BUDGET_SECONDS) -> None:
@@ -449,20 +524,22 @@ class _Run:
 
     def search(self) -> Decision:
         tool = self.event.tool
-        name = symbol_name(self.event.pattern)
+        names = symbol_names(self.event.pattern)
         text_search = Decision(True, "", "text_search", tool)
-        if name is None:
+        if names is None:
             return self.count(text_search)
         try:
             with (self.root / NAMES_FILE).open(encoding="utf-8", errors="replace") as handle:
-                known = any(line.rstrip("\n") == name for line in handle)
+                listed = {line.rstrip("\n") for line in handle} & set(names)
         except OSError:
-            known = False
+            listed = set()
+        known = [n for n in names if n in listed]
         if not known or self._outside_source():
             return self.count(text_search)
         if self.board is None:
             return text_search
-        if self._unlocked(name):
+        name = known[0]
+        if any(self._unlocked(n) for n in known):
             return self.count(Decision(True, "", "search_unlocked", tool))
         miss = f'If that does not answer: ananke context miss "<your question>" --target {name}{self.suffix}   — then search.'
         if _CONSTANT.fullmatch(name) and any(ch.isalpha() for ch in name):
@@ -481,10 +558,12 @@ class _Run:
         """A search whose every named path is a non-source file, or a folder holding no source file (documents,
         notes): a code name there is text, so the search is not refused. No path named: the whole tree. A glob
         that names no existing path is judged by the paths it matches."""
+        suffixes = tuple(self.settings.source_suffixes)
+        if documents_only(self.event.filters, suffixes):
+            return True  # --include '*.md', -g '*.md', -t md, the Grep tool's glob/type: documents only
         given = [p for p in (self.event.path, *self.event.more_paths) if p]
         if not given:
             return False
-        suffixes = tuple(self.settings.source_suffixes)
         cwd = Path(os.path.abspath(self.event.cwd or os.getcwd()))
         seen = 0
         targets: list[Path] = []
@@ -516,11 +595,12 @@ class _Run:
         """Switched on, but no graph in this worktree yet, so a bare name may be a symbol or plain text: the first
         such search of this agent is refused with the command that builds the graph; later ones are allowed."""
         tool = self.event.tool
-        name = symbol_name(self.event.pattern)
+        names = symbol_names(self.event.pattern)
         text_search = Decision(True, "", "text_search", tool)
-        if name is None or self.board is None:
+        if names is None or self.board is None:
             return self.count(text_search)
-        if self._unlocked(name):
+        name = names[0]
+        if any(self._unlocked(n) for n in names):
             return self.count(Decision(True, "", "search_unlocked", tool))
         told = self.board.counters(
             session=self.session,

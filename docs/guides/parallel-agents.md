@@ -303,7 +303,7 @@ Hooks are read when a session starts, so start new sessions afterwards. For a te
 | --- | --- |
 | reads a whole source file over 200 lines (Read tool, `cat`, `less`, `bat`) before its outline in this session | refuses: run `ananke context outline P` first, then read a line range |
 | reads with a line range (`offset`/`limit`, `sed -n a,bp`, `head -n N`) | allows, unless a shell range is wider than the limit: then it counts as a whole read |
-| searches for exactly a name the graph knows (Grep, `grep`, `rg`, `git grep`) | refuses: run `callers NAME` or `symbol NAME`, or `constant NAME` for an upper-case constant |
+| searches for a name the graph knows (Grep, `grep`, `rg`, `git grep`; also `a\|b`, several `-e`, `def name`, `name(`, `self.name`) | refuses: run `callers NAME` or `symbol NAME`, or `constant NAME` for an upper-case constant |
 | searches for plain text or a quoted phrase | allows, always |
 | edits a file outside its task's claim | refuses: claim it with `--add`, or ask for it to be handed over |
 | runs any `ananke context` command | allows, counts it, and marks an outlined file |
@@ -320,9 +320,11 @@ them refused a ranged read or a plain-text search. If anything inside it fails, 
 failure.
 
 The guard acts only in a worktree where Ananke is **switched on**: its graph was built there, the settings name
-`enforce`, or `enable` was run with `--hooks`, `--tool-server`, `--git-hooks`, `--enforce` or `--user` in any
-worktree of the repository. Everywhere else it allows everything and writes nothing, so a guard installed at user
-level leaves other repositories alone. The rules apply from the first session in a new worktree of a switched-on
+`enforce`, or `enable` was run (with or without flags) in any worktree of the repository. Everywhere else it allows
+everything and writes nothing, so a guard installed at user level leaves other repositories alone. With the guard
+already in your user-level settings, `enable --hooks` writes no second hook into the project (`--project-hooks`
+forces one), and `ananke context status --guard` says whether the guard is on and which hooks run it:
+[Switching on](#switching-on-with-a-user-level-guard) shows both. The rules apply from the first session in a new worktree of a switched-on
 repository, before its graph is built: see [First use](#first-use-a-new-worktree-and-a-held-file).
 
 `head -n N`, `tail -n N` and `sed -n 'A,Bp'` with more lines than the limit, `tail -n +1` and `sed -n '1,$p'` count as
@@ -427,6 +429,99 @@ misses recorded in the board: 1
 The outline has to go through the session (as a command the agent runs, or a tool call) for the guard to see it;
 an outline run in another terminal does not count. Unlocks and outline marks are per session and per agent, so a
 subagent's outline does not unlock a read for the main agent.
+
+### Switching on with a user-level guard
+
+Any `enable` switches the guard on for the repository: it records the enable state in the common git folder, also
+when the instruction note was already there and no file changed. When the assistant already runs `ananke-guard`
+from its user-level settings, `enable --hooks` writes no second hook into the project (the guard would run twice per
+tool call) and says where the existing one is; `--project-hooks` writes it anyway. The user-level file is only read.
+`ananke context status --guard` answers "is it on here, and why?" and changes nothing:
+
+<!-- example: graph-first/switch-on.sh -->
+```sh
+# Switch the guard on in a project whose assistant already runs ananke-guard from its user-level settings.
+. ./lib.sh
+make_repo
+cd repo
+mkdir -p "$HOME/.claude"   # the scratch HOME of lib.sh: the guard hook as a user would have it
+printf '{"hooks": {"PreToolUse": [{"matcher": "", "hooks": [{"type": "command", "command": "ananke-guard claude-code"}]}]}}\n' > "$HOME/.claude/settings.json"
+run ananke context status --guard
+run ananke context enable --client claude-code --hooks --local
+run ananke context status --guard
+run ananke context enable --client claude-code --hooks --local
+git status --short
+ananke context outline larder/settings.py > /dev/null   # build the graph, so names.txt lists the code names
+hook() {  # hook 'WHAT' INPUT: send the event Claude Code sends before a Bash command runs
+    printf '{"session_id": "s1", "cwd": "%s", "tool_name": "Bash", "tool_input": %s}' "$PWD" "$2" > ../event.json
+    printf '+ ananke-guard claude-code < event.json   # %s\n' "$1"
+    ananke-guard claude-code < ../event.json 2>&1
+    echo "exit $?"
+}
+hook "grep -rnE 'emit_low_stock|PERISHABLE_KINDS' larder" '{"command": "grep -rnE '"'"'emit_low_stock|PERISHABLE_KINDS'"'"' larder"}'
+hook "rg -n emit_low_stock -g '*.md'" '{"command": "rg -n emit_low_stock -g '"'"'*.md'"'"'"}'
+```
+
+<!-- console: graph-first -->
+````console
+$ sh switch-on.sh
++ ananke context status --guard
+switched on: no
+sources: graph no, settings no, enable state off
+hook: claude-code, user level, ~/.claude/settings.json: runs ananke-guard
++ ananke context enable --client claude-code --hooks --local
+{
+ "clients": [
+  "claude-code"
+ ],
+ "changes": [
+  "CLAUDE.local.md: add a short block on reading this repository (claude-code)"
+ ],
+ "skipped": [
+  "claude-code: ~/.claude/settings.json already runs ananke-guard for these tools, so no project hook was written (--project-hooks writes one anyway)"
+ ],
+ "local": true,
+ "dry_run": false,
+ "enabled": true,
+ "hooks": true,
+ "tool_server": false,
+ "user": false,
+ "notes": []
+}
++ ananke context status --guard
+switched on: yes (ananke context enable ran in this repository); enforce = deny
+sources: graph no, settings no, enable state on
+hook: claude-code, user level, ~/.claude/settings.json: runs ananke-guard
++ ananke context enable --client claude-code --hooks --local
+{
+ "clients": [
+  "claude-code"
+ ],
+ "changes": [],
+ "skipped": [
+  "claude-code: ~/.claude/settings.json already runs ananke-guard for these tools, so no project hook was written (--project-hooks writes one anyway)"
+ ],
+ "local": true,
+ "dry_run": false,
+ "enabled": true,
+ "hooks": true,
+ "tool_server": false,
+ "user": false,
+ "notes": [
+  "already switched on here: nothing changed"
+ ]
+}
++ ananke-guard claude-code < event.json   # grep -rnE 'emit_low_stock|PERISHABLE_KINDS' larder
+ananke: emit_low_stock is a symbol here. Run `ananke context callers emit_low_stock` (who uses it) or `ananke context symbol emit_low_stock` (its source).
+If that does not answer: ananke context miss "<your question>" --target emit_low_stock   — then search.
+exit 2
++ ananke-guard claude-code < event.json   # rg -n emit_low_stock -g '*.md'
+exit 0
+````
+
+The search `grep -rnE 'a|b'` is a bare-name search: every alternative is a name, so it is refused like `grep a`.
+The second search is kept to Markdown files by its `-g '*.md'` filter, so it is allowed. The closed list of
+bare-name forms is in [the reference](../reference/graph-first.md#31-the-guard).
 
 ### First use: a new worktree and a held file
 

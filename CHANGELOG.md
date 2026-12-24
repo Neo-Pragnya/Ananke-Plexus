@@ -132,6 +132,19 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
 - The guard judges a search path that is a glob the shell expands (`grep NAME docs/plan/*.md`) by the paths it
   matches: allowed when they are all documents, refused as before when one may hold source or none matches.
   `outline P --rev REV` does not mark `P` outlined (it shows another commit).
+- Every `context enable` but a dry run records the enable state, so the guard is switched on whether or not a note or
+  hook had to be written (before, a plain `enable`, or one whose note was already there, left the guard off). A second
+  run changes no byte and says `already switched on here: nothing changed`.
+- `context enable --hooks` writes no project hook when the client's user-level hook file already runs `ananke-guard`
+  for the same tools (a closed rule: the command's program is `ananke-guard` by name or path, for that client), and
+  says where that hook is; `--project-hooks` writes one anyway. The user-level file is only read; one that cannot be
+  read counts as no hook, with a note.
+- `context status --guard`: is the guard switched on here, by which source (graph, settings, enable state), and which
+  user-level and project-level hooks run it. Read-only.
+- The guard refuses bare-name searches it let through: alternations of names (`'a|b'`, `'a\|b'`, `'\b(a|b)\b'`),
+  several `-e` patterns, `self.name`, `name\s*(`, `^def name`, `fn`/`function` forms, `grep --include GLOB` (the
+  glob was read as the pattern), and `find … -exec grep` / `find … | xargs grep`. Searches whose include filters keep
+  them to documents (`--include '*.md'`, `-g '*.md'`, `-t md`, the Grep tool's `glob`/`type`) are allowed.
 
 ### Measured (details and sources in the reference, §4)
 - Synthetic fixture, 49 questions, `ask` recall@3: 0.827 → 1.000 (every class 1.000).

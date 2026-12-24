@@ -164,16 +164,22 @@ def enable(
     git_hooks: bool = False,
     enforce: bool = False,
     user: bool = False,
+    project_hooks: bool = False,
 ) -> dict[str, Any]:
     """Make a project use the graph by default: short instructions where each assistant looks for them.
 
     With ``local``, nothing is shared: files stay out of commits, and a file Git already tracks is left alone.
     ``session_map`` also loads the map at the start of every Claude Code session, which costs its tokens each time.
     ``hooks``, ``tool_server``, ``git_hooks``, ``enforce`` and ``user`` are graph-first.md §3.2: without them this
-    does exactly what it always did.
+    writes the files it always did. ``project_hooks`` writes a project hook even when a user-level hook already runs
+    the guard. Every run but a dry run records the enable state, so the guard is on here whatever had to be written.
     """
+    if project_hooks and not (hooks or enforce):
+        raise _context().ContextError(
+            "INVALID_REQUEST", "--project-hooks applies to --hooks (or --enforce)"
+        )
     if hooks or tool_server or git_hooks or enforce or user:
-        return _enable_graph_first(
+        result = _enable_graph_first(
             root,
             clients=clients,
             session_map=session_map,
@@ -184,10 +190,30 @@ def enable(
             git_hooks=git_hooks,
             enforce=enforce,
             user=user,
+            project_hooks=project_hooks,
         )
-    return _enable_today(
-        root, clients=clients, session_map=session_map, local=local, dry_run=dry_run
-    )
+    else:
+        result = _enable_today(
+            root, clients=clients, session_map=session_map, local=local, dry_run=dry_run
+        )
+    if not dry_run:
+        _switch_on(root.resolve(), result)
+    return result
+
+
+SWITCHED_ON_NOTE = "switched on here: the enable state is recorded (no file needed a change)"
+ALREADY_ON_NOTE = "already switched on here: nothing changed"
+
+
+def _switch_on(root: Path, result: dict[str, Any]) -> None:
+    """Record the enable state even when no file had to change (graph-first.md §3.2); say so when nothing did."""
+    if not _in_common_dir(root):
+        return  # outside git there is no common dir, and no worktree for the guard to switch on
+    was = _load_state(root)["found"] == "ok"
+    _record_state(root, {}, [], False, always=True)
+    if any(not line.endswith("already installed") for line in result["changes"]):
+        return  # (the git hooks list a hook that is already there as "... already installed")
+    result.setdefault("notes", []).append(ALREADY_ON_NOTE if was else SWITCHED_ON_NOTE)
 
 
 def _enable_today(
@@ -457,6 +483,125 @@ def _is_guard(value: object) -> bool:
     if isinstance(value, list):
         return any(_is_guard(v) for v in value)
     return False
+
+
+# "Runs the guard" (graph-first.md §3.2), a CLOSED rule, read-only: a hook entry at the place the project hook would
+# take (claude-code/codex ``hooks.PreToolUse[].hooks[]`` of type command; copilot ``hooks.preToolUse[]``; kiro
+# ``hooks[]`` with trigger PreToolUse; cursor ``hooks.<event>[]``) whose command's first word is ``ananke-guard`` or a
+# path whose last part is ``ananke-guard``, and whose second word is this client. Anything else (another program,
+# a wrapper such as ``sh -c`` or ``env``, a key under another name) is not counted. The entries found must cover
+# every tool (or category, or event) the project hook covers.
+_COVERS: dict[str, tuple[str, ...]] = {
+    "claude-code": ("Read", "Grep", "Glob", "Bash", "Edit", "Write", "MultiEdit", "NotebookEdit",
+                    "mcp__ananke__context_outline"),
+    "codex": ("Bash", "exec_command", "shell", "apply_patch", "Edit", "Write", "mcp__ananke__context_outline"),
+    "kiro": ("read", "write", "shell"),
+    "cursor": ("preToolUse", "beforeShellExecution", "beforeReadFile"),  # _CURSOR_EVENTS
+}  # fmt: skip
+_HOOK_FILE_MAX = 1 << 20
+
+
+def _runs_guard(command: object, client: str) -> bool:
+    import shlex
+
+    if not isinstance(command, str):
+        return False
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    return (
+        len(words) >= 2
+        and words[0].replace("\\", "/").rsplit("/", 1)[-1] == GUARD_COMMAND
+        and words[1] == client
+    )
+
+
+def _matches(matcher: object, tool: str) -> bool:
+    import re
+
+    if matcher in (None, "", "*"):
+        return True
+    if not isinstance(matcher, str):
+        return False
+    try:
+        return re.fullmatch(matcher, tool) is not None
+    except re.error:
+        return False
+
+
+def _covered(data: dict[str, Any], client: str) -> set[str]:
+    """The tools (categories, events) of _COVERS that an entry running the guard covers in ``data``."""
+    hooks = data.get("hooks")
+    wanted = _COVERS.get(client, ("*",))
+    found: set[str] = set()
+    if client in ("claude-code", "codex") and isinstance(hooks, dict):
+        if data.get("disableAllHooks") is True:
+            return found
+        for entry in hooks.get("PreToolUse") or []:
+            inner = entry.get("hooks") if isinstance(entry, dict) else None
+            if isinstance(inner, list) and any(
+                isinstance(h, dict) and h.get("type", "command") == "command"
+                and _runs_guard(h.get("command"), client) for h in inner
+            ):  # fmt: skip
+                found |= {tool for tool in wanted if _matches(entry.get("matcher"), tool)}
+    elif client == "copilot" and isinstance(hooks, dict):
+        entries = hooks.get("preToolUse") or []
+        if any(isinstance(e, dict) and _runs_guard(e.get("bash"), client) for e in entries):
+            found.add("*")
+    elif client == "kiro" and isinstance(hooks, list):
+        for e in hooks:
+            action = e.get("action") if isinstance(e, dict) else None
+            if (isinstance(action, dict) and e.get("trigger") == "PreToolUse"
+                    and _runs_guard(action.get("command"), client)):  # fmt: skip
+                found |= {c for c in wanted if _matches(e.get("matcher"), c)}
+    elif client == "cursor" and isinstance(hooks, dict):
+        for event in wanted:
+            entries = hooks.get(event)
+            if isinstance(entries, list) and any(
+                isinstance(e, dict) and _runs_guard(e.get("command"), client) for e in entries
+            ):
+                found.add(event)
+    return found
+
+
+def hook_state(path: Path, client: str) -> str:
+    """``covers``, ``partial``, ``none`` or ``unreadable (why)`` for the guard hook of ``client`` in ``path``.
+
+    Read-only and bounded: a missing file is ``none``; a file that is not a regular file, too big, not UTF-8 or not
+    a JSON object is ``unreadable``. Never raises.
+    """
+    import os
+    import stat
+
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except FileNotFoundError:
+        return "none"
+    except OSError as exc:
+        return f"unreadable ({type(exc).__name__})"
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _HOOK_FILE_MAX:
+            return "unreadable (not a regular file of at most 1 MiB)"
+        data = json.loads(os.read(fd, _HOOK_FILE_MAX + 1).decode("utf-8"))
+    except Exception as exc:  # not UTF-8, not JSON, too deep: no usable hook
+        return f"unreadable ({type(exc).__name__})"
+    finally:
+        os.close(fd)
+    if not isinstance(data, dict):
+        return "unreadable (not a JSON object)"
+    try:
+        found = _covered(data, client)
+    except Exception as exc:  # an odd shape inside: no usable hook
+        return f"unreadable ({type(exc).__name__})"
+    wanted = set(_COVERS.get(client, ("*",)))
+    return "covers" if wanted <= found else "partial" if found else "none"
+
+
+def _user_hook(client: str) -> str:
+    """:func:`hook_state` of the client's user-level hook file (read only, never written here)."""
+    return hook_state(Path.home() / _HOOK_FILES[client][1], client)
 
 
 def _is_our_server(entry: object) -> bool:
@@ -882,6 +1027,61 @@ def enable_status(root: Path) -> str:
     return "unknown" if "unreadable" in found else "off"
 
 
+def guard_status(root: Path) -> dict[str, Any]:
+    """Is the guard on here, and why; which hooks would run it. Read-only (``ananke context status --guard``).
+
+    The sources are those of ``guard.core.switched_on`` in its order (graph, settings, enable state), read without
+    its side effect (it counts an unreadable state on the board); the hooks are judged by :func:`hook_state`.
+    """
+    from ananke.plexus.guard.core import NAMES_FILE, find_root
+    from ananke.plexus.guard.settings import load
+
+    c = _context()
+    top = find_root(root.resolve())
+    if top is None:
+        return {"on": False, "by": None, "hooks": [], "text": "not in a git worktree: the guard allows everything here\n"}  # fmt: skip
+    settings = load(top)
+    sources = {"graph": (top / NAMES_FILE).is_file(), "settings": settings.explicit,
+               "enable": enable_status(top)}  # fmt: skip
+    by = next((k for k in ("graph", "settings") if sources[k]), None)
+    by = by or ("enable" if sources["enable"] == "on" else None)
+    on = by is not None and settings.enforce != "off"
+    hooks: list[dict[str, str]] = []
+    for client, (project_rel, user_rel) in _HOOK_FILES.items():
+        places = [
+            ("user", f"~/{user_rel}", Path.home() / user_rel),
+            ("project", project_rel, top / project_rel),
+        ]
+        if client == "claude-code":
+            places.append(("project", c.LOCAL_SETTINGS, top / c.LOCAL_SETTINGS))
+        for level, label, path in places:
+            state = hook_state(path, client)
+            if state != "none":
+                hooks.append({"client": client, "level": level, "file": label, "state": state})
+    why = {"graph": "its graph was built here", "settings": "the settings name enforce",
+           "enable": "ananke context enable ran in this repository"}  # fmt: skip
+    lines = [f"switched on: {'yes' if on else 'no'}"
+             + (f" ({why[by]})" if by else "") + (f"; enforce = {settings.enforce}" if by else "")]  # fmt: skip
+    lines.append(f"sources: graph {'yes' if sources['graph'] else 'no'}, settings "
+                 f"{'yes' if sources['settings'] else 'no'}, enable state {sources['enable']}")  # fmt: skip
+    running = [h for h in hooks if h["state"] in ("covers", "partial")]
+    for h in hooks:
+        what = {
+            "covers": "runs ananke-guard",
+            "partial": "runs ananke-guard for some tools only",
+        }.get(h["state"], h["state"])
+        lines.append(f"hook: {h['client']}, {h['level']} level, {h['file']}: {what}")
+    if not running:
+        lines.append("hooks: none runs ananke-guard, so nothing is checked even when switched on")
+    for client in sorted({h["client"] for h in running}):
+        count = sum(h["client"] == client for h in running)
+        if count > 1:
+            lines.append(
+                f"note: {client} runs ananke-guard from {count} hook files: {count} times per tool call"
+            )
+    return {"on": on, "by": by, "sources": sources, "hooks": hooks, "text": "\n".join(lines) + "\n"}
+
+
 def _write_private(target: Path, text: str) -> None:
     """Write ``target`` as a new 0600 file: a random temp file created exclusively, then renamed over.
 
@@ -1033,6 +1233,7 @@ class _Plan:
         self.changes: list[str] = []
         self.skipped: list[str] = []
         self.hidden: list[str] = []
+        self.notes: list[str] = []
 
     def label(self, path: Path) -> str:
         try:
@@ -1045,7 +1246,13 @@ class _Plan:
 
 
 def _plan_entries(
-    plan: _Plan, chosen: list[str], *, hooks: bool, tool_server: bool, local: bool
+    plan: _Plan,
+    chosen: list[str],
+    *,
+    hooks: bool,
+    tool_server: bool,
+    local: bool,
+    project_hooks: bool = False,
 ) -> None:
     c = _context()
     guard_ok = _guard_on_path()
@@ -1058,12 +1265,22 @@ def _plan_entries(
                 if name == "claude-code" and local and not plan.user:
                     project_rel = c.LOCAL_SETTINGS
                 rel = user_rel if plan.user else project_rel
+                found = "" if plan.user or project_hooks else _user_hook(name)
                 if not guard_ok:
                     plan.skipped.append(
                         f"{name}: {GUARD_COMMAND} is not on PATH, so no hook was written "
                         "(install ananke-plexus where the assistant runs, then enable again)"
                     )
+                elif found == "covers":
+                    plan.skipped.append(
+                        f"{name}: ~/{user_rel} already runs {GUARD_COMMAND} for these tools, so no project hook "
+                        "was written (--project-hooks writes one anyway)"
+                    )
                 else:
+                    if found.startswith("unreadable"):
+                        plan.notes.append(
+                            f"{name}: ~/{user_rel} {found}; no usable user-level hook was found"
+                        )
                     _plan_json(plan, name, rel, local, hooks=True)
         if tool_server:
             server_rel, server_user, key = _SERVER_FILES[name]
@@ -1173,6 +1390,7 @@ def _enable_graph_first(
     git_hooks: bool,
     enforce: bool,
     user: bool,
+    project_hooks: bool = False,
 ) -> dict[str, Any]:
     """``enable`` with any of the graph-first flags: today's instructions, then hooks and tool-server entries."""
     c = _context()
@@ -1188,7 +1406,8 @@ def _enable_graph_first(
         c._exclude_path(root)
     # 1. every entry computed in memory: an unreadable file stops here, before anything is written
     plan = _Plan(root, user)
-    _plan_entries(plan, chosen, hooks=hooks, tool_server=tool_server, local=local)
+    _plan_entries(plan, chosen, hooks=hooks, tool_server=tool_server, local=local,
+                  project_hooks=project_hooks)  # fmt: skip
     candidates = _candidate_files(root, chosen, local, plan)
     originals = {path: _read_bytes(path) for path in candidates}
     stops = (root, Path.home()) if user else (root,)
@@ -1221,7 +1440,8 @@ def _enable_graph_first(
     # 4. hooks and tool-server entries (recomputed: step 2 may have changed a settings file)
     if not dry_run:
         plan = _Plan(root, user)
-        _plan_entries(plan, chosen, hooks=hooks, tool_server=tool_server, local=local)
+        _plan_entries(plan, chosen, hooks=hooks, tool_server=tool_server, local=local,
+                      project_hooks=project_hooks)  # fmt: skip
         for path, text in plan.texts.items():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
@@ -1249,7 +1469,7 @@ def _enable_graph_first(
         notes += [
             f"{name}: {UNVERIFIED_HOOKS[name]}" for name in chosen if name in UNVERIFIED_HOOKS
         ]
-    notes += kept_notes
+    notes += plan.notes + kept_notes
     result.update({"hooks": hooks, "tool_server": tool_server, "user": user, "notes": notes})
     return result
 
@@ -1306,11 +1526,18 @@ def _original_from(record: dict[str, Any], current: bytes) -> tuple[bool, bytes 
 
 
 def _record_state(
-    root: Path, originals: dict[Path, bytes | None], created: list[Path], user: bool
+    root: Path,
+    originals: dict[Path, bytes | None],
+    created: list[Path],
+    user: bool,
+    *,
+    always: bool = False,
 ) -> list[str]:
     """Remember, per file this run changed, how to put it back; returns notes for the output.
 
     Never a copy of earlier content in the project or anywhere another user can read it: see :func:`_restore_for`.
+    With ``always`` a state is written even when it names no file (it then says only "enable ran here"). A state
+    whose bytes would not change is not written again.
     """
     private = _in_common_dir(root)
     state = _load_state(root)
@@ -1341,7 +1568,7 @@ def _record_state(
             "restore": restore,
         }
     folders = {*state["dirs"], *(_label_of(root, d) for d in created)}
-    if not files and not folders:
+    if not files and not folders and not always:
         return []
     record = {
         "version": STATE_VERSION,
@@ -1349,10 +1576,13 @@ def _record_state(
         "files": files,
         "dirs": sorted(folders),
     }
+    text = json.dumps(record, indent=1) + "\n"
+    target = _state_path(root)
     with suppress(
         OSError
     ):  # never through a link, never over a file of someone else: then nothing is kept
-        _write_private(_state_path(root), json.dumps(record, indent=1) + "\n")
+        if state["found"] != "ok" or _read_bytes(target) != text.encode("utf-8"):
+            _write_private(target, text)
     return [STRUCTURAL_NOTE] if structural else []
 
 

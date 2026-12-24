@@ -12,6 +12,7 @@ runs in: a scratch git repository (`repo/`) made from the synthetic project in `
 | `guard.sh` | what `ananke-guard` decides for a Claude Code session: the read rule, code-name searches, a miss, an edit outside the claim, the usage report |
 | `first-use.sh` | a new worktree of a switched-on repository before its graph is built (whole read refused, a bare-name search asked once), and a held file refused to a worktree without a task by the guard, `work check` and the git hook |
 | `enforce.sh` | `context enable --enforce` for Claude Code, then `disable` leaving nothing behind |
+| `switch-on.sh` | `context enable` with the guard already in the user-level settings: no second hook, `context status --guard`, and a bare-name alternation search refused |
 
 Run one from a copy of this folder, with `ananke` on `PATH`:
 

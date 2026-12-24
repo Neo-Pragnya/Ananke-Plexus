@@ -258,7 +258,7 @@ def test_constant_search_names_the_constant_command(tmp_path: Path) -> None:
         "Board claim",
         "'reason'",
         '"Board"',
-        "Board|claim",
+        "Board.*claim",  # (an alternation of names, Board|claim, is a bare-name search: test_gf_guard_search_names)
         "Boar",
         "board",
         "TODO",

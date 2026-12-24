@@ -59,6 +59,7 @@ _PATH_KEYS = (
     "filename",
 )
 _PATTERN_KEYS = ("pattern", "regex", "query")
+_FILTER_KEYS = ("glob", "include", "includePattern")  # a search tool's include filter (a glob)
 _GRAPH_TOOL = re.compile(r"context[._\-/]?([a-z]+)$")
 
 
@@ -141,15 +142,17 @@ def _event(client: str, tool: str, args: Mapping[str, Any], *, cwd: str, session
         ranged = any(args.get(key) not in (None, "", []) for key in _RANGE_KEYS)
         return GuardEvent(action="ranged_read" if ranged else "read", path=path, **base)
     if kind == "search":
-        return GuardEvent(
-            action="search", path=path, pattern=_text(_get(args, *_PATTERN_KEYS)) or None, **base
-        )
+        globs = [_text(args.get(key)) for key in _FILTER_KEYS]
+        kind_of = _text(args.get("type"))
+        filters = tuple(g for g in globs if g) + ((f"type:{kind_of}",) if kind_of else ())
+        return GuardEvent(action="search", path=path, pattern=_text(_get(args, *_PATTERN_KEYS)) or None,
+                          filters=filters, **base)  # fmt: skip
     if kind == "shell":
         command = _command(_get(args, "command", "cmd", "script"))
         found = classify(command)
         return GuardEvent(action=found.action, path=found.path, pattern=found.pattern, command=command,
                           graph_command=found.graph_command, target=found.target, span=found.span,
-                          more_paths=found.more_paths, **base)  # fmt: skip
+                          more_paths=found.more_paths, filters=found.filters, **base)  # fmt: skip
     if kind == "edit":
         text = next((v for v in args.values() if isinstance(v, str) and "*** " in v), "")
         if not path and text:

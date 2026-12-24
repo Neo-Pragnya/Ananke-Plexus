@@ -68,7 +68,8 @@ _GREP_ARGS = (
     "efmABCdD",
     {
         "--regexp", "--file", "--max-count", "--after-context", "--before-context", "--context",
-        "--devices", "--directories", "--label", "--binary-files",
+        "--devices", "--directories", "--label", "--binary-files", "--include", "--exclude", "--exclude-dir",
+        "--exclude-from", "--group-separator",
     },
 )  # fmt: skip
 _RG_ARGS = (
@@ -92,7 +93,7 @@ _GIT_GREP_ARGS = (
     "efmABCO",
     {
         "--max-depth", "--max-count", "--after-context", "--before-context", "--context",
-        "--open-files-in-pager", "--threads",
+        "--open-files-in-pager", "--threads", "--regexp", "--file",
     },
 )  # fmt: skip
 _ANANKE_VALUED = frozenset(
@@ -121,6 +122,8 @@ class ShellAction:
     target: str | None = None  # ``--target`` of ``ananke context miss``
     more_paths: tuple[str, ...] = ()  # a search's other folders or files, after ``path``
     span: int | None = None  # for a ranged read: how many lines it asks for, when the command says
+    # a search's include filters (``--include``, ``-g``: globs; ``-t``: ``type:T``)
+    filters: tuple[str, ...] = ()
 
 
 _OTHER = ShellAction("other")
@@ -166,7 +169,12 @@ def classify(command: str) -> ShellAction:
             if piped_into and index + 1 < len(segments)
             else None
         )
-        found = _classify_words(words, base, nxt)
+        prev = (
+            _restore(_strip_prefix(_substitute(segments[index - 1][0], names)))
+            if index and segments[index - 1][1]
+            else None
+        )
+        found = _classify_words(words, base, nxt, prev)
         if found.action != "other":
             return found
     return _OTHER
@@ -385,14 +393,20 @@ def _join(base: str | None, path: str) -> str:
 # ── one simple command ──────────────────────────────────────────────────────────────────────────
 
 
-def _classify_words(raw: list[str], base: str | None, nxt: list[str] | None) -> ShellAction:
+def _classify_words(
+    raw: list[str], base: str | None, nxt: list[str] | None, prev: list[str] | None = None
+) -> ShellAction:
     words, written = _split_redirects(raw)
     if not words:
         return _OTHER
     head = posixpath.basename(words[0])
     found = _ananke(words, base)
     if found is None:
-        if head == "git":
+        if head == "xargs":
+            found = _xargs(words[1:], prev, base)
+        elif head == "find":
+            found = _find_exec(words, base)
+        elif head == "git":
             found = _git(words, base)
         elif head in _READERS:
             found = _reader(head, words[1:], base, nxt)
@@ -625,6 +639,7 @@ def _search(head: str, args: list[str], base: str | None) -> ShellAction:
         "git-grep": _GIT_GREP_ARGS,
     }.get(head, _GREP_ARGS)
     patterns: list[str] = []
+    filters: list[str] = []
     from_file = False
     operands: list[str] = []
     options_done = False
@@ -645,6 +660,10 @@ def _search(head: str, args: list[str], base: str | None) -> ShellAction:
                 patterns.append(value)
             elif name == "--file":
                 from_file = True
+            elif name in ("--include", "--glob", "--iglob") and not value.startswith("!"):
+                filters.append(value)
+            elif name == "--type":
+                filters.append(f"type:{value}")
         else:
             # a cluster of short flags; the first letter that takes a value eats the rest or the next word
             letters = arg[1:]
@@ -659,6 +678,10 @@ def _search(head: str, args: list[str], base: str | None) -> ShellAction:
                     patterns.append(value)
                 elif letter == "f":
                     from_file = True
+                elif head == "rg" and letter == "g" and not value.startswith("!"):
+                    filters.append(value)
+                elif head == "rg" and letter == "t":
+                    filters.append(f"type:{value}")
                 break
     if not patterns and not from_file:
         if not operands:
@@ -666,5 +689,88 @@ def _search(head: str, args: list[str], base: str | None) -> ShellAction:
         patterns.append(operands.pop(0))
     where = _join(base, _expand(operands[0])) if operands else base
     more = tuple(p for p in (_join(base, _expand(o)) for o in operands[1:]) if p)
-    pattern = patterns[0] if len(patterns) == 1 and not from_file else None
-    return ShellAction("search", path=where, pattern=pattern, more_paths=more)
+    # several patterns are one per line, as grep itself reads a pattern holding newlines; from a file: unknown
+    pattern = "\n".join(patterns) if patterns and not from_file else None
+    return ShellAction(
+        "search", path=where, pattern=pattern, more_paths=more, filters=tuple(filters)
+    )
+
+
+# ``find P… -exec SEARCHER … {} +`` and ``find P… | xargs SEARCHER …`` (also ``git ls-files [P…] | xargs …``): the
+# search runs on the producer's paths, with its ``-name``/``-iname`` globs as include filters. xargs options are a
+# CLOSED list (flags, and options that take a value); an unlisted option, or another producer, leaves the paths
+# unknown and the command is not taken as a search (stated in the docs).
+_XARGS_FLAGS = frozenset({"-0", "-r", "-t", "-x", "--null", "--no-run-if-empty", "--verbose"})
+_XARGS_VALUED = frozenset(
+    {"-n", "-I", "-L", "-P", "-d", "-s", "-E", "--max-args", "--max-procs", "--delimiter"}
+)
+
+
+def _producer(words: list[str] | None, base: str | None) -> tuple[list[str], list[str]] | None:
+    """(paths, -name globs) of a ``find`` or ``git ls-files`` command, or None for anything else."""
+    if not words:
+        return None
+    head = posixpath.basename(words[0])
+    if head == "git" and words[1:2] == ["ls-files"]:
+        specs = [w for w in words[2:] if not w.startswith("-")]
+        return [_join(base, s) or "." for s in specs if not any(c in s for c in "*?[")], [
+            s for s in specs if any(c in s for c in "*?[")
+        ]
+    if head != "find":
+        return None
+    paths, globs = [], []
+    i = 1
+    while i < len(words) and not words[i].startswith(("-", "(", "!")):
+        paths.append(_join(base, _expand(words[i])) or words[i])
+        i += 1
+    negated = any(w in ("!", "-not") for w in words[i:])
+    for j in range(i, len(words) - 1):
+        if words[j] in ("-name", "-iname") and not negated:
+            globs.append(words[j + 1])
+    return paths or [base or "."], globs
+
+
+def _scoped(head: str, args: list[str], scope: tuple[list[str], list[str]]) -> ShellAction:
+    found = _search(head, [a for a in args if a != "{}"], None)
+    if found.action != "search":
+        return found
+    paths, globs = scope
+    return ShellAction("search", path=paths[0] if paths else None, pattern=found.pattern,
+                       more_paths=tuple(paths[1:]), filters=found.filters + tuple(globs))  # fmt: skip
+
+
+def _searcher(words: list[str]) -> tuple[str, list[str]] | None:
+    if not words:
+        return None
+    head = posixpath.basename(words[0])
+    if head in _SEARCHERS:
+        return head, words[1:]
+    if head == "git" and words[1:2] == ["grep"]:
+        return "git-grep", words[2:]
+    return None
+
+
+def _xargs(args: list[str], prev: list[str] | None, base: str | None) -> ShellAction | None:
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        if args[i] in _XARGS_VALUED:
+            i += 2
+        elif args[i] in _XARGS_FLAGS or args[i].startswith(("--max-args=", "--delimiter=")):
+            i += 1
+        else:
+            return None  # an option this does not know: the program is not known either
+    run = _searcher(args[i:])
+    scope = _producer(prev, base)
+    return None if run is None or scope is None else _scoped(*run, scope)
+
+
+def _find_exec(words: list[str], base: str | None) -> ShellAction | None:
+    for flag in ("-exec", "-execdir"):
+        if flag in words:
+            start = words.index(flag) + 1
+            stop = next((k for k in range(start, len(words)) if words[k] in (";", "+")), len(words))
+            run = _searcher(words[start:stop])
+            scope = _producer(words[: start - 1], base)
+            if run is not None and scope is not None:
+                return _scoped(*run, scope)
+    return None
