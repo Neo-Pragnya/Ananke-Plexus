@@ -10,6 +10,7 @@ runs in: a scratch git repository (`repo/`) made from the synthetic project in `
 | `cache.sh` | the shared cache: a second worktree parses nothing, an edit parses one file; `cache status` and `prune` |
 | `parallel.sh` | `work plan`, `claim`, `list`, `check --staged`, the claim-check git hook, `handover`, `release` |
 | `guard.sh` | what `ananke-guard` decides for a Claude Code session: the read rule, code-name searches, a miss, an edit outside the claim, the usage report |
+| `first-use.sh` | a new worktree of a switched-on repository before its graph is built (whole read refused, a bare-name search asked once), and a held file refused to a worktree without a task by the guard, `work check` and the git hook |
 | `enforce.sh` | `context enable --enforce` for Claude Code, then `disable` leaving nothing behind |
 
 Run one from a copy of this folder, with `ananke` on `PATH`:

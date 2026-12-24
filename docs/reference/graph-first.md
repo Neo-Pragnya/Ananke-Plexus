@@ -273,21 +273,37 @@ Input: `{"tasks": [{"id": "T1", "title": "...", "seeds": ["path/or/Symbol", ...]
 | `work claim TASK (--files P... \| --from-plan) [--worktree PATH] [--lease 4h] [--add P...]` | claims the files for the task, all or nothing, and binds the task to the worktree (default: this one). `--add` and `--files` are the same set; claiming again renews. `--lease` takes `90s`, `30m`, `4h`, `2d` | a file is held by another live claim: `P is claimed by TASK2 (worktree W, until HH:MM)` per file; or this worktree already holds another live task |
 | `work release TASK [--files P...]` | frees the task's claims, or some; releasing the last one sets the task `released` | — |
 | `work list [--json]` | tasks, their state and worktree, claimed files with lease ends, watches | — |
-| `work check [TASK] [--staged \| --base REF] [--json]` | compares the real change with the task's claim (default: the task bound to this worktree). `--staged`: the staged files; `--base REF`: `REF...HEAD` plus uncommitted; neither: every uncommitted change (staged, unstaged, untracked) | a changed file is outside the claim: each is listed as `(held by T2)`, `(free)` or `(leaves the repository)` |
+| `work check [TASK] [--staged \| --base REF] [--json]` | compares the real change with the task's claim (default: the task bound to this worktree). `--staged`: the staged files; `--base REF`: `REF...HEAD` plus uncommitted; neither: every uncommitted change (staged, unstaged, untracked) | a changed file is outside the claim: each is listed as `(held by T2)`, `(free)` or `(leaves the repository)`; for a worktree without a task, a changed file held by another task's live claim |
 | `work handover TASK --to WORKTREE` | moves the task and its claims to another worktree in one transaction | the target worktree already holds a live task |
 
 Rules: a worktree holds **one live task**. Paths are repository-relative; `..`, an absolute path elsewhere, or a path
 through a link that leaves the repository is refused (`PATH_ESCAPE`, exit 2). A task id is one word of letters,
 digits and `._:/@+-` (at most 100). A worktree that is not one of this repository's is refused
 (`WRONG_REPOSITORY`, exit 2). A rename counts as both paths. File names come from git's `-z` output, are never
-passed to a shell, and are shown C-escaped when not printable. Without a board, or when the worktree has no bound
-task, `work check` prints `no claim for this worktree` and exits 0: claims are opt-in per repository.
+passed to a shell, and are shown C-escaped when not printable. Claims are opt-in per repository: without a board,
+`work check` prints `no claim for this worktree` and exits 0.
 
-<!-- P7: verify after merge -->
-**A live claim binds everyone.** After the 0.4.0 "first use" change, a file with a live claim is refused to every
-worktree except its holder's, including a worktree with no task of its own (by the guard on an edit, and by `work
-check` and the git hooks on a commit or push); free files stay free for a worktree without a task.
-<!-- /P7 -->
+**A live claim binds everyone.** One rule (`ananke.plexus.guard.claims.judge`) serves the guard's edit decision and
+`work check` (plain, `--hook pre-commit`, `--hook pre-push`):
+
+- a file with a live claim of another task is refused to every worktree but its holder's, **whether or not the
+  worktree asking has a task**;
+- a worktree with a task may change only the files its task claims;
+- a worktree without a task may change every file no live claim holds, so a person committing in a repository that
+  uses no claims is never blocked; paths that leave the repository are not findings for it either;
+- an expired lease is not a claim.
+
+`work check` in a worktree without a task, when a changed file is held (exit 1):
+
+```
+ananke: these staged files are claimed by another task: P (held by T1 until HH:MM). This worktree has no task. Claim your own files under a task id (ananke work claim <task-id> --files <file>), or ask for a handover (ananke work handover T1 --to <worktree>). Or unstage them.
+```
+
+and when none is: `no claim for this worktree; none of the N staged files is claimed by another task` (exit 0). In
+`--json`, each `outside` entry of a held file carries `until` (the lease end, Unix seconds) beside `path`, `holder`
+and `reason`. A board that is there but cannot be read is never taken as "free": plain `work check` exits 2 with
+`error: the board can't be read: ... (BOARD_UNREADABLE)`; the git hooks (`--hook`) fail open on their own errors with
+`ananke: could not check the claim (...); going ahead` on stderr.
 
 `ananke work` starts in a small entry module that does not load the rest of the command tree; every other
 `ananke` command goes to the full application.
@@ -334,15 +350,16 @@ builds or loads `graph.json`; it reads `.ananke/context/names.txt`, the settings
 Decisions, in order:
 
 1. Anything fails → **allow**, count `hook_failure`. The guard stops its own work at 120 ms and allows.
-2. Not in a git worktree, `enforce = off`, or the path matches `exempt` → allow.
+2. Not in a git worktree, not **switched on** (below), `enforce = off`, or the path matches `exempt` → allow.
+   (Graph commands and misses are still counted, steps 3–4.)
 3. A graph command (`ananke context outline P`, `symbol`, `callers`, `literal`, `constant`, … as a shell command or a
    tool-server call) → allow; count the graph call; for `outline`, mark `P` outlined for this session and agent.
    Graph commands count in any git worktree, so the first `outline` already marks. An `outline` run outside the
    hooked session (in a terminal the hooks do not see) does not mark anything for the session.
 4. `ananke context miss ... [--target T]` → allow; write an unlock for T (or for this agent's last refusal) for 30
    minutes.
-5. **Read** (the Read tool without a range, or shell `cat`, `less`, `more`, `bat`, `batcat`; not `sed -n a,bp` or
-   `awk 'NR>=..'`, which are ranged) of a source file over `read_limit` lines, not outlined this session, not
+5. **Read** (the Read tool without a range, shell `cat`, `less`, `more`, `bat`, `batcat`, or a shell range wider
+   than `read_limit`: see the table below) of a source file over `read_limit` lines, not outlined this session, not
    unlocked → **refuse**:
    ```
    ananke: P has N lines. Run `ananke context outline P` first (about T tokens instead of M), then read the lines you need with a range.
@@ -350,10 +367,7 @@ Decisions, in order:
    ```
    T is estimated from the file's definition lines, M = (characters + 3) ÷ 4. A big file with no definition line
    is allowed (an outline would show nothing).
-   <!-- P7: verify after merge -->
-   `head` and `tail` count as ranged reads, except that after the 0.4.0 "first use" change a `head -n`/`tail -n`
-   whose count is above `read_limit` counts as a whole read.
-   <!-- /P7 -->
+   This applies whether or not the worktree has a graph yet.
 6. **Search** (the Grep tool, or shell `grep`, `egrep`, `fgrep`, `rg`, `ag`, `ack`, `git grep`) whose pattern is
    exactly a name in `names.txt` (optionally with `def `/`class ` or a trailing `(`), not unlocked → **refuse**:
    ```
@@ -365,10 +379,11 @@ Decisions, in order:
    ananke: NAME is a constant here. Run `ananke context constant NAME` (where it is defined, its members and who uses it).
    If that does not answer: ananke context miss "<your question>" --target NAME   — then search.
    ```
-   A quoted string or plain words are allowed. (The first specification also asked for an `also: ananke context
+   A quoted string or plain words are allowed. In a switched-on worktree with no graph yet, see "First use" below. (The first specification also asked for an `also: ananke context
    literal "TEXT"` hint on such an allowed search; it is not built in 0.4.0.)
-7. **Edit/Write** (Edit, Write, MultiEdit, NotebookEdit, apply_patch, create) of a path, when this worktree's task
-   has claims: outside the claim and held by another task → **refuse**:
+7. **Edit/Write** (Edit, Write, MultiEdit, NotebookEdit, apply_patch, create) of a path, by the claim rule of
+   [§2.3](#23-planner-and-claims-ananke-work-c): when this worktree's task has claims, outside the claim and held by another task →
+   **refuse**:
    ```
    ananke: P is claimed by TASK2 (worktree W, until HH:MM). Your task TASK1 owns: <up to 5 paths>, ...
    Ask the coordinator to hand it over, or plan the change for after TASK2.
@@ -377,7 +392,13 @@ Decisions, in order:
    ```
    ananke: P is not in TASK1's claim. If it belongs to this task: ananke work claim TASK1 --add P   — then edit.
    ```
-   No board or no task for this worktree → allow.
+   No task for this worktree and the path held by another task's live claim → **refuse**:
+   ```
+   ananke: P is claimed by T1 (worktree W, until HH:MM). This worktree has no task. Claim your own files under a task id (ananke work claim <task-id> --files <file>), or ask for a handover (ananke work handover T1 --to <this worktree>).
+   ```
+   No task and the path free, or no board → allow. A board that is there but cannot be opened → allow, with
+   `ananke: could not check the claims on P (...); going ahead.` shown as context. The claim check does not depend on
+   the graph.
 8. Otherwise allow; count the action (whole read / ranged read / text search / edit). In `advise` mode refusals
    are counted as `*_advised` and the message is shown where the client shows one; the action is allowed.
 
@@ -385,16 +406,74 @@ P is always repository-relative. When the session does not run in the worktree's
 another repository's worktree), every command in a refusal text gets ` --project <worktree>` so it works from
 there, and the guard reads `--project` back when the agent runs it.
 
-Where the guard writes: graph commands and misses are counted in any git worktree. Reads, searches and edits are
-guarded and counted only where `.ananke/context/names.txt` exists, so a user-level hook never creates a board in a
-repository Ananke was never used in.
-<!-- P7: verify after merge -->
-After the 0.4.0 "first use" change: in a worktree whose graph was never built, a whole read of a big source file is
-refused with the outline message as usual, a guarded search is refused once with the one command that builds the
-graph, the claim check on edits no longer depends on the graph, and every command that builds the graph leaves the
-names file. (Before that change, every read and search was allowed until a graph command such as `outline` or
-`ask` had run once in the worktree; `context map` does not write the names file.)
-<!-- /P7 -->
+**Switched on.** The guard hook may be installed at user level, so it runs before tool calls in every repository on
+the machine. It refuses (or advises) only in a worktree where Ananke is switched on; one function decides
+(`ananke.plexus.guard.core.switched_on`), for reads, searches and edits alike. A worktree is switched on when any of
+these holds:
+
+1. **The graph was built here**: `.ananke/context/names.txt` exists.
+2. **The settings name an enforce mode**: `enforce = "deny" | "advise" | "off"` in `pyproject.toml`
+   `[tool.ananke.context]` or `.ananke/config.toml` `[context]`. Another setting alone (`read_limit`, say) does not
+   switch it on.
+3. **`ananke context enable` recorded state for the repository**: a file `enable-<worktree>.json` in
+   `<common-git-dir>/ananke/`, written by `enable` with `--hooks`, `--tool-server`, `--git-hooks`, `--enforce` or
+   `--user`, for this worktree **or any other worktree of the repository**, so a new agent worktree of an enabled
+   repository is guarded from its first call. A plain `enable` records no state and does not switch anything on;
+   `disable` removes the state.
+
+Anywhere else every read, search and edit is allowed, with no board created and no file written. An enable state
+file that is there but cannot be read (not JSON, wrong version, a link, no permission) does not switch the worktree
+on; it is counted as a `hook_failure` (`EnableStateUnreadable`) on a board that already exists, and no board is
+created to record it. Graph commands and misses are still counted in any git worktree.
+
+**First use: switched on, no graph yet.** A new worktree has no `names.txt` until a graph command runs there. Then a
+whole read of a big source file is refused with the outline message of step 5, as when the graph exists. A search
+whose pattern is a bare name is refused **once per session and agent**:
+
+```
+ananke: this worktree has no code graph yet, so NAME may be a symbol. Run `ananke context symbol NAME` first: it builds this worktree's graph (1-2 s if another worktree built one, several seconds if not the first time) and shows NAME's source; `ananke context callers NAME` then shows who uses it.
+If it is plain text, search again (this is asked once), or: ananke context miss "<your question>" --target NAME   — then search.
+```
+
+That agent's later searches are allowed (nothing is locked); a miss with `--target NAME` seen by the hook unlocks
+the name at once. The "once" is kept in the ledger as event `graph_needed` (a count, no content). Once the graph is
+built the rules of step 6 apply. The hook never builds the graph itself. The first `symbol` in a new worktree took
+0.50 s on the example project with the shared cache warm; the P7 package measured about 1.4 s in a second worktree
+of a repository of about 600 files with a warm shared cache, and 5–7 s for a first build with no shared cache (load
+19).
+
+**Which commands leave `names.txt`.** Every command that builds or loads the graph: `map` (also `map --rank`),
+`outline`, `symbol`, `callers`, `ask`, `eval`, `observe`, `tests`, `config`, `benchmark`, and the tool-server tools
+`ananke.context.map|outline|symbol|callers|tests|config|ask`. These do **not**: `literal`, `constant` and `table`
+(they answer from per-file facts and never build the graph) and `refs`, `replace`, `insert` and `rename` (they build
+the graph in memory without writing). After only those, the first bare-name search is refused once with the build
+command, as above. `ananke graph build` left no `names.txt` in a scratch run; the other `ananke graph` commands
+and the `ananke.graph.*` tools were not examined for it.
+
+**Shell ranges.** The shell classifier treats these as reads:
+
+| form | treated as |
+|---|---|
+| `cat`, `less`, `more`, `bat`, `batcat` FILE | whole read |
+| `head FILE` (10 lines), `head -N`, `head -n N`, `head -nN`, `head --lines=N`; `tail` the same | ranged read of N lines; **N above `read_limit` is a whole read** |
+| `tail -n +1`, `tail -n+1`, `tail +1` | whole read |
+| `head -n -K` (all but the last K lines) | whole read |
+| `sed -n 'A,Bp'`, `sed -n 'Ap'`, several joined by `;` | ranged read of the lines named; **more than `read_limit` lines is a whole read** |
+| `sed -n '1,$p'` | whole read |
+| `cat FILE \| head …`, `\| tail …`, `\| sed -n …`, `\| awk 'NR…'` | as the second command |
+| `bat -r A:B`, `awk 'NR>=A && NR<=B'` | ranged read, of any width |
+
+Stated limits, allowed as ranged reads or not recognised at all: `tail -n +K` and `sed -n 'K,$p'` with K above 1
+(the width is unknown); `head -c N` and `tail -c N` (bytes); `awk` and `bat -r` ranges of any width; the client's
+own Read tool with `offset`/`limit` (always a ranged read); and anything else: `python -c`, `perl`, `ruby`,
+`node -e`, `xargs cat`, `cp FILE /dev/stdout`, `dd`, editor scripts, `while read` loops, `git show HEAD:FILE`,
+`git cat-file`, `nl`, `od`, `strings`, `cut`, `paste`, redirection into a reader (`< FILE`), process substitution
+and commands built from variables. The classifier is not a sandbox (§5). Checked in a scratch run at
+`read_limit = 20` on a 50-line file: refused `head -n 500`, `head -n30`, `head --lines=30`, `tail -30`,
+`tail -n +1`, `sed -n 1,500p`, `sed -n '1,15p;20,40p'`, `sed -n '1,$p'`, `cat FILE | head -n 500`; allowed
+`head -n 10`, `head --lines=10`, `sed -n '1,10p;12,15p'`, `tail -n +5`, `sed -n '5,$p'`, `head -c 9999`,
+`tail -c 99999`, both `awk` forms, `bat -r 1:40`, `nl`, `git show HEAD:FILE`, `python3 -c`, `cat < FILE`.
+`tail +1` and `head -n -K` rest on the package's tests.
 
 Subagents: unlocks, last refusals and outline marks are kept per session **and agent**, so a subagent's outline or
 miss does not count for the main agent and the main agent's does not count for subagents. An event without an agent
@@ -608,6 +687,14 @@ this page on commit `af1a7c1` at load 16; the others on commits `4e0dd5f` (cache
   check` before merge is the backstop.
 - The guard recognises common shell read and search forms; a determined script (`python -c "open(...)"`) is not
   parsed. The goal is the default path, not a sandbox.
+- Shell ranges whose width is unknown or not measured (`tail -n +K`, `sed -n 'K,$p'`, `awk` and `bat -r` ranges,
+  byte counts) are allowed as ranged reads; the client's Read tool with `offset`/`limit` is always a ranged read
+  (§3.1, "Shell ranges").
+- `literal`, `constant`, `table`, `refs`, `replace`, `insert` and `rename` do not leave `names.txt`, so after only
+  those the first bare-name search in a new worktree is refused once. The `ananke.graph.*` tools and the `ananke
+  graph` commands other than `build` were not examined for it.
+- A worktree that is not switched on (§3.1) is not guarded at all, even with the hook installed at user level; where
+  claims are used without switching the guard on, only the git hooks enforce them.
 - The ledger counts what passes through hooks; sessions without hooks are invisible to it.
 - Four of the five hook adapters rest on unverified notes (§3.2); none was run against a live client.
 - Not examined in the build: Windows (link checks are skipped there), repositories with submodules or sparse

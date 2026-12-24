@@ -402,7 +402,7 @@ Plan parallel tasks, claim the files each one changes, and check a branch agains
 - `ananke work claim TASK (--files P... | --from-plan) [--add P...] [--worktree PATH] [--lease 4h]`: claim files for a task, all or nothing, and bind it to a worktree (one live task per worktree). Exit 1 when a file is held by another task.
 - `ananke work release TASK [--files P...]`: free a task's claims, or some of them.
 - `ananke work list [--json]`: tasks, worktrees, claimed files, lease ends and watches.
-- `ananke work check [TASK] [--staged | --base REF] [--json]`: compare the real change (staged files, `REF...HEAD` plus uncommitted, or by default every uncommitted change) with the task's claim. Exit 1 when a changed file is outside it; `no claim for this worktree` and exit 0 when there is no task.
+- `ananke work check [TASK] [--staged | --base REF] [--json]`: compare the real change (staged files, `REF...HEAD` plus uncommitted, or by default every uncommitted change) with the task's claim. Exit 1 when a changed file is outside it. In a worktree without a task: exit 1 when a changed file is held by another task's live claim, otherwise `no claim for this worktree; none of the N staged files is claimed by another task` (or `no claim for this worktree` without a board) and exit 0. A board that cannot be read: exit 2 (`BOARD_UNREADABLE`). JSON `outside` entries of held files carry `until`.
 - `ananke work handover TASK --to WORKTREE`: move a task and its claims to another worktree in one step.
 
 `ananke work release --all` is not built in 0.4.0.

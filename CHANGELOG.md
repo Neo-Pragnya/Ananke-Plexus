@@ -49,6 +49,16 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
   refused with the `callers`/`symbol`/`constant` command, an edit outside the task's claim is refused; every refusal
   names the next command; it fails open. Settings `read_limit`, `enforce` (`deny`, `advise`, `off`),
   `source_suffixes`, `claim_lease`, `exempt`.
+- **Where and from when the guard acts.** It refuses only in a worktree that is **switched on**: its graph was built
+  there (`names.txt`), the settings name `enforce`, or `context enable` with `--hooks`, `--tool-server`,
+  `--git-hooks`, `--enforce` or `--user` recorded state for any worktree of the repository (`disable` removes it).
+  Elsewhere it allows everything and writes nothing. In a switched-on worktree with no graph yet, a whole read is
+  refused with the outline message and a bare-name search is asked once per session and agent with the command that
+  builds the graph (ledger event `graph_needed`). Every command that builds or loads the graph leaves `names.txt`
+  (`map`, `outline`, `symbol`, `callers`, `ask`, `eval`, `observe`, `tests`, `config`, `benchmark` and their tools).
+- **A live claim binds every other worktree**, with or without a task of its own: the guard refuses the edit and
+  `work check` (and the git hooks) the commit or push, with a message naming how to claim or ask for a handover;
+  free files stay free for a worktree without a task.
 - **`context enable --hooks --tool-server --git-hooks --enforce --user`** for Claude Code, Codex, Copilot, Kiro and
   Cursor (Amazon Q: instructions and tool server only); the hook adapters for Codex, Copilot, Kiro and Cursor say
   which part of the hook format is not verified against a running client.
@@ -70,6 +80,11 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
   is refused. Script shebang first; a foreign hook is chained and restored byte for byte.
 - `import ananke` and `import ananke.plexus` no longer load the API layer until `Ananke` is used.
 - `graph.json` is written without default fields (smaller, read back identically).
+- The guard counts `head`/`tail -n N` and `sed -n` ranges wider than `read_limit`, `tail -n +1`, `head -n -K` and
+  `sed -n '1,$p'` as whole reads.
+- `work check --json`: each `outside` entry of a held file gains `until` (lease end, Unix seconds).
+- `work check` with a board that cannot be read exits 2 with `BOARD_UNREADABLE` instead of a traceback; the git hooks
+  still fail open and say so.
 
 ### Measured (details and sources in the reference, §4)
 - Synthetic fixture, 49 questions, `ask` recall@3: 0.827 → 1.000 (every class 1.000).
@@ -89,6 +104,9 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
   only; `work release --all` and the literal hint on allowed searches are not built; plan watches are stored but
   unused.
 - No hook adapter was run against a live assistant; four of five rest on unverified notes.
+- Shell ranges of unknown width (`tail -n +K`, `sed -n 'K,$p'`), `awk`/`bat -r` ranges, byte counts and other
+  programs are not caught by the read rule. `literal`, `constant`, `table`, `refs`, `replace`, `insert` and `rename`
+  do not leave `names.txt`; the `ananke.graph.*` tools were not examined for it.
 
 ---
 

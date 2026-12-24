@@ -185,11 +185,12 @@ The check **fails open** on its own errors (a broken board, no upstream, `ananke
 stderr and lets the commit through) and **fails closed** only on a real finding. `git commit --no-verify` still
 works; run `ananke work check --base main` before merging as the backstop.
 
-<!-- P7: verify after merge -->
-A file with a live claim belongs to its holder: after the 0.4.0 "first use" change, a worktree with no task of its
-own may not edit, commit or push a claimed file either; free files stay free for it. Before that change, a worktree
-without a task was not checked at all (`work check` printed `no claim for this worktree`).
-<!-- /P7 -->
+A file with a live claim belongs to its holder: a worktree with no task of its own may not edit, commit or push a
+file another task holds either, and is told how to claim its own files or ask for a handover. Every file no live
+claim holds stays free for it, so a person committing in a repository that uses no claims is never blocked. An
+expired lease is not a claim. If the board is there but cannot be read, `work check` stops with `BOARD_UNREADABLE`
+(exit 2) rather than calling the files free; the git hooks let the commit through and say so. The example in
+[First use](#first-use-a-new-worktree-and-a-held-file) shows a held file refused to a worktree without a task.
 
 ## 3. Make graph-first reading mandatory
 
@@ -301,7 +302,7 @@ Hooks are read when a session starts, so start new sessions afterwards. For a te
 | The agent does | The guard |
 | --- | --- |
 | reads a whole source file over 200 lines (Read tool, `cat`, `less`, `bat`) before its outline in this session | refuses: run `ananke context outline P` first, then read a line range |
-| reads with a line range (`offset`/`limit`, `sed -n a,bp`) | allows, always |
+| reads with a line range (`offset`/`limit`, `sed -n a,bp`, `head -n N`) | allows, unless a shell range is wider than the limit: then it counts as a whole read |
 | searches for exactly a name the graph knows (Grep, `grep`, `rg`, `git grep`) | refuses: run `callers NAME` or `symbol NAME`, or `constant NAME` for an upper-case constant |
 | searches for plain text or a quoted phrase | allows, always |
 | edits a file outside its task's claim | refuses: claim it with `--add`, or ask for it to be handed over |
@@ -318,13 +319,16 @@ replayed events took 57 ms at the median and 71 ms at the 95th percentile from p
 them refused a ranged read or a plain-text search. If anything inside it fails, it allows the action and counts the
 failure.
 
-<!-- P7: verify after merge -->
-The rules apply from the first session in a worktree: after the 0.4.0 "first use" change, a worktree whose graph has
-never been built still refuses a whole read of a big file with the outline message, and refuses a guarded search
-once with the one command that builds the graph. Before that change, the guard allowed every read and search until
-a graph command had run once in the worktree. `head -n`/`tail -n` with a count above the read limit count as a
-whole read after that change.
-<!-- /P7 -->
+The guard acts only in a worktree where Ananke is **switched on**: its graph was built there, the settings name
+`enforce`, or `enable` was run with `--hooks`, `--tool-server`, `--git-hooks`, `--enforce` or `--user` in any
+worktree of the repository. Everywhere else it allows everything and writes nothing, so a guard installed at user
+level leaves other repositories alone. The rules apply from the first session in a new worktree of a switched-on
+repository, before its graph is built: see [First use](#first-use-a-new-worktree-and-a-held-file).
+
+`head -n N`, `tail -n N` and `sed -n 'A,Bp'` with more lines than the limit, `tail -n +1` and `sed -n '1,$p'` count as
+whole reads. Ranges of unknown width (`tail -n +K`, `sed -n 'K,$p'`), `awk` and `bat -r` ranges, byte counts and
+other programs (`python -c`, `git show`, `nl`, …) are not caught; the full table is in the
+[reference](../reference/graph-first.md#31-the-guard).
 
 Here is what it decides in a Claude Code session, fed the hook's JSON by hand (`read_limit` is lowered to 20
 because the synthetic project's files are small):
@@ -423,6 +427,108 @@ misses recorded in the board: 1
 The outline has to go through the session (as a command the agent runs, or a tool call) for the guard to see it;
 an outline run in another terminal does not count. Unlocks and outline marks are per session and per agent, so a
 subagent's outline does not unlock a read for the main agent.
+
+### First use: a new worktree and a held file
+
+A new agent worktree of a switched-on repository has no graph until a graph command runs there. A whole read is
+refused with the outline message as usual; a search for a bare name is asked **once** per session and agent, with
+the command that builds the graph (from the shared cache this takes about a second), and then allowed. The once is
+counted in the ledger as `graph_needed`. Only the commands that build or load the graph leave the names file the
+guard reads (`map`, `outline`, `symbol`, `callers`, `ask`, `tests`, `config`, …); `literal`, `constant`, `table`,
+`refs`, `replace`, `insert` and `rename` do not.
+
+<!-- example: graph-first/first-use.sh -->
+```sh
+# First use: a new worktree of a switched-on repository, before any graph is built there,
+# and a file another task holds, edited and committed from a worktree that has no task.
+. ./lib.sh
+make_repo
+cd repo
+# enable with --git-hooks records enable state in the shared git folder: every worktree is switched on.
+ananke context enable --client claude-code --git-hooks --local > /dev/null
+git worktree add -q ../w2 -b w2
+cd ../w2
+mkdir -p .ananke
+printf '[context]\nread_limit = 20\n' > .ananke/config.toml   # small files here: lower the limit to see the rule
+hook() {  # hook 'WHAT' TOOL INPUT: send the event Claude Code sends before a tool runs
+    printf '{"session_id": "s1", "cwd": "%s", "tool_name": "%s", "tool_input": %s}' "$PWD" "$2" "$3" > ../event.json
+    printf '+ ananke-guard claude-code < event.json   # %s\n' "$1"
+    ananke-guard claude-code < ../event.json > ../.hook-output 2>&1
+    status=$?
+    sed -E 's/until [0-9]{2}:[0-9]{2}/until HH:MM/g' ../.hook-output
+    echo "exit $status"
+}
+echo "names.txt here: $(ls .ananke/context/names.txt 2>/dev/null || echo none)"
+hook 'Read larder/store.py, whole' Read '{"file_path": "larder/store.py"}'
+hook 'Bash: head -n 500 larder/store.py' Bash '{"command": "head -n 500 larder/store.py"}'
+hook 'Grep emit_low_stock' Grep '{"pattern": "emit_low_stock"}'
+hook 'Grep emit_low_stock, again' Grep '{"pattern": "emit_low_stock"}'
+ananke context symbol emit_low_stock > /dev/null   # builds this worktree's graph from the shared cache
+echo "names.txt here: $(ls .ananke/context/names.txt 2>/dev/null || echo none)"
+hook 'Grep record_move, with the graph built' Grep '{"pattern": "record_move"}'
+# Another task holds larder/store.py; this worktree has no task.
+(cd ../repo && ananke work claim T1 --files larder/store.py > /dev/null)
+hook 'Edit larder/store.py, held by T1' Edit '{"file_path": "larder/store.py", "old_string": "a", "new_string": "b"}'
+hook 'Edit larder/pricing.py, free' Edit '{"file_path": "larder/pricing.py", "old_string": "a", "new_string": "b"}'
+echo "# a free file" >> larder/pricing.py
+git add larder/pricing.py
+run ananke work check --staged
+echo "# a held file" >> larder/store.py
+git add larder/store.py
+run ananke work check --staged
+run git commit -q -m "edits a held file"
+cd ../repo
+run ananke context disable
+```
+
+<!-- console: graph-first -->
+```console
+$ sh first-use.sh
+names.txt here: none
++ ananke-guard claude-code < event.json   # Read larder/store.py, whole
+ananke: larder/store.py has 50 lines. Run `ananke context outline larder/store.py` first (about 58 tokens instead of 500), then read the lines you need with a range.
+If the outline does not help: ananke context miss "<what you need>" --target larder/store.py   — then read it.
+exit 2
++ ananke-guard claude-code < event.json   # Bash: head -n 500 larder/store.py
+ananke: larder/store.py has 50 lines. Run `ananke context outline larder/store.py` first (about 58 tokens instead of 500), then read the lines you need with a range.
+If the outline does not help: ananke context miss "<what you need>" --target larder/store.py   — then read it.
+exit 2
++ ananke-guard claude-code < event.json   # Grep emit_low_stock
+ananke: this worktree has no code graph yet, so emit_low_stock may be a symbol. Run `ananke context symbol emit_low_stock` first: it builds this worktree's graph (1-2 s if another worktree built one, several seconds if not the first time) and shows emit_low_stock's source; `ananke context callers emit_low_stock` then shows who uses it.
+If it is plain text, search again (this is asked once), or: ananke context miss "<your question>" --target emit_low_stock   — then search.
+exit 2
++ ananke-guard claude-code < event.json   # Grep emit_low_stock, again
+exit 0
+names.txt here: .ananke/context/names.txt
++ ananke-guard claude-code < event.json   # Grep record_move, with the graph built
+ananke: record_move is a symbol here. Run `ananke context callers record_move` (who uses it) or `ananke context symbol record_move` (its source).
+If that does not answer: ananke context miss "<your question>" --target record_move   — then search.
+exit 2
++ ananke-guard claude-code < event.json   # Edit larder/store.py, held by T1
+ananke: larder/store.py is claimed by T1 (worktree <tmp>/work/repo, until HH:MM). This worktree has no task. Claim your own files under a task id (ananke work claim <task-id> --files <file>), or ask for a handover (ananke work handover T1 --to <tmp>/work/w2).
+exit 2
++ ananke-guard claude-code < event.json   # Edit larder/pricing.py, free
+exit 0
++ ananke work check --staged
+no claim for this worktree; none of the 1 staged files is claimed by another task
++ ananke work check --staged
+ananke: these staged files are claimed by another task: larder/store.py (held by T1 until HH:MM). This worktree has no task. Claim your own files under a task id (ananke work claim <task-id> --files <file>), or ask for a handover (ananke work handover T1 --to <tmp>/work/w2). Or unstage them.
+[exit 1]
++ git commit -q -m 'edits a held file'
+ananke: these staged files are claimed by another task: larder/store.py (held by T1 until HH:MM). This worktree has no task. Claim your own files under a task id (ananke work claim <task-id> --files <file>), or ask for a handover (ananke work handover T1 --to <tmp>/work/w2). Or unstage them.
+[exit 1]
++ ananke context disable
+{
+ "changes": [
+  "CLAUDE.local.md: put back as it was before enable",
+  ".git/info/exclude: removed our lines",
+  "git hooks: pre-commit: claim check removed",
+  "git hooks: pre-push: claim check removed",
+  "git hooks: claim check flag removed"
+ ],
+ "enabled": false
+}
+```
 
 ### Assistants other than Claude Code
 

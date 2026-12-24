@@ -179,7 +179,64 @@ Feature: Graph-first reading and parallel work: questions, a shared cache, claim
     Then it succeeds
     And the output contains "no claim for this worktree"
 
+  @cap_work_claims @adversarial
+  Scenario: A file another task holds is refused to a worktree without a task; free files are not
+    Given the fixture "guard-event.sh" is copied to "../guard-event.sh"
+    And I have run "ananke work claim T1 --files larder/store.py"
+    And I have run "git worktree add -q ../w2 -b w2 && mkdir -p ../w2/.ananke && printf '[context]\nenforce = \"deny\"\n' > ../w2/.ananke/config.toml"
+    When I run "cd ../w2 && sh ../guard-event.sh Edit '{"file_path":"larder/store.py"}'"
+    Then the exit code is 2
+    And the output contains "larder/store.py is claimed by T1"
+    And the output contains "This worktree has no task"
+    When I run "cd ../w2 && sh ../guard-event.sh Edit '{"file_path":"larder/pricing.py"}'"
+    Then it succeeds
+    When I run "cd ../w2 && echo '# free' >> larder/pricing.py && git add larder/pricing.py && ananke work check --staged"
+    Then it succeeds
+    And the output contains "none of the 1 staged files is claimed by another task"
+    When I run "cd ../w2 && echo '# held' >> larder/store.py && git add larder/store.py && ananke work check --staged --json"
+    Then the exit code is 1
+    And the JSON output at "outside[0].holder" equals "T1"
+    When I run "cd ../w2 && ananke work check --staged"
+    Then the exit code is 1
+    And the output contains "claimed by another task: larder/store.py (held by T1"
+
   # ------------------------------------------------------------------------------------------------ the guard
+  @cap_graph_guard
+  Scenario: First use: a new worktree of an enabled repository is guarded before its graph is built
+    Given the fixture "guard-event.sh" is copied to "../guard-event.sh"
+    And I have run "ananke context enable --client claude-code --git-hooks --local"
+    And I have run "git worktree add -q ../w2 -b w2 && mkdir -p ../w2/.ananke && printf '[context]\nread_limit = 20\n' > ../w2/.ananke/config.toml"
+    When I run "cd ../w2 && test ! -e .ananke/context/names.txt && sh ../guard-event.sh Read '{"file_path":"larder/store.py"}'"
+    Then the exit code is 2
+    And the output contains "Run `ananke context outline larder/store.py` first"
+    When I run "cd ../w2 && sh ../guard-event.sh Bash '{"command":"head -n 500 larder/store.py"}'"
+    Then the exit code is 2
+    When I run "cd ../w2 && sh ../guard-event.sh Grep '{"pattern":"emit_low_stock"}'"
+    Then the exit code is 2
+    And the output contains "this worktree has no code graph yet"
+    And the output contains "ananke context symbol emit_low_stock"
+    When I run "cd ../w2 && sh ../guard-event.sh Grep '{"pattern":"emit_low_stock"}'"
+    Then it succeeds
+    When I run "cd ../w2 && ananke context symbol emit_low_stock && test -f .ananke/context/names.txt"
+    Then it succeeds
+    When I run "ananke context disable"
+    Then it succeeds
+
+  @cap_graph_guard
+  Scenario: A repository that is not switched on is left alone, even with a read limit set
+    Given the fixture "guard-event.sh" is copied to "../guard-event.sh"
+    And the file ".ananke/config.toml" with content:
+      """
+      [context]
+      read_limit = 20
+      """
+    When I run "sh ../guard-event.sh Read '{"file_path":"larder/store.py"}'"
+    Then it succeeds
+    When I run "sh ../guard-event.sh Grep '{"pattern":"emit_low_stock"}'"
+    Then it succeeds
+    When I run "test ! -e .git/ananke/board.sqlite"
+    Then it succeeds
+
   @cap_graph_guard
   Scenario: A whole read of a big file waits for its outline; a ranged read never waits
     Given the fixture "guard-event.sh" is copied to "../guard-event.sh"
