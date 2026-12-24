@@ -18,6 +18,9 @@ GRAPH_FIRST_READ_ONLY_TOOLS = frozenset(
         "ananke.context.tests",
         "ananke.context.attribute",
         "ananke.context.handlers",
+        "ananke.context.fileops",
+        "ananke.context.inherits",
+        "ananke.context.params",
         "ananke.context.ask",
         "ananke.context.miss",
         "ananke.context.usage",
@@ -99,7 +102,8 @@ def _working_tree_tool(
             return _question_tool(root, name, args, path)
         elif name == "callers":
             text = str(callers(root, str(args.get("name", "")), path=path)["text"])
-        elif name in ("literal", "constant", "table", "config", "tests", "attribute", "handlers"):
+        elif name in ("literal", "constant", "table", "config", "tests", "attribute", "handlers",
+                      "fileops", "inherits", "params"):  # fmt: skip
             return _question_tool(root, name, args, path)
         elif name == "ask":
             text = _ask_tool(root, args)
@@ -150,14 +154,24 @@ def _question_tool(
     (graph-first.md §2.1)."""
     from ananke.plexus import questions, shapes
 
-    if name == "literal":
+    if name == "literal" and args.get("history"):
+        result = questions.literal_history(
+            root, str(args.get("text", "")), path=path, rev=_opt(args, "rev")
+        )
+    elif name == "literal":
         match = str(args.get("match", "contains"))
         if match not in _LITERAL_MATCHES:
             return {"ok": False, "summary": "match: exact, prefix or contains", "details": {}}
         result = questions.literal(root, str(args.get("text", "")), path=path, match=match)  # type: ignore[arg-type]
     elif name == "constant":
         result = questions.constant(
-            root, str(args.get("name", "")), path=path, candidates=bool(args.get("candidates"))
+            root,
+            str(args.get("name", "")),
+            path=path,
+            candidates=bool(args.get("candidates")),
+            key=_opt(args, "key"),
+            value=_opt(args, "value"),
+            keys=bool(args.get("keys")),
         )
     elif name == "table":
         mode = args.get("mode", "both")
@@ -180,6 +194,21 @@ def _question_tool(
         result = shapes.keyword_calls(root, str(args.get("name", "")), str(args["with"]), path=path)
     elif name == "config":
         result = questions.config(root, str(args.get("key", "")))
+    elif name == "fileops":
+        from ananke.plexus.fileops import fileops
+
+        kinds = args.get("kind")
+        result = fileops(root, path, kinds=[str(k) for k in kinds] if isinstance(kinds, list) else [],
+                         writes=bool(args.get("writes")))  # fmt: skip
+    elif name == "inherits":
+        from ananke.plexus.inheritance import inherits
+
+        result = inherits(root, str(args.get("name", "")), path=path)
+    elif name == "params":
+        from ananke.plexus.params import params
+
+        result = params(root, str(args.get("name", "")), annotation=_opt(args, "annotation"),
+                        default=_opt(args, "default"), path=path)  # fmt: skip
     else:
         depth = args.get("depth")
         result = questions.tests(

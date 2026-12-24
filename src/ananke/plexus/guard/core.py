@@ -250,6 +250,32 @@ def _builtin_lines(name: str, suffix: str) -> str:
     return lines
 
 
+def _inherits_line(name: str, pattern: str | None, suffix: str) -> str:
+    """The ``inherits`` form for a refused search written as ``class NAME``, ``def NAME`` or ``.NAME``; "" for any
+    other form (whose refusal text stays exactly as it was). Only the message changes, never the decision."""
+    text = " ".join(_SPACE.sub(" ", (pattern or "").replace("\\.", ".")).split())
+    if re.search(rf"(?:\bdef |\.){re.escape(name)}\b", text):
+        return f"Every class that defines {name} and what each overrides: `ananke context inherits .{name}{suffix}`.\n"
+    if re.search(rf"\bclass {re.escape(name)}\b", text):
+        return f"Its bases, subclasses and overrides: `ananke context inherits {name}{suffix}`.\n"
+    return ""
+
+
+def _asks_context(raw: Mapping[str, Any]) -> bool:
+    """Whether a search asks for the lines around each match (``-A``/``-B``/``-C``): after a constant's name, those
+    are its entries."""
+    data = raw.get("tool_input", raw)
+    if not isinstance(data, Mapping):
+        return False
+    if any(data.get(k) for k in ("-A", "-B", "-C", "context")):
+        return True
+    command = data.get("command")
+    return isinstance(command, str) and bool(_CONTEXT_FLAG.search(command))
+
+
+_CONTEXT_FLAG = re.compile(r"(?:^|\s)(?:-[ABC] ?[1-9]|--(?:after-|before-)?context[= ]?[1-9])")
+
+
 def symbol_names(pattern: str | None) -> tuple[str, ...] | None:
     """The names a search looks for when every one of its patterns (one per line: several ``-e``) and every
     alternative in them is a bare-name form; ``None`` when any part is something else (prose, a wider regex)."""
@@ -611,10 +637,14 @@ class _Run:
                 f"ananke: {name} is a constant here. Run `ananke context constant {name}{self.suffix}` (where it is "
                 f"defined, its members and who uses it).\n{miss}"
             )
+            if _asks_context(self.event.raw):  # the lines after the name: its entries
+                message = message.replace(miss, f"Its entries, one line each: `ananke context constant {name} "
+                                          f"--keys{self.suffix}` (one: --key K; by value: --value V).\n{miss}")  # fmt: skip
         else:
             message = (
                 f"ananke: {name} is a symbol here. Run `ananke context callers {name}{self.suffix}` (who uses it) or "
-                f"`ananke context symbol {name}{self.suffix}` (its source).\n{_builtin_lines(name, self.suffix)}{miss}"
+                f"`ananke context symbol {name}{self.suffix}` (its source).\n{_builtin_lines(name, self.suffix)}"
+                f"{_inherits_line(name, self.event.pattern, self.suffix)}{miss}"
             )
         hint = self._documents_hint()
         if (

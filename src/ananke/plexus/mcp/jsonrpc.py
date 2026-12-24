@@ -92,14 +92,26 @@ TOOL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
                 "text": _S,
                 "path": _S,
                 "match": {"type": "string", "enum": ["exact", "prefix", "contains"]},
+                "history": {"type": "boolean"},
                 "rev": _S,
             },
             ["text"],
         ),
     ),
     "ananke.context.constant": (
-        "An upper-case constant: definition, members, users; candidates it lacks.",
-        _obj({"name": _S, "path": _S, "candidates": {"type": "boolean"}, "rev": _S}, ["name"]),
+        "An upper-case constant: definition, members, users; candidates it lacks; keys, key, value: its entries.",
+        _obj(
+            {
+                "name": _S,
+                "path": _S,
+                "candidates": {"type": "boolean"},
+                "key": _S,
+                "value": _S,
+                "keys": {"type": "boolean"},
+                "rev": _S,
+            },
+            ["name"],
+        ),
     ),
     "ananke.context.table": (
         "Code that reads and writes a SQL table, with evidence; mode writes or reads keeps one kind.",
@@ -122,6 +134,26 @@ TOOL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
     "ananke.context.handlers": (
         "Which except clauses catch an exception and what each does; broad adds bare except.",
         _obj({"exception": _S, "path": _S, "broad": {"type": "boolean"}, "rev": _S}, ["exception"]),
+    ),
+    "ananke.context.fileops": (
+        "Every file-system operation call (open, create, remove, rename, chmod, truncate), grouped by kind.",
+        _obj(
+            {
+                "path": _S,
+                "kind": {"type": "array", "items": _S},
+                "writes": {"type": "boolean"},
+                "rev": _S,
+            }
+        ),
+    ),
+    "ananke.context.inherits": (
+        "A class's bases (library ones marked external), method order, subclasses; CLASS.METHOD: what it "
+        "overrides, who overrides it, where its super() goes per class; .METHOD: every class defining it.",
+        _obj({"name": _S, "path": _S, "rev": _S}, ["name"]),
+    ),
+    "ananke.context.params": (
+        "Functions taking a parameter of this name (annotation, default) and the calls passing it by keyword.",
+        _obj({"name": _S, "annotation": _S, "default": _S, "path": _S, "rev": _S}, ["name"]),
     ),
     "ananke.context.config": (
         "Code that reads a config key or environment variable.",

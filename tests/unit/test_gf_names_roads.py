@@ -48,6 +48,7 @@ BUILDS: dict[str, list[str]] = {
     "tests": ["price_order"],
     "benchmark": [],
     "handlers": ["ValueError"],
+    "inherits": ["Store"],
 }
 # ``ananke context CMD`` that answers without keeping a graph, and why: not held to leave names.txt.
 WITHOUT_GRAPH: dict[str, str] = {
@@ -56,6 +57,7 @@ WITHOUT_GRAPH: dict[str, str] = {
     "table": "reads the per-file facts (facts.json), never the graph",
     "attribute": "parses the Python files whose text has the word, never the graph",
     "fileops": "parses the Python files whose text names a callable of its table, never the graph",
+    "params": "parses the Python files whose text has the word, never the graph",
     "refs": "builds the graph in memory through editing.references, which promises to write nothing",
     "replace": "as refs (dry run unless --write)",
     "insert": "as refs (dry run unless --write)",
@@ -86,6 +88,9 @@ TOOLS: dict[str, dict[str, object] | None] = {
     "tests": {"target": "price_order"},
     "handlers": {"exception": "ValueError"},
     "attribute": None,
+    "fileops": None,
+    "inherits": {"name": "Store"},
+    "params": None,
     "ask": {"question": "which code prices an order"},
     "miss": None,
     "usage": None,
@@ -180,6 +185,7 @@ def test_the_guards_graph_commands_all_build() -> None:
         "table",
         "attribute",
         "fileops",
+        "params",
     }
 
 

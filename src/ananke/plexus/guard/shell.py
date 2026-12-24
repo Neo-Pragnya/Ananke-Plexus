@@ -39,6 +39,8 @@ GRAPH_COMMANDS = frozenset(
         "attribute",  # parses the files that name the word (P14)
         "handlers",
         "fileops",  # parses the files that name a callable of its table (P17)
+        "inherits",  # the graph's classes and their statements (P19)
+        "params",  # parses the files that name the word (P19)
     }
 )
 _READERS = frozenset({"cat", "less", "more", "bat", "batcat"})
