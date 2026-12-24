@@ -107,6 +107,9 @@ def callers(
     outside: str | None = typer.Option(
         None, "--outside", help="Leave out uses in this file or folder (its own uses, say)"
     ),
+    with_: str | None = typer.Option(
+        None, "--with", help="Only the calls passing this keyword: KW or KW=VALUE (a literal)"
+    ),
     as_json: bool = _JSON,
 ) -> None:
     """What calls or inherits from a symbol, and text matches the graph couldn't resolve. Always current."""
@@ -114,6 +117,11 @@ def callers(
     from ananke.plexus.context import callers as run
 
     try:
+        if with_ is not None:
+            from ananke.plexus.shapes import keyword_calls
+
+            _answer(keyword_calls(project, name, with_, path=path, outside=outside), as_json)
+            return
         _text(run(project, name, path=path, outside=outside), as_json)
     except ContextError as exc:
         raise _fail(exc) from exc
@@ -415,6 +423,10 @@ def table(
     project: Path = _PROJECT,
     writes: bool = typer.Option(False, "--writes", help="Only the code that writes the table"),
     reads: bool = typer.Option(False, "--reads", help="Only the code that reads it"),
+    verb: str | None = typer.Option(
+        None, "--verb", help="Only statements of this verb (UPDATE, ...)"
+    ),
+    column: str | None = typer.Option(None, "--column", help="Only statements naming this column"),
     as_json: bool = _JSON,
 ) -> None:
     """Code that reads and writes a SQL table, with the evidence."""
@@ -425,7 +437,53 @@ def table(
         typer.echo("error: use --writes or --reads, not both (INVALID_REQUEST)", err=True)
         raise typer.Exit(2)
     try:
-        result = run(project, name, mode="writes" if writes else "reads" if reads else "both")
+        result = run(
+            project,
+            name,
+            mode="writes" if writes else "reads" if reads else "both",
+            verb=verb,
+            column=column,
+        )
+    except ContextError as exc:
+        raise _fail(exc) from exc
+    _answer(result, as_json)
+
+
+@context_app.command("attribute")
+def attribute(
+    name: str,
+    project: Path = _PROJECT,
+    cls: str | None = typer.Option(None, "--class", help="Only this class's attribute"),
+    path: str | None = typer.Option(
+        None, "--path", help="Only in this file (and its module level)"
+    ),
+    as_json: bool = _JSON,
+) -> None:
+    """Where an attribute gets its value: assignments with the value, the default, then its reads."""
+    from ananke.plexus.context import ContextError
+    from ananke.plexus.shapes import attribute as run
+
+    try:
+        result = run(project, name, cls=cls, path=path)
+    except ContextError as exc:
+        raise _fail(exc) from exc
+    _answer(result, as_json)
+
+
+@context_app.command("handlers")
+def handlers(
+    exception: str,
+    project: Path = _PROJECT,
+    path: str | None = typer.Option(None, "--path", help="Only in this file"),
+    broad: bool = typer.Option(False, "--broad", help="Also list bare except and except Exception"),
+    as_json: bool = _JSON,
+) -> None:
+    """Which except clauses catch an exception, and what each does with it."""
+    from ananke.plexus.context import ContextError
+    from ananke.plexus.shapes import handlers as run
+
+    try:
+        result = run(project, exception, path=path, broad=broad)
     except ContextError as exc:
         raise _fail(exc) from exc
     _answer(result, as_json)

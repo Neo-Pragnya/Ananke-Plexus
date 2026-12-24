@@ -112,6 +112,16 @@ def side(text: str, found: list[Region], which: str) -> tuple[str, list[int]]:
     return "".join(line for _, line in picked), [n for n, _ in picked]
 
 
+def side_of(found: list[Region], line: int) -> str:
+    """Which side a line on disk of a conflicted file stands on: ``ours``, ``base``, ``theirs``, or outside them all."""
+    for region in found:
+        for which in ("ours", "base", "theirs") if region.start <= line <= region.end else ():
+            low, high = region.lines(which)
+            if low <= line <= high:
+                return which
+    return "outside the conflict"
+
+
 def conflicted(text: str, rel: str) -> list[Region]:
     """The regions of a Python file that does not parse because of them (a file that parses is not conflicted)."""
     found = regions(text) if rel.endswith(".py") else []

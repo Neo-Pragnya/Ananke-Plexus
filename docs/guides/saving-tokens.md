@@ -105,9 +105,12 @@ every Python file:
 | --- | --- |
 | Which code raises, compares, passes or registers this string? | `ananke context literal TEXT [--exact\|--prefix] [--path P]` |
 | Where is this upper-case constant, what does it hold, who uses it, and which strings of the same shape does it lack? | `ananke context constant NAME [--candidates]` |
-| Which code reads and writes this SQL table? | `ananke context table NAME` |
+| Which code reads and writes this SQL table? | `ananke context table NAME [--verb UPDATE] [--column C]` |
 | Which code reads this setting or environment variable? | `ananke context config KEY` |
 | Which tests reach this symbol or file? | `ananke context tests NAME\|FILE [--depth 2]` |
+| Where does this attribute get its value, and what is its default? | `ananke context attribute NAME [--class C]` |
+| Which handler catches this exception, and what does it do with it? | `ananke context handlers EXC [--broad]` |
+| Which calls pass this keyword (or this value)? | `ananke context callers NAME --with KW[=VALUE]` |
 
 Each command exits 1 when it finds nothing, ends with what the answer cost against reading the files, and also
 takes words instead of a name. On the synthetic project in

@@ -41,6 +41,12 @@ ALLOWED = [  # the search reads the output of a command that does not pass sourc
     f"pytest -q 2>&1 | tail -30 | egrep '{N}|parse_row'",
     f"pytest -q | grep {N} -",
     f"nice -n 5 pytest | command grep -n {N}",
+    # P14: an inverted match prints everything else, so it shows no more than the producer alone
+    f"git diff HEAD | grep -v {N}",
+    "git diff | grep -v '^diff\\|^index'",
+    f"git show HEAD | grep --invert-match {N}",
+    f"git log -p | grep -vn {N}",
+    f"git diff --cached | rg -v {N}",
 ]
 REFUSED = [  # a search of the project or of source text, as before
     f"grep -rn {N} src",
@@ -69,6 +75,11 @@ REFUSED = [  # a search of the project or of source text, as before
     f"env -u X cat src/ledger.py | env grep {N}",
     f"C=cat; F=src/ledger.py; $C $F | grep {N}",
     f"git -C . diff HEAD | rg {N}",
+    # P14: inverted, judged as the producer alone (the read rule of a big source file), or recursive: as before
+    f"cat src/ledger.py | grep -v {N}",
+    f"grep -rv {N} src",
+    f"pytest -q | grep -v {N} src/ledger.py",
+    f"git diff | grep -v test | grep {N}",
 ]
 
 
@@ -149,6 +160,12 @@ def test_whole_read_through_a_pipe_follows_the_read_rule_after_an_outline(repo: 
     assert decide(repo, f"cat src/ledger.py | grep {N}", session="o1") is False
     assert decide(repo, "ananke context outline src/ledger.py", session="o1") is True
     assert decide(repo, f"cat src/ledger.py | grep {N}", session="o1") is True
+
+
+def test_inverted_match_after_an_outline_follows_the_read_rule(repo: Path) -> None:
+    assert decide(repo, f"cat src/ledger.py | grep -v {N}", session="v1") is False
+    assert decide(repo, "ananke context outline src/ledger.py", session="v1") is True
+    assert decide(repo, f"cat src/ledger.py | grep -v {N}", session="v1") is True
 
 
 def test_prose_through_a_source_cat_stays_a_text_search(repo: Path) -> None:

@@ -26,6 +26,15 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
   - `ananke context table NAME`: code that writes and reads a SQL table, with the SQL as evidence.
   - `ananke context config KEY`: code that reads a setting or environment variable, and what calls it.
   - `ananke context tests NAME|FILE [--depth 2]`: tests that reach a symbol, file or constant, nearest first.
+  - `ananke context attribute NAME [--class C] [--path FILE]`: where an attribute gets its value, with the value as
+    written and the default, then its reads inside and outside the class; several classes are listed to narrow.
+  - `ananke context handlers EXC [--path FILE] [--broad]`: the `except` clauses that catch an exception (alone, in
+    a tuple, or a superclass or subclass, said) and what each does, from a closed list of roles; broad handlers
+    counted.
+  - `ananke context callers NAME --with KW[=VALUE]`: only the calls passing a keyword or literal value, with counts
+    of the calls filtered out and of those it cannot tell; `context table T --verb V --column C` filters on the SQL
+    evidence. Use rows from a file with conflict markers say their side (`[ours]`, `[theirs]`, `[outside the
+    conflict]`). All also on the tool server; `attribute` and `handlers` count as graph calls in the ledger.
   - Each exits 1 when it finds nothing, ends with its cost line, and takes words instead of a name.
 - **Ranking.** `context ask` ranks with BM25 over names, docstrings, paths, bodies (code names and quoted strings
   included) and facts, constants included, then a personalized PageRank from the best candidates and `--seed
@@ -55,7 +64,8 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
   Elsewhere it allows everything and writes nothing. In a switched-on worktree with no graph yet, a whole read is
   refused with the outline message and a bare-name search is asked once per session and agent with the command that
   builds the graph (ledger event `graph_needed`). Every command that builds or loads the graph leaves `names.txt`
-  (`map`, `outline`, `symbol`, `callers`, `ask`, `eval`, `observe`, `tests`, `config`, `benchmark` and their tools).
+  (`map`, `outline`, `symbol`, `callers`, `ask`, `eval`, `observe`, `tests`, `config`, `benchmark`, `handlers` and
+  their tools).
 - **A live claim binds every other worktree**, with or without a task of its own: the guard refuses the edit and
   `work check` (and the git hooks) the commit or push, with a message naming how to claim or ask for a handover;
   free files stay free for a worktree without a task.
@@ -162,6 +172,9 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
   source text through keeps its judgement: a file printed by `cat`, `nl`, `sed`, `awk` and the like (`cat F | grep
   NAME` now follows the whole-read rule of F), `git show REV:path`, `git cat-file`, `git blame`, patch output of
   `git diff`/`log -p`/`show`, and `find … -exec cat` / `xargs cat`.
+- An inverted pipe search (`git diff | grep -v NAME`, `--invert-match`) is judged as its producer alone would be
+  (`git diff` allowed; `cat F | grep -v NAME` by the read rule of F), not as a search for NAME. Before,
+  `git diff | grep -v test | grep NAME` was allowed by the first grep; it is now refused like `git diff | grep NAME`.
 
 ### Measured (details and sources in the reference, §4)
 - Synthetic fixture, 49 questions, `ask` recall@3: 0.827 → 1.000 (every class 1.000).

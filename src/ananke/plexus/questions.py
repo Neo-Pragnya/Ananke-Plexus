@@ -913,15 +913,57 @@ def _orm_usage(index: _Index, name: str) -> list[dict[str, Any]]:
     return rows
 
 
+_SQL_VERBS = ("SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE", "MERGE", "CREATE", "ALTER", "DROP")
+_EVIDENCE_CHARS = 120  # facts.TableUse.evidence is cut there
+
+
+def _sql_filter(
+    rows: dict[tuple[str, str], dict[str, Any]], verb: str | None, column: str | None
+) -> int:
+    """Keep the rows whose SQL evidence has the verb and names the column; a row whose evidence cannot say (cut
+    before the column, no verb first) stays, marked ``cannot tell``. Returns how many were left out."""
+    out = 0
+    for key, row in list(rows.items()):
+        text = str(row.get("evidence") or "")
+        first = text.split(" ", 1)[0].upper()
+        doubt = ""
+        if verb and first != verb:
+            if first in _SQL_VERBS:
+                rows.pop(key)
+                out += 1
+                continue
+            doubt = "the statement does not start with a verb"
+        if column and not re.search(rf"(?<![\w.]){re.escape(column)}(?!\w)", text, re.IGNORECASE):
+            if len(text) < _EVIDENCE_CHARS:
+                rows.pop(key)
+                out += 1
+                continue
+            doubt = doubt or f"the evidence is cut at {_EVIDENCE_CHARS} characters"
+        if doubt:
+            row["evidence"] = f"{text}  (cannot tell: {doubt})"
+    return out
+
+
 def table(
-    root: Path, name: str, *, mode: Literal["both", "writes", "reads"] = "both"
+    root: Path,
+    name: str,
+    *,
+    mode: Literal["both", "writes", "reads"] = "both",
+    verb: str | None = None,
+    column: str | None = None,
 ) -> dict[str, Any]:
-    """``context table NAME [--writes|--reads]``: symbols that read and write the SQL table, with evidence (writers
-    and readers alternate; ``mode`` keeps one kind: a row that both writes and reads counts as a writer)."""
+    """``context table NAME [--writes|--reads] [--verb V] [--column C]``: symbols that read and write the SQL table,
+    with evidence (writers and readers alternate; ``mode`` keeps one kind: a row that both writes and reads counts
+    as a writer). ``verb``/``column`` filter on the SQL evidence the facts keep (``_sql_filter``)."""
     from ananke.plexus.context import ContextError
 
     if mode not in ("both", "writes", "reads"):
         raise ContextError("INVALID_REQUEST", "mode is both, writes or reads")
+    verb = verb.upper() if verb else None
+    if verb and verb not in _SQL_VERBS:
+        raise ContextError("INVALID_REQUEST", f"verb is one of {', '.join(_SQL_VERBS)}")
+    if column is not None and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", column) is None:
+        raise ContextError("INVALID_REQUEST", f"{column!r} isn't a column name")
     root = _root(root)
     query = _query(name, "table name")
     index = _index(root)
@@ -979,6 +1021,7 @@ def table(
             rows.setdefault(
                 (row["path"], row["symbol"]), {**row, "test": is_test_path(row["path"])}
             )
+    left_out = _sql_filter(rows, verb, column) if verb or column else 0
     writers = sorted((r for r in rows.values() if "writes" in r["role"]), key=_row_order)
     readers = sorted((r for r in rows.values() if "writes" not in r["role"]), key=_row_order)
     ordered: list[dict[str, Any]] = []  # both sides early: a writer, a reader, a writer, ...
@@ -997,6 +1040,12 @@ def table(
         "" if mode == "both" else f" (showing {'writers' if mode == 'writes' else 'readers'} only)"
     )
     lines = [f"table {label}: {len(writers)} writing, {len(readers)} reading{only}"]
+    asked = " ".join(filter(None, [verb, f"naming {column}" if column else None]))
+    if verb or column:
+        lines[0] += (
+            f"; {asked}: {left_out} rows left out (another verb, or the column is not in the statement), "
+            f"from the SQL evidence kept per symbol (its first statement, at most {_EVIDENCE_CHARS} characters)"
+        )
     for row in shown:
         lines.append(
             f"{_where(row)} {_label(row['symbol'])}  {row['role']}  {row['evidence']}"
@@ -1004,7 +1053,11 @@ def table(
         )
     if len(ordered) > MAX_ROWS:
         lines.append(f"... and {len(ordered) - MAX_ROWS} more")
-    if not ordered and rows:
+    if not ordered and left_out and not rows:
+        lines = [
+            f"no {verb or 'statement'} of {label}{' naming ' + column if column else ''}; {lines[0]}"
+        ]
+    elif not ordered and rows:
         lines.append(f"no code {'writes' if mode == 'writes' else 'reads'} {label}")
     elif not ordered:
         like = sorted(n for n in _table_names(index) if query.lower() in n)[:10]

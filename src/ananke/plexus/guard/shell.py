@@ -36,6 +36,8 @@ GRAPH_COMMANDS = frozenset(
         "tests",
         "ask",
         "map",
+        "attribute",  # parses the files that name the word (P14)
+        "handlers",
     }
 )
 _READERS = frozenset({"cat", "less", "more", "bat", "batcat"})
@@ -660,7 +662,7 @@ def _search(
     }.get(head, _GREP_ARGS)
     patterns: list[str] = []
     filters: list[str] = []
-    from_file = recursive = False
+    from_file = recursive = inverted = False
     operands: list[str] = []
     options_done = False
     i = 0
@@ -685,12 +687,14 @@ def _search(
             elif name == "--type":
                 filters.append(f"type:{value}")
             recursive |= name in _RECURSIVE or (name == "--directories" and value == "recurse")
+            inverted |= name == "--invert-match"
         else:
             # a cluster of short flags; the first letter that takes a value eats the rest or the next word
             letters = arg[1:]
             for j, letter in enumerate(letters):
                 if letter not in short:
                     recursive |= letter in "rR" and head != "rg"  # rg -r is --replace
+                    inverted |= letter == "v"
                     continue
                 value = letters[j + 1 :]
                 if not value:
@@ -716,6 +720,10 @@ def _search(
     pattern = "\n".join(patterns) if patterns and not from_file else None
     if feeding is not None and head != "git-grep" and not recursive and operands in ([], ["-"]):
         # no file operand, no recursive flag: it reads the pipe, so what feeds the pipe decides
+        if (
+            inverted
+        ):  # it prints the input minus some lines: no more than the producer alone would show
+            return _alone(feeding, base)
         return _fed(
             feeding, base, ShellAction("search", path=base, pattern=pattern, filters=tuple(filters))
         )
@@ -819,6 +827,17 @@ _NO_PATCH = frozenset({"--stat", "--numstat", "--shortstat", "--name-only", "--n
 _PATCH = re.compile(
     r"-p|-u|--patch|--patch-with-stat|--patch-with-raw|-U\d*|--unified(=\d+)?|-L.*|--cc"
 )
+
+
+def _alone(feeding: list[list[str]], base: str | None) -> ShellAction:
+    """The pipeline before an inverted match, judged as if it ran alone (``git diff | grep -v X`` as ``git diff``,
+    ``cat F | grep -v X`` by the read rule of F)."""
+    for k, words in enumerate(feeding):
+        nxt = feeding[k + 1] if k + 1 < len(feeding) else None
+        found = _classify_words(words, base, nxt, feeding[k - 1] if k else None, feeding[:k])
+        if found.action != "other":
+            return found
+    return _OTHER
 
 
 def _fed(feeding: list[list[str]], base: str | None, found: ShellAction) -> ShellAction:

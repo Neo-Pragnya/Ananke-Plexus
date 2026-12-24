@@ -341,6 +341,9 @@ class Site:
     receiver: str  # "self (Class)", "module a.b", or the receiver as written
     certain: bool
     owner: str = ""  # the class or the module the attribute belongs to, when known
+    side: str = (
+        ""  # in a file with conflict markers: "ours", "theirs", "base" or "outside the conflict"
+    )
 
 
 def walk_named(tree: ast.Module) -> Any:
@@ -497,7 +500,14 @@ def attribute_sites(root: Path, name: str, graph: GraphSnapshot | None, *, defin
     if wanted_module and defined is None:
         defined = [p for p in files if in_module(p, wanted_module)]
     sites: list[Site] = []
+    conflicts: dict[str, list[Any]] = {}
     for rel, tree, where in (t for f in files for t in _trees(root, f)):
+        if where is not None and rel not in conflicts:
+            from ananke.plexus import sides
+
+            conflicts[rel] = sides.regions(
+                (root / rel).read_text(encoding="utf-8", errors="replace")
+            )
         aliases = _aliases(tree, rel)
         home = defined is not None and rel in defined
         nodes = list(walk_named(tree))
@@ -519,7 +529,8 @@ def attribute_sites(root: Path, name: str, graph: GraphSnapshot | None, *, defin
         ) -> None:
             line = getattr(node, "lineno", 0)
             line = where[line - 1] if where and 0 < line <= len(where) else line  # noqa: B023
-            sites.append(Site(rel, line, symbol, how, receiver, certain, owner_))  # noqa: B023
+            side = sides.side_of(conflicts[rel], line) if where is not None else ""  # noqa: B023
+            sites.append(Site(rel, line, symbol, how, receiver, certain, owner_, side))  # noqa: B023
 
         for node, symbol, cls, parent in nodes:
             if isinstance(node, ast.ImportFrom) and imported & {
@@ -581,6 +592,10 @@ def attribute_sites(root: Path, name: str, graph: GraphSnapshot | None, *, defin
     return sorted(set(sites), key=lambda s: (not s.certain, _HOW.index(s.how), s.path, s.line))
 
 
+def _side(site: Site) -> str:
+    return f"  [{site.side}]" if site.side else ""
+
+
 def attribute_rows(sites: list[Site], short: str, limit: int) -> list[str]:
     """Sites grouped by how they use the name, certain ones first, then the uncertain ones as "possible"."""
     rows: list[str] = []
@@ -590,7 +605,7 @@ def attribute_rows(sites: list[Site], short: str, limit: int) -> list[str]:
         if group:
             rows.append(f"{how} at ({len(group)}):")
             rows += [
-                f"{s.path}:{s.line} {s.symbol or '(module level)'}  {s.receiver}"
+                f"{s.path}:{s.line} {s.symbol or '(module level)'}  {s.receiver}{_side(s)}"
                 for s in group[:limit]
             ]
             if len(group) > limit:
@@ -601,7 +616,7 @@ def attribute_rows(sites: list[Site], short: str, limit: int) -> list[str]:
             f"possible ({len(possible)}, not resolved: receiver of unknown type, or no import of it):"
         )
         rows += [
-            f"{s.path}:{s.line} {s.symbol or '(module level)'}  {s.how} through {s.receiver}"
+            f"{s.path}:{s.line} {s.symbol or '(module level)'}  {s.how} through {s.receiver}{_side(s)}"
             for s in possible[:limit]
         ]
         if len(possible) > limit:

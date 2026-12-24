@@ -58,6 +58,8 @@ DEFAULT_PERMISSION_MAP = PermissionMap(
         "ananke.context.table",
         "ananke.context.config",
         "ananke.context.tests",
+        "ananke.context.attribute",
+        "ananke.context.handlers",
         "ananke.context.ask",
         "ananke.context.miss",
         "ananke.context.usage",

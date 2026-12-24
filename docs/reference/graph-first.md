@@ -189,7 +189,10 @@ statuses: **0** done, **1** an outcome a script must detect (named per command),
 |---|---|---|
 | `context literal TEXT [--path P] [--exact\|--prefix] [--json]` | every symbol that raises, compares, passes or registers the string, with its role and `path:line`; then text-only mentions. Default match: the string contains TEXT | nothing found |
 | `context constant NAME [--path P] [--candidates] [--json]` | where an upper-case module name is defined and what it holds, its members, who uses it (resolved), text mentions; with `--candidates`, strings of the members' shape in the definition's top folder that it does not list (and whether another constant lists them) | no such constant |
-| `context table NAME [--writes\|--reads] [--json]` | code that writes and reads the SQL table, with the SQL as evidence (writers and readers alternate; `--writes` or `--reads` shows one kind) | no such table, or none of the kind asked |
+| `context table NAME [--writes\|--reads] [--verb V] [--column C] [--json]` | code that writes and reads the SQL table, with the SQL as evidence (writers and readers alternate; `--writes` or `--reads` shows one kind; `--verb`/`--column` filter on the evidence, below) | no such table, or none of the kind asked |
+| `context attribute NAME [--class C] [--path FILE] [--json]` | where an attribute gets its value: each assignment with the value as written, the default when there is exactly one, then its reads inside and outside the class (below) | no assignment found, or no such class assigns it |
+| `context handlers EXC [--path FILE] [--broad] [--json]` | every `except` clause that catches the exception, with the relation and what the handler does (below) | no clause names it or a related class |
+| `context callers NAME --with KW[=VALUE] [--json]` | only the calls passing that keyword (and literal value); the first line counts the calls filtered out and those it cannot tell (below) | no call passes it |
 | `context config KEY [--json]` | code that reads the config key or environment variable, then the code that calls those readers | nothing found |
 | `context tests NAME\|FILE [--path FILE] [--depth 2] [--json]` | test functions and fixtures that reach the symbol or file through resolved calls, a fixture they request or a helper, or by-name uses in test files, nearest first, with `depth`, the chain and the fixtures in force (below) | no test reaches it |
 | `context outline FILE [--rev REV]`, `context symbol NAME [--path P] [--rev REV]` | as before; with `--rev`, the file or symbol as it is at that commit (below); a Python file holding merge conflict markers gives each side (below) | — (not found: exit 2, as before) |
@@ -218,7 +221,9 @@ inside SYMBOLS`) and every symbol once, marked `differs: ours A-B, theirs C-D`, 
 `encloses conflict N`; a side that does not parse is named (`the theirs (BRANCH) side does not parse …`) and, when
 neither does, the regions are the answer, never "no symbols". `symbol NAME` prints the body per side when they
 differ (`--- ours (HEAD): …`, `--- theirs (BRANCH): …`), once when they are the same; `callers NAME` for a name
-defined in such a file lists its uses from the source. The fragment of the conflicted bytes has a key of its own,
+defined in such a file lists its uses from the source. Every use row from a conflicted file (in `callers`, `callers
+--path`, `symbol` of an attribute) ends with its side: `[ours]`, `[theirs]`, `[base]` or `[outside the conflict]`
+(a line outside every region, read on both sides, comes once). The fragment of the conflicted bytes has a key of its own,
 so a resolved file never gets it. JavaScript, TypeScript and Rust files with markers are outlined as before.
 
 **`--rev REV`.** `outline` and `symbol` read the file from a commit with `git cat-file blob <commit>:<path>`
@@ -260,6 +265,51 @@ and the uses through it). Each use has its enclosing symbol; the heading says `d
 Python files only; on another file the answer says so. `callers … --outside PATH` leaves out every row in that file
 or folder (resolved callers, uses, attribute sites, mentions) and says so in its first line; answer kinds it does not
 reach (constants, module-level values, nested functions, files with conflict markers) say that instead.
+
+**Where an attribute gets its value: `attribute`** (from the source, at question time). The Python files whose
+text has the word are parsed (at most 200; `--path` reads that file only, and its module level for a bare name).
+Assignments are: class-body statements (`in class body`, or `dataclass field` under a decorator whose name ends in
+`dataclass`), `self.`/`cls.` writes in `__init__`/`__post_init__` (`in __init__`) and other methods (`in method`),
+`setattr(obj, "name", v)`, and writes through any other receiver (`through x`, listed apart: its class is not
+known). Each row has `path:line`, the enclosing symbol, the kind and the value re-printed from the parse (`= expr`,
+`+= expr` for an augmented write, `unpacked from expr`, `(annotation only, no value)`). The first line names the
+default when the class has exactly one class-body, dataclass-field or `__init__` value
+(`default: Bed.plot_id = plot_id or 'p-0' (path:line Bed.__init__, in __init__)`), else says there is no single
+default. Reads follow: `read inside C` (through `self`/`cls` in C) and `read outside C` (receiver not resolved).
+`Class.name` is the same as `--class Class`. A name assigned in several classes and no `--class` gets the list of
+classes with how to narrow, and no rows. Nothing found says what was looked at; other files that mention the name
+are counted as not read (Python only).
+
+**Which handler catches an exception: `handlers`** (from the source). Every `except` clause naming the exception
+alone or in a tuple (`in a tuple`), a superclass of it (`superclass of E (built-in|project), catches it`) or a
+subclass (`subclass of E (…), catches part of it`). Built-in relations come from the language's own exception
+classes; project relations from the graph's inheritance edges and the `class X(…)` lines of Python files. What the
+handler does is a CLOSED list read from its body (nested definitions not entered): `re-raises` (bare `raise` or
+`raise e` of the bound name), `raises OTHER('first string argument')` (`OTHER(...)` when there is none),
+`returns VALUE`, `continues`, `breaks`; with none of these, `swallows` (only `pass`, `...` or a string),
+`logs and goes on` (a call whose last name is a logging level, `log`, `warn` or `print`), else `goes on (other
+statements)`. Several roles are joined with `;`. Bare `except:`, `except Exception` and `except BaseException` are
+counted from the text as `also catches it: N broad handlers (bare except: a, except Exception: b)` and listed only
+with `--broad`; so is a built-in superclass of a project exception (`except ValueError` for `class E(ValueError)`:
+`and N handlers of a built-in superclass (ValueError)`). Only the files whose `except` lines name the exception or
+a related class are parsed (a line ending in `(` counts, for a tuple over several lines); for an exception that is not an `Exception` (a built-in such as `KeyboardInterrupt`), `except
+Exception` is not counted.
+
+**Calls with a given argument: `callers NAME --with KW[=VALUE]`** (from the source). Every call whose callee's last
+name is NAME, in the Python files whose text has the word, is sorted into: passes it (`KW=value`, or `by position N
+(from the definition path:line)` when the name has one function definition whose positional parameters hold KW),
+cannot tell (`**kwargs`, `*args`, or `KW=expr` that is not a literal when VALUE is given), or filtered out (no KW,
+or another literal value). VALUE matches the literal as written (`True`, `'a'`, `3`) or its text. The first line
+gives all three counts (`2 calls of prepare pass sprinklers=True: 3 filtered out (…), 2 cannot tell (…)`); with none
+passing it, a last line says how many calls in how many files were looked at, and a KW the one definition lacks is
+said. `--outside` applies; `--path` picks the definition.
+
+**Filtering a table by verb and column: `table T --verb VERB --column COL`.** The facts keep, per table, kind and
+symbol, the first SQL statement as evidence, cut at 120 characters; the filters read that and nothing else (no
+re-reading of the source). A row is left out when its statement starts with another verb of the closed list
+(`SELECT INSERT UPDATE DELETE REPLACE MERGE CREATE ALTER DROP`), or when the column is not in a statement shorter
+than the cut; it stays, marked `(cannot tell: …)`, when the statement starts with something else (`WITH`, an ORM
+row) or was cut before the column could appear. The first line counts the rows left out.
 
 **Literal roles at question time.** A plain string the facts index does not hold is labelled from its parent node:
 `conditional expression`, `compares`, `subscript key`, `default value`, `return value`, `match`, `set member`, `list
@@ -507,7 +557,10 @@ of the file); patch output of `git diff` or `git show` (unless `--stat`, `--name
 `git log -p`/`-L`, `git format-patch --stdout` (a search of the project); `find … -exec cat` and `xargs cat` (a search of
 find's paths, or of the project). Outside a pipe nothing changes: `grep`, `egrep` and `fgrep` with no operand read
 their input but stay a search of the project, and `rg`, `ag` and `ack` search the working folder. An input
-redirect (`grep name < src/m.py`, `<<<`) is not a pipe.
+redirect (`grep name < src/m.py`, `<<<`) is not a pipe. An **inverted** match on a pipe (`-v`, `--invert-match`, in
+any flag cluster) prints the input minus some lines, so it shows no more than the producer alone: the pipeline
+before it is judged as if it ran alone (`git diff … | grep -v X` as `git diff …`, allowed; `cat F | grep -v X` by
+the read rule of F). With a file operand or a recursive flag it is a search as before.
 
 **Switched on.** The guard hook may be installed at user level, so it runs before tool calls in every repository on
 the machine. It refuses (or advises) only in a worktree where Ananke is switched on; one function decides
@@ -707,7 +760,9 @@ uses the same rule, which fixes hooks installed from a linked worktree that git 
 
 ### 3.4 Tool server additions
 
-Read-only: `ananke.context.literal`, `.constant`, `.table`, `.config`, `.tests`, `.ask`, `.miss`, `.usage`;
+Read-only: `ananke.context.literal`, `.constant`, `.table` (`verb`, `column`), `.config`, `.tests`, `.attribute`
+(`name`, `class`, `path`), `.handlers` (`exception`, `path`, `broad`), `.ask`, `.miss`, `.usage`, and `with` on the
+existing `.callers`;
 `ananke.work.plan`, `.list`, `.check`. Mutation (only with `serve-mcp --allow-mutations`): `ananke.work.claim`,
 `.release`, `.handover`. Existing tools unchanged. Both the JSON-RPC server and the older action protocol list and
 gate them. `ananke.work.plan` takes `tasks` as JSON text or a file inside the project and never writes the board.
@@ -880,6 +935,20 @@ this page on commit `af1a7c1` at load 16; the others on commits `4e0dd5f` (cache
 - A search reading a pipe is allowed after any producer outside the closed list, also one that prints a file
   (`sort F`, `diff A B`, `strings F`); of several files given to `cat` only the first is judged, and in a worktree
   with no graph yet `cat F | grep NAME` is asked once like any bare-name search, not judged by the read rule.
+- `attribute`, `handlers` and `callers --with` read Python files only, at most 200 files whose text has the word,
+  at question time (not graph edges or facts). `attribute` does not follow a value through a local variable,
+  `**kwargs`, `vars()` or `__dict__`, a class-body write inside `if`, or nested classes. `handlers` takes the
+  relation of a project class from its `class X(…)` line and the graph; a base imported under another name, a
+  dynamic tuple (`except ERRORS:`) and `except*` groups are read by name only, and broad handlers are counted from
+  the text (`except (Exception, X)` with Exception later in the tuple is not counted). `callers --with` matches the
+  callee by its last name, so a method of another class with that name counts; a keyword is matched by position
+  only when the name has exactly one definition, and otherwise the filtered-out calls that pass arguments by
+  position are counted in a line of their own (`N of the calls filtered out pass arguments by position, not
+  matched …`).
+- `table --verb/--column` reads the evidence the facts keep: one statement per table, kind and symbol, cut at 120
+  characters; a second statement of the same kind in the same symbol is not seen.
+- An inverted pipe search is judged by its producers alone; a producer outside the guard's rules (`sort F`) is
+  allowed, as for any pipe search.
 - The ledger counts what passes through hooks; sessions without hooks are invisible to it.
 - Four of the five hook adapters rest on unverified notes (§3.2); none was run against a live client.
 - Not examined in the build: Windows (link checks are skipped there), repositories with submodules or sparse

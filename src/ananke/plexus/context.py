@@ -888,6 +888,7 @@ def callers(
         sites = lookup.attribute_sites(root, name, graph, defined=sorted({n.path for n in found}))
         extra = [
             f"{s.path}:{s.line} {s.symbol or '(module level)'} ({s.how}, {s.receiver})"
+            + (f" [{s.side}]" if s.side else "")
             for s in sites
             if s.certain and f"{s.path}:{s.line}" not in seen and not _left_out(s.path, away)
         ]

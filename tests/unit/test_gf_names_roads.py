@@ -47,12 +47,14 @@ BUILDS: dict[str, list[str]] = {
     "config": ["LARDER_DB_URL"],
     "tests": ["price_order"],
     "benchmark": [],
+    "handlers": ["ValueError"],
 }
 # ``ananke context CMD`` that answers without keeping a graph, and why: not held to leave names.txt.
 WITHOUT_GRAPH: dict[str, str] = {
     "literal": "reads the per-file facts (facts.json), never the graph",
     "constant": "reads the per-file facts (facts.json), never the graph",
     "table": "reads the per-file facts (facts.json), never the graph",
+    "attribute": "parses the Python files whose text has the word, never the graph",
     "refs": "builds the graph in memory through editing.references, which promises to write nothing",
     "replace": "as refs (dry run unless --write)",
     "insert": "as refs (dry run unless --write)",
@@ -81,6 +83,8 @@ TOOLS: dict[str, dict[str, object] | None] = {
     "table": None,
     "config": {"key": "LARDER_DB_URL"},
     "tests": {"target": "price_order"},
+    "handlers": {"exception": "ValueError"},
+    "attribute": None,
     "ask": {"question": "which code prices an order"},
     "miss": None,
     "usage": None,
@@ -169,7 +173,7 @@ def test_every_context_command_is_listed() -> None:
 
 def test_the_guards_graph_commands_all_build() -> None:
     """A command the guard counts as a graph call builds the graph (and leaves names.txt) or reads the facts."""
-    assert set(GRAPH_COMMANDS) <= set(BUILDS) | {"literal", "constant", "table"}
+    assert set(GRAPH_COMMANDS) <= set(BUILDS) | {"literal", "constant", "table", "attribute"}
 
 
 @pytest.mark.parametrize("command", sorted(BUILDS))

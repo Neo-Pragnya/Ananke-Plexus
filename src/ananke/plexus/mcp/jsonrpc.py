@@ -81,8 +81,8 @@ TOOL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
         _obj({"name": _S, "path": _S}, ["name"]),
     ),
     "ananke.context.callers": (
-        "What calls a symbol, and text matches not resolved.",
-        _obj({"name": _S, "path": _S}, ["name"]),
+        "What calls a symbol, and text matches not resolved; with: only calls passing KW or KW=VALUE.",
+        _obj({"name": _S, "path": _S, "with": _S}, ["name"]),
     ),
     "ananke.context.literal": (
         "Code that raises, compares, passes or registers a string (error reason, event type).",
@@ -102,8 +102,22 @@ TOOL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
     "ananke.context.table": (
         "Code that reads and writes a SQL table, with evidence; mode writes or reads keeps one kind.",
         _obj(
-            {"name": _S, "mode": {"type": "string", "enum": ["both", "writes", "reads"]}}, ["name"]
+            {
+                "name": _S,
+                "mode": {"type": "string", "enum": ["both", "writes", "reads"]},
+                "verb": _S,
+                "column": _S,
+            },
+            ["name"],
         ),
+    ),
+    "ananke.context.attribute": (
+        "Where an attribute gets its value: assignments, the default, reads; class narrows.",
+        _obj({"name": _S, "class": _S, "path": _S}, ["name"]),
+    ),
+    "ananke.context.handlers": (
+        "Which except clauses catch an exception and what each does; broad adds bare except.",
+        _obj({"exception": _S, "path": _S, "broad": {"type": "boolean"}}, ["exception"]),
     ),
     "ananke.context.config": (
         "Code that reads a config key or environment variable.",

@@ -16,6 +16,8 @@ GRAPH_FIRST_READ_ONLY_TOOLS = frozenset(
         "ananke.context.table",
         "ananke.context.config",
         "ananke.context.tests",
+        "ananke.context.attribute",
+        "ananke.context.handlers",
         "ananke.context.ask",
         "ananke.context.miss",
         "ananke.context.usage",
@@ -61,9 +63,11 @@ def _context_tool(root: Path, name: str, args: dict[str, object]) -> dict[str, o
             text = str(outline(root, str(args.get("path", "")))["text"])
         elif name == "symbol":
             text = str(symbol(root, str(args.get("name", "")), path=path)["text"])
+        elif name == "callers" and args.get("with"):
+            return _question_tool(root, name, args, path)
         elif name == "callers":
             text = str(callers(root, str(args.get("name", "")), path=path)["text"])
-        elif name in ("literal", "constant", "table", "config", "tests"):
+        elif name in ("literal", "constant", "table", "config", "tests", "attribute", "handlers"):
             return _question_tool(root, name, args, path)
         elif name == "ask":
             text = _ask_tool(root, args)
@@ -108,8 +112,9 @@ def _opt(args: dict[str, object], key: str) -> str | None:
 def _question_tool(
     root: Path, name: str, args: dict[str, object], path: str | None
 ) -> dict[str, object]:
-    """``ananke.context.literal|constant|table|config|tests`` (graph-first.md §2.1)."""
-    from ananke.plexus import questions
+    """``ananke.context.literal|constant|table|config|tests|attribute|handlers``, ``callers`` with ``with``
+    (graph-first.md §2.1)."""
+    from ananke.plexus import questions, shapes
 
     if name == "literal":
         match = str(args.get("match", "contains"))
@@ -123,8 +128,21 @@ def _question_tool(
     elif name == "table":
         mode = args.get("mode", "both")
         result = questions.table(
-            root, str(args.get("name", "")), mode=mode if mode in ("writes", "reads") else "both"
+            root,
+            str(args.get("name", "")),
+            mode=mode if mode in ("writes", "reads") else "both",
+            verb=_opt(args, "verb"),
+            column=_opt(args, "column"),
         )
+    elif name == "attribute":
+        result = shapes.attribute(
+            root, str(args.get("name", "")), cls=_opt(args, "class"), path=path
+        )
+    elif name == "handlers":
+        exc = str(args.get("exception", ""))
+        result = shapes.handlers(root, exc, path=path, broad=bool(args.get("broad")))
+    elif name == "callers":
+        result = shapes.keyword_calls(root, str(args.get("name", "")), str(args["with"]), path=path)
     elif name == "config":
         result = questions.config(root, str(args.get("key", "")))
     else:
