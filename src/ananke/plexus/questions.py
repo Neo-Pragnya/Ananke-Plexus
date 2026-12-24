@@ -470,6 +470,35 @@ def _fixed_parts(node: ast.AST) -> tuple[str, list[str]] | None:
     return None
 
 
+# Roles a plain string has when it is used as code but the facts index does not hold it: the parent node's type, in
+# this order. Closed list; any other parent gives "string" (still a row, never dropped). A bare string statement
+# (a docstring) is not code: it stays a text mention, like a comment.
+_CODE_ROLES: tuple[tuple[type[ast.AST], str], ...] = (
+    (ast.IfExp, "conditional expression"),
+    (ast.Compare, "compares"),
+    (ast.arguments, "default value"),
+    (ast.Return, "return value"),
+    (ast.MatchValue, "match"),
+    (ast.Set, "set member"),
+    (ast.List, "list member"),
+    (ast.Tuple, "list member"),
+    (ast.Call, "argument"),
+)
+_BUILT_PARENTS = (ast.JoinedStr, ast.FormattedValue, ast.BinOp, ast.Attribute)
+
+
+def _code_role(node: ast.AST, parent: ast.AST) -> str | None:
+    if isinstance(parent, (ast.Expr, *_BUILT_PARENTS)):
+        return None
+    if isinstance(parent, ast.Subscript):
+        return "subscript key" if parent.slice is node else "string"
+    if isinstance(parent, ast.Dict):
+        return "dict key" if any(k is node for k in parent.keys) else "dict value"
+    if isinstance(parent, ast.keyword):
+        return f"keyword:{parent.arg}" if parent.arg else "argument"
+    return next((role for kind, role in _CODE_ROLES if isinstance(parent, kind)), "string")
+
+
 def _fragment_rows(
     root: Path, query: str, match: LiteralMatch, mentions: list[str]
 ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -484,8 +513,12 @@ def _fragment_rows(
     rows: dict[tuple[str, int], dict[str, Any]] = {}
     for rel in sorted(by_file)[: MAX_ROWS * 4]:
         for _, tree, where in _trees(root, rel):
-            for node, symbol, _cls, _parent in walk_named(tree):
+            for node, symbol, _cls, parent in walk_named(tree):
                 built = _fixed_parts(node)
+                whole = isinstance(node, ast.Constant) and isinstance(node.value, str)
+                if whole:
+                    role = _code_role(node, parent)
+                    built = (role, [node.value]) if role else None
                 if built is None or not hasattr(node, "lineno"):
                     continue
                 start = where[node.lineno - 1] if where else node.lineno
@@ -497,7 +530,7 @@ def _fragment_rows(
                 for line in sorted(
                     n for n in by_file[rel] if start <= n <= end and (rel, n) not in rows
                 ):
-                    loose: LiteralMatch = "exact" if match == "exact" else "contains"
+                    loose: LiteralMatch = match if whole or match == "exact" else "contains"
                     part = next(
                         (p for p in built[1] if _quality(p, query, loose) is not None), None
                     )
@@ -510,6 +543,15 @@ def _fragment_rows(
     return ordered, [
         m for m in mentions if tuple(m.rsplit(":", 1)) not in {(p, str(n)) for p, n in rows}
     ]
+
+
+_OTHER_SOURCE = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".rs")
+
+
+def doc_search(text: str) -> str:
+    """The plain search for ``text`` kept to documents, in a form the guard allows (an include filter)."""
+    quoted = "'" + text.replace("'", "'\\''") + "'"
+    return f"grep -rn -F {quoted} --include='*.md' ."
 
 
 def literal(
@@ -526,6 +568,12 @@ def literal(
     scope = _under(root, path)
     index = _index(root)
     rows, places = _literal_rows(index, lambda found: _quality(found, query, match), scope)
+    from ananke.plexus.lookup import held_by_constants
+
+    held = held_by_constants(index.files, query) if not _is_words(query) else []
+    places |= {
+        (r, n) for _, _, n, r in held
+    }  # a constant's member is said once, as "also a member of"
     how: str = match
     if not rows and match == "contains" and _is_words(query):
         wanted = {w.lower() for w in _QUERY_WORD.findall(query) if _stem(w) not in _STOP}
@@ -553,9 +601,6 @@ def literal(
         lines.append(f"... and {len(rows) - MAX_ROWS} more (narrow with --path or --exact)")
     if not rows:
         lines.append(f'no code raises, compares, passes or registers "{query}"')
-    from ananke.plexus.lookup import held_by_constants
-
-    held = held_by_constants(index.files, query) if not _is_words(query) else []
     for how, name, line, rel in held[:MAX_ROWS]:
         lines.append(
             f"also {'the value' if how == 'value' else 'a member'} of constant {name} ({rel}:{line}): "
@@ -567,6 +612,14 @@ def literal(
         if (m.rsplit(":", 1)[0], int(m.rsplit(":", 1)[1])) not in {(r, n) for _, _, n, r in held}
     ]
     lines += _render_mentions(mentions, f'"{query}"')
+    other = sum(m.rsplit(":", 1)[0].endswith(_OTHER_SOURCE) for m in mentions)
+    if other:
+        lines.append(f"{other} of the mentions are in JavaScript, TypeScript or Rust files: text only (roles are "
+                     "read for Python only)")  # fmt: skip
+    if _is_words(query) or not (rows or mentions or held):  # a phrase is not searched as text above
+        lines.append(
+            f"comments and documents are not indexed; to search them (allowed): {doc_search(query)}"
+        )
     return _finish(
         root,
         lines,
@@ -1119,6 +1172,46 @@ class _Tests:
             n.path for n in graph.nodes if n.kind == "file" and is_test_path(n.path)
         )
         self._texts: dict[str, list[str]] = {}
+        self.by_place = {
+            (n.path, n.name): n.node_id for n in graph.nodes if n.kind in _SYMBOL_KINDS
+        }
+        self.namesakes: dict[str, int] = {}
+        for node in graph.nodes:
+            if node.kind in _SYMBOL_KINDS:
+                short = node.name.rsplit(".", 1)[-1]
+                self.namesakes[short] = self.namesakes.get(short, 0) + 1
+        self.skipped = 0  # name mentions not counted (see ``walk``)
+        self._imports: dict[str, list[str]] = {}
+        from ananke.plexus.reach import Fixtures
+
+        self.fixtures = Fixtures(index.root, self.test_files)
+        for (rel, name), (line, _params) in self.fixtures.params.items():
+            asker = self.by_place.get((rel, name))
+            if asker is None:
+                continue
+            requested = [f for _, f in self.fixtures.requested(rel, name) if f is not None]
+            autouse = (
+                self.fixtures.autouse(rel) if name.rsplit(".", 1)[-1].startswith("test") else []
+            )
+            for fixture, kind in [(f, "fixture") for f in requested] + [
+                (f, "autouse") for f in autouse
+            ]:
+                giver = self.by_place.get((fixture.path, fixture.name))
+                if giver is not None and giver != asker:
+                    self.callers.setdefault(giver, []).append((asker, f"{rel}:{line}", kind))
+
+    def imports_module(self, rel: str, target: str) -> bool:
+        """Whether test file ``rel`` imports the module of the file ``target`` (or a name from it)."""
+        from ananke.plexus.lookup import _aliases, _tree, in_module
+
+        if rel not in self._imports:
+            tree = _tree(self.index.root, rel)
+            self._imports[rel] = list(_aliases(tree, rel).values()) if tree is not None else []
+        return any(
+            in_module(target, dotted.split(".")[:cut])
+            for dotted in self._imports[rel]
+            for cut in range(1, dotted.count(".") + 2)
+        )
 
     def lines_of(self, rel: str) -> list[str]:
         if rel not in self._texts:
@@ -1185,6 +1278,15 @@ class _Tests:
                     continue
                 if node.metadata.get("line") == line and self.short(node.node_id) == word:
                     continue  # its own definition
+                meant = self.nodes.get(names[word])
+                if (  # a name defined twice counts only where its module is imported
+                    word not in names_now
+                    and meant is not None
+                    and self.namesakes.get(word, 0) > 1
+                    and not self.imports_module(rel, meant.path)
+                ):
+                    self.skipped += 1
+                    continue
                 seen[node.node_id] = _Reach(level, names[word], "by name", f"{rel}:{line}")
                 new.append(node.node_id)
             frontier, names_now = new, {}
@@ -1256,6 +1358,11 @@ def _test_targets(
     return ids, stand_ins, label
 
 
+def _place(walker: _Tests, node_id: str) -> str:
+    node = walker.nodes[node_id]
+    return f"{node.path}:{_int(node.metadata.get('line'))}"
+
+
 def _constant_stand_ins(
     index: _Index, walker: _Tests, found: list[_Def], defs: dict[str, list[_Def]]
 ) -> dict[str, str]:
@@ -1263,10 +1370,11 @@ def _constant_stand_ins(
     return {name: f"constant:{found[0].path}:{name}"}
 
 
-def tests(root: Path, target: str, *, depth: int = 2) -> dict[str, Any]:
-    """``context tests NAME|FILE [--depth 2]``: test functions that reach the symbol or file through calls/imports,
-    nearest first, with the chain."""
-    from ananke.plexus.context import ContextError
+def tests(root: Path, target: str, *, depth: int = 2, path: str | None = None) -> dict[str, Any]:
+    """``context tests NAME|FILE [--path FILE] [--depth 2]``: test functions and fixtures that reach the symbol or
+    file through resolved calls, a fixture they request (by parameter name, or autouse) or a helper, nearest first,
+    with the fixtures in force. A name mention counts only where the name is unique or its module is imported."""
+    from ananke.plexus.context import ContextError, _inside
 
     root = _root(root)
     query = _query(target, "symbol, file or constant")
@@ -1275,6 +1383,23 @@ def tests(root: Path, target: str, *, depth: int = 2) -> dict[str, Any]:
     index = _index(root)
     walker = _Tests(index)
     ids, stand_ins, label = _test_targets(index, walker, query)
+    notes: list[str] = []
+    if path and ids:
+        rel = _inside(root, path)
+        kept = [i for i in ids if walker.nodes[i].path == rel]
+        if not kept:
+            listed = ", ".join(f"{walker.nodes[i].name} ({_place(walker, i)})" for i in ids[:6])
+            lines = [f"no symbol named {query} in {rel}; defined at: {listed}"]
+            return _finish(root, lines, [], {"found": False, "query": query, "rows": []})
+        ids, label = kept, f"{query} in {rel}"
+    named = [i for i in ids if not i.startswith("file:")]
+    if len(named) > 1 and not query.endswith(".py") and "/" not in query and label == query:
+        listed = ", ".join(f"{walker.nodes[i].name} ({_place(walker, i)})" for i in named[:6])
+        notes.append(f"{query} is ambiguous: {len(named)} definitions: {listed}" + (" ..." if len(named) > 6 else "")
+                     + "; rows reach any of them (narrow with --path FILE or Class.name)")  # fmt: skip
+    if any(not walker.nodes[i].path.endswith(".py") for i in ids):
+        notes.append("fixtures are read for Python tests only; for other languages rows come from resolved calls "
+                     "and name mentions")  # fmt: skip
     if not ids and not stand_ins:
         lines = [f"no symbol, file or constant named {query}"]
         return _finish(root, lines, [], {"found": False, "query": query, "rows": []})
@@ -1289,6 +1414,10 @@ def tests(root: Path, target: str, *, depth: int = 2) -> dict[str, Any]:
         if node is None or not node.path or not is_test_path(node.path) or node.kind == "file":
             continue
         line = reach.where.rpartition(":")[2]
+        parent = walker.short(reach.parent) if reach.parent else ""
+        through = {"fixture": "fixture", "autouse": "autouse fixture", "calls": "helper",
+                   "inherits": "subclass", "uses": "user"}.get(reach.role, reach.role)  # fmt: skip
+        fixtures = walker.fixtures.requested(node.path, node.name)
         rows.append(
             {
                 "symbol": node.name,
@@ -1297,19 +1426,60 @@ def tests(root: Path, target: str, *, depth: int = 2) -> dict[str, Any]:
                 "role": "is a test" if reach.depth == 0 else reach.role,
                 "depth": reach.depth,
                 "chain": walker.chain(seen, node_id),
+                "fixture": walker.fixtures.is_fixture(node.path, node.name),
+                "through": f"through {through} {parent}" if reach.depth >= 2 else "",
+                "fixtures": [f"{n}" for n, _ in fixtures],
+                "_fixtures": fixtures,
             }
         )
     rank = {"is a test": 0, "calls": 1, "inherits": 1, "uses": 1, "by name": 2}
     rows.sort(key=lambda r: (r["depth"], rank.get(r["role"], 3), r["path"], r["line"]))
+    from ananke.plexus.reach import fixture_label
+
     shown = rows[:MAX_ROWS]
-    lines = [f"tests reaching {label} (depth {depth}): {len(rows)}"]
+    lines = [f"tests reaching {label} (depth {depth}): {len(rows)}", *notes]
     for row in shown:
-        hops = "" if row["depth"] < 2 else f"  via {' -> '.join(row['chain'][1:])}"
-        lines.append(f"{_where(row)} {row['symbol']}  {row['role']}{hops}")
+        role = {"fixture": "requests it (fixture)", "autouse": "autouse fixture in force"}.get(
+            row["role"], row["role"]
+        )
+        role = row["through"] if row["through"] else role
+        hops = "" if row["depth"] < 3 else f"  via {' -> '.join(row['chain'][1:])}"
+        row["_given"] = row.pop("_fixtures")
+        given = [fixture_label(f, n) for n, f in row["_given"]]
+        held = (
+            f"  [fixtures: {', '.join(given[:4])}{' ...' if len(given) > 4 else ''}]"
+            if given
+            else ""
+        )
+        lines.append(
+            f"{_where(row)} {row['symbol']}  {'fixture, ' if row['fixture'] else ''}{role}{hops}{held}"
+        )
+    for row in rows[MAX_ROWS:]:
+        row.pop("_fixtures", None)
+    star = any(f is None for r in shown for _, f in r.pop("_given", []))
     if len(rows) > MAX_ROWS:
         lines.append(f"... and {len(rows) - MAX_ROWS} more")
+    autouse: dict[str, list[str]] = {}
+    for rel in sorted(
+        {r["path"] for r in shown if r["symbol"].rsplit(".", 1)[-1].startswith("test")}
+    ):
+        found = ", ".join(fixture_label(f, f.name) for f in walker.fixtures.autouse(rel))
+        if found:
+            autouse.setdefault(found, []).append(rel)
+    lines += [
+        f"autouse fixtures in force in {', '.join(files)}: {found}"
+        for found, files in autouse.items()
+    ]
+    if star:
+        lines.append("* not defined in this project (pytest's own or a plugin's)")
+    if walker.skipped:
+        noun = "mention" if walker.skipped == 1 else "mentions"
+        lines.append(f"{walker.skipped} name {noun} in test files not counted: the name is defined more than "
+                     "once and those files do not import its module")  # fmt: skip
     if not rows:
-        lines.append(f"no test reaches {label} within {depth} calls")
+        lines.append(f"no test reaches {label} within {depth} calls (looked at: resolved calls, fixtures by "
+                     "parameter name and autouse, and name mentions where the name is unique or its module is "
+                     "imported)")  # fmt: skip
     return _finish(
         root,
         lines,

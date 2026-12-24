@@ -664,7 +664,7 @@ def _symbol_elsewhere(
 
 
 def _callers_elsewhere(
-    root: Path, graph: GraphSnapshot, name: str, rel: str | None
+    root: Path, graph: GraphSnapshot, name: str, rel: str | None, away: str | None = None
 ) -> dict[str, Any]:
     """``callers`` for a module constant (its users, from the facts), another module-level name or a nested
     function (its mentions, labelled unresolved), else an error that says what the name is."""
@@ -733,7 +733,12 @@ def _callers_elsewhere(
         defined = sorted({n.path for n in _matches(graph, name, None)}) if rel else []
         if defined:
             return _uses_in(root, graph, name, rel or "", defined)
-        return _attribute_answer(root, graph, name, rel)
+        from ananke.plexus import reach
+
+        bound = reach.import_uses(root, graph, name, rel, outside=away, limit=MAX_MENTIONS)
+        if bound is not None:  # a name from outside the project, a builtin, or a module
+            return bound
+        return _attribute_answer(root, graph, name, rel, away)
     rows = []
     total = 0
     for place in inner[:MAX_BODIES]:
@@ -765,7 +770,7 @@ def _callers_elsewhere(
 
 
 def _attribute_answer(
-    root: Path, graph: GraphSnapshot, name: str, rel: str | None
+    root: Path, graph: GraphSnapshot, name: str, rel: str | None, away: str | None = None
 ) -> dict[str, Any]:
     """``symbol``/``callers`` for an attribute (``self.attr``, ``Class.attr``, ``mod.attr``): where it is written,
     cleared, read and called, from the source; receivers of unknown type as possible. No site: not found."""
@@ -773,6 +778,7 @@ def _attribute_answer(
 
     short = name.rsplit(".", 1)[-1]
     sites = lookup.attribute_sites(root, name, graph, files=[rel] if rel else None)
+    sites = [s for s in sites if not _left_out(s.path, away)]
     if not sites:
         raise _not_found(root, name, rel, graph)
     sure = sum(s.certain for s in sites)
@@ -784,7 +790,7 @@ def _attribute_answer(
     possible, other = lookup.split_mentions(
         root, short, {f"{s.path}:{s.line}" for s in sites}, methods=False
     )
-    rest = possible + other
+    rest = [m for m in possible + other if not _left_out(m, away)]
     if rest:
         noun = "mention" if len(rest) == 1 else "mentions"
         rows += [f"{len(rest)} other {noun} of {short}, text only:", *rest[:MAX_MENTIONS]]
@@ -797,6 +803,7 @@ def _attribute_answer(
         "attribute_sites": sure,
         "other_mentions": len(sites) - sure,
         "possible_calls": 0,
+        "outside_applied": True,
         "text": "\n".join(rows) + "\n",
     }
 
@@ -834,7 +841,17 @@ def _uses_in(
     }
 
 
-def callers(root: Path, name: str, *, path: str | None = None) -> dict[str, Any]:
+def _left_out(where: str, outside: str | None) -> bool:
+    """Whether a ``path:line ...`` row lies in ``outside`` (a file, or a folder and everything under it)."""
+    if not outside:
+        return False
+    rel = where.split(":", 1)[0]
+    return rel == outside or rel.startswith(outside.rstrip("/") + "/")
+
+
+def callers(
+    root: Path, name: str, *, path: str | None = None, outside: str | None = None
+) -> dict[str, Any]:
     """What calls or inherits from a symbol, plus text matches the graph couldn't resolve, so a dynamic use isn't missed.
 
     Mentions are split: possible calls (``.name(`` in code, through an object whose type the graph does not know)
@@ -844,13 +861,21 @@ def callers(root: Path, name: str, *, path: str | None = None) -> dict[str, Any]
 
     root = root.resolve()
     rel = _inside(root, path) if path else None
+    away = _inside(root, outside) if outside else None
     graph = fresh_graph(root)
     found = _matches(graph, name, rel)
     if not found:
-        return _callers_elsewhere(root, graph, name, rel)
+        answer = _callers_elsewhere(root, graph, name, rel, away)
+        return _say_outside(answer, away)
     ids = {n.node_id for n in found}
     edges = sorted(
-        (e for e in graph.edges if e.target in ids and e.kind in ("calls", "inherits")),
+        (
+            e
+            for e in graph.edges
+            if e.target in ids
+            and e.kind in ("calls", "inherits")
+            and not _left_out(e.source_location, away)
+        ),
         key=lambda e: (e.source_location, e.source),
     )
     resolved = [f"{e.source_location} {e.source.split(':', 2)[-1]} ({e.kind})" for e in edges]
@@ -864,10 +889,12 @@ def callers(root: Path, name: str, *, path: str | None = None) -> dict[str, Any]
         extra = [
             f"{s.path}:{s.line} {s.symbol or '(module level)'} ({s.how}, {s.receiver})"
             for s in sites
-            if s.certain and f"{s.path}:{s.line}" not in seen
+            if s.certain and f"{s.path}:{s.line}" not in seen and not _left_out(s.path, away)
         ]
         seen |= {row.split(" ", 1)[0] for row in extra}
     possible, other = lookup.split_mentions(root, short, seen, methods=methods)
+    possible = [m for m in possible if not _left_out(m, away)]
+    other = [m for m in other if not _left_out(m, away)]
     registered = lookup.registrations(root, short) if not edges else []
     if edges:
         rows = [f"{len(edges)} resolved, from the code graph:", *resolved]
@@ -917,14 +944,33 @@ def callers(root: Path, name: str, *, path: str | None = None) -> dict[str, Any]
     hidden = max(0, len(possible) - MAX_MENTIONS) + max(0, len(other) - room)
     if hidden:
         rows.append(f"... and {hidden} more: git grep -n -w {short}")
-    return {
-        "name": name,
-        "resolved": len(edges),
-        "source_uses": len(extra),
-        "other_mentions": len(possible) + len(other),
-        "possible_calls": len(possible),
-        "text": "\n".join(rows) + "\n",
-    }
+    return _say_outside(
+        {
+            "name": name,
+            "resolved": len(edges),
+            "source_uses": len(extra),
+            "other_mentions": len(possible) + len(other),
+            "possible_calls": len(possible),
+            "outside_applied": True,
+            "text": "\n".join(rows) + "\n",
+        },
+        away,
+    )
+
+
+def _say_outside(answer: dict[str, Any], away: str | None) -> dict[str, Any]:
+    """Every row of the answer that lies in ``away`` is left out; the answer says so in its first line."""
+    if not away:
+        return answer
+    text = answer["text"]
+    if not answer.get(
+        "outside_applied"
+    ):  # an answer kind the filter does not reach: say so, never hide it
+        return {
+            **answer,
+            "text": f"(--outside {away} is not applied to this kind of answer)\n{text}",
+        }
+    return {**answer, "outside": away, "text": f"(rows in {away} left out: --outside)\n{text}"}
 
 
 def _tool(command: str) -> str | None:

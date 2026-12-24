@@ -191,7 +191,7 @@ statuses: **0** done, **1** an outcome a script must detect (named per command),
 | `context constant NAME [--path P] [--candidates] [--json]` | where an upper-case module name is defined and what it holds, its members, who uses it (resolved), text mentions; with `--candidates`, strings of the members' shape in the definition's top folder that it does not list (and whether another constant lists them) | no such constant |
 | `context table NAME [--writes\|--reads] [--json]` | code that writes and reads the SQL table, with the SQL as evidence (writers and readers alternate; `--writes` or `--reads` shows one kind) | no such table, or none of the kind asked |
 | `context config KEY [--json]` | code that reads the config key or environment variable, then the code that calls those readers | nothing found |
-| `context tests NAME\|FILE [--depth 2] [--json]` | test functions that reach the symbol or file through resolved calls or by-name uses in test files, nearest first, with `depth` and the chain | no test reaches it |
+| `context tests NAME\|FILE [--path FILE] [--depth 2] [--json]` | test functions and fixtures that reach the symbol or file through resolved calls, a fixture they request or a helper, or by-name uses in test files, nearest first, with `depth`, the chain and the fixtures in force (below) | no test reaches it |
 | `context outline FILE [--rev REV]`, `context symbol NAME [--path P] [--rev REV]` | as before; with `--rev`, the file or symbol as it is at that commit (below); a Python file holding merge conflict markers gives each side (below) | — (not found: exit 2, as before) |
 | `context ask QUESTION [--seed NAME\|FILE]... [--budget N] [--json]` | the best matching symbols with their source, then what calls them and what they call, within the budget (below) | no candidate |
 | `context map [--rank] [--seed ...] [--budget N]` | as before; with `--rank`, files and symbols ordered by PageRank (from the seeds, else global), and Rust crates listed | — |
@@ -240,6 +240,33 @@ receiver whose type is unknown is listed under `possible (…, not resolved …)
 `mod.func(...)`, a second call from a caller the graph already lists, the import line, a monkeypatch — and
 `callers NAME --path FILE` where FILE uses but does not define NAME gives the import and the uses in FILE (a plain
 `NAME` with no import there is possible).
+
+**Tests, fixtures and outside calls** (from the source, at question time). `tests` links a test (or fixture) to
+each fixture it requests by parameter name, found by pytest's rule (its own module, then the `conftest.py` files from
+its folder up to the root), and to every autouse fixture in force there. A fixture is a function decorated with a
+name whose last part is `fixture` or `yield_fixture` (closed list; `pytest.fixture(autouse=True)` included). Rows say
+`fixture, calls`, `through fixture F`, `through autouse fixture F` or `through helper H` (one level at the default
+depth 2); each test lists the fixtures it requests (`name (path:line)`, or `name*` for pytest's own or a plugin's)
+and a footer the autouse fixtures in force per file. A by-name mention counts only when the name is defined once in
+the project or the test file imports its module; the others are counted in one line. `--path FILE` keeps the
+definition in FILE; several definitions without it are said (`NAME is ambiguous: N definitions: …`). Nothing found
+says what was looked at.
+
+`callers NAME [--path FILE]` for a name the graph does not hold as a symbol reads import bindings: `import json` then
+`json.loads(`, `from json import loads` then `loads(`, aliases of both, a builtin called by its bare name (`int`)
+unless the module binds that name, and a module itself (`callers firing --path tests/test_x.py`: its import lines
+and the uses through it). Each use has its enclosing symbol; the heading says `defined outside this project
+(standard library)`, `(a dependency or another installed module)`, `a builtin`, or `a module of this project`.
+Python files only; on another file the answer says so. `callers … --outside PATH` leaves out every row in that file
+or folder (resolved callers, uses, attribute sites, mentions) and says so in its first line; answer kinds it does not
+reach (constants, module-level values, nested functions, files with conflict markers) say that instead.
+
+**Literal roles at question time.** A plain string the facts index does not hold is labelled from its parent node:
+`conditional expression`, `compares`, `subscript key`, `default value`, `return value`, `match`, `set member`, `list
+member`, `dict key`, `dict value`, `argument`, `keyword:NAME` (closed list); any other place is `string`, still a row.
+A docstring stays a text mention, like a comment. Comments and documents are not indexed: a `literal` answer for
+words, or one that found nothing, ends with the plain search for documents in a form the guard allows (`grep -rn -F
+'TEXT' --include='*.md' .`); for a single word, document lines are among its text mentions.
 
 **Built strings.** `literal` also finds its text in the fixed part of a string built at run time and names the
 enclosing symbol: `f-string part`, `concatenation part` (`"a" + x + "b"`), `format template` (`"…".format(…)`),
@@ -803,7 +830,12 @@ this page on commit `af1a7c1` at load 16; the others on commits `4e0dd5f` (cache
   `callers` with no resolved caller says `no caller resolved by the code graph (not proof of none)`.
 - `REG("key")(func)` is recorded as a registration (kind `call`); registrations through subscripts of a dict
   (`TABLE[key] = func` inside a function) and keys built at run time are not.
-- `literal` names constants that hold a string; a string that is only a dict key or a subscript is a text mention.
+- `literal` names constants that hold a string; strings in other places get their role at question time (§2.1)
+  among the files of the first text mentions, Python only; JavaScript, TypeScript and Rust mentions stay text.
+- `tests`: fixtures are read for Python only; a fixture defined in a class counts for its whole module; plugin fixtures are not linked;
+  `pytest_plugins` and `usefixtures` marks are not read; parametrised fixtures count as one.
+- `callers` by import binding: a local name that shadows an import or a builtin inside a function is taken as the
+  import; `importlib`, `__import__` and star imports are not followed; at most 200 files are read.
 - Who changed a name over time (history questions) is not answered by the graph; `git log -S` is the tool.
 - The planner predicts; on the private repositories measured it missed its precision and recall target. Files
   changed together are not always dependent, so recall has a ceiling below 1. Semantic conflicts between disjoint

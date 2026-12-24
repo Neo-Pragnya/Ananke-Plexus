@@ -104,6 +104,9 @@ def callers(
     name: str,
     project: Path = _PROJECT,
     path: str | None = typer.Option(None, "--path", help="Only the symbol in this file"),
+    outside: str | None = typer.Option(
+        None, "--outside", help="Leave out uses in this file or folder (its own uses, say)"
+    ),
     as_json: bool = _JSON,
 ) -> None:
     """What calls or inherits from a symbol, and text matches the graph couldn't resolve. Always current."""
@@ -111,7 +114,7 @@ def callers(
     from ananke.plexus.context import callers as run
 
     try:
-        _text(run(project, name, path=path), as_json)
+        _text(run(project, name, path=path, outside=outside), as_json)
     except ContextError as exc:
         raise _fail(exc) from exc
 
@@ -446,14 +449,15 @@ def tests(
     target: str = typer.Argument(..., help="A symbol name or a file"),
     project: Path = _PROJECT,
     depth: int = typer.Option(2, "--depth", help="Most calls or imports between test and target"),
+    path: str | None = typer.Option(None, "--path", help="Only the symbol defined in this file"),
     as_json: bool = _JSON,
 ) -> None:
-    """Tests that reach a symbol or file, nearest first, with the chain."""
+    """Tests and fixtures that reach a symbol or file, nearest first, with the fixtures in force."""
     from ananke.plexus.context import ContextError
     from ananke.plexus.questions import tests as run
 
     try:
-        result = run(project, target, depth=depth)
+        result = run(project, target, depth=depth, path=path)
     except ContextError as exc:
         raise _fail(exc) from exc
     _answer(result, as_json)

@@ -185,7 +185,8 @@ tests/test_pricing.py:13 test_order_total_sums_lines  calls
 + ananke context literal no_such_reason
 literal "no_such_reason" (contains): 0 symbols
 no code raises, compares, passes or registers "no_such_reason"
-(~40 tokens; no file to read instead)
+comments and documents are not indexed; to search them (allowed): grep -rn -F 'no_such_reason' --include='*.md' .
+(~68 tokens; no file to read instead)
 [exit 1]
 + ananke context ask 'what happens when stock runs low' --seed larder/events.py --budget 400
 # what happens when stock runs low

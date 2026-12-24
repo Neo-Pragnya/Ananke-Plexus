@@ -107,6 +107,17 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
   NAME gives the import and the uses there.
 - `literal` finds the fixed part of f-strings, concatenations, `.format` and `%` templates and names the enclosing
   symbol (roles `f-string part`, `concatenation part`, `format template`, `%-format template`).
+- **Tests and outside calls** (Python):
+  - `context tests NAME [--path FILE]`: tests and fixtures from resolved calls, through one fixture (requested by
+    parameter name, found by pytest's conftest rule, or autouse) or one helper, each with the fixtures in force; an
+    ambiguous name is said with its candidates; a by-name mention counts only for a unique name or where its module
+    is imported.
+  - `context callers NAME [--path FILE]` for a name from outside the project (`json.loads`, `loads`, `int`) or a
+    module: import lines, calls and uses resolved by import binding, marked "defined outside this project".
+  - `context callers … --outside PATH` leaves out the uses in a file or folder and says so.
+  - `literal` labels strings used as code that the facts index does not hold (conditional expression, subscript
+    key, default value, return value, set/list member, dict key/value, …; anything else `string`); for words, or
+    when nothing is found, it names the document search the guard allows (comments and documents are not indexed).
 
 ### Changed
 - `hooks install` (and the claim-check hooks) write where git reads hooks: the common git folder (also from a linked
