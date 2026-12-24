@@ -148,7 +148,8 @@ def _event(client: str, tool: str, args: Mapping[str, Any], *, cwd: str, session
         command = _command(_get(args, "command", "cmd", "script"))
         found = classify(command)
         return GuardEvent(action=found.action, path=found.path, pattern=found.pattern, command=command,
-                          graph_command=found.graph_command, target=found.target, **base)  # fmt: skip
+                          graph_command=found.graph_command, target=found.target, span=found.span,
+                          **base)  # fmt: skip
     if kind == "edit":
         text = next((v for v in args.values() if isinstance(v, str) and "*** " in v), "")
         if not path and text:

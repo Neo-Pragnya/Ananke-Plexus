@@ -97,6 +97,7 @@ class ShellAction:
     pattern: str | None = None  # search pattern, when exactly one is given
     graph_command: str | None = None  # "outline", "symbol", ... for ``ananke context ...``
     target: str | None = None  # ``--target`` of ``ananke context miss``
+    span: int | None = None  # for a ranged read: how many lines it asks for, when the command says
 
 
 _OTHER = ShellAction("other")
@@ -248,7 +249,7 @@ def _classify_words(raw: list[str], base: str | None, nxt: list[str] | None) -> 
             found = _reader(head, words[1:], base, nxt)
         elif head in _RANGED_AFTER:
             path = _last_operand(words[1:], takes_value={"-n", "-c", "--lines", "--bytes"})
-            found = ShellAction("ranged_read", path=_join(base, path)) if path else None
+            found = _head_tail(head, words[1:], _join(base, path)) if path else None
         elif head == "sed":
             found = _sed(words[1:], base)
         elif head in ("awk", "gawk"):
@@ -367,10 +368,10 @@ def _reader(
         return ShellAction("ranged_read", path=path)
     if nxt:
         nhead = posixpath.basename(nxt[0])
-        if (
-            nhead in _RANGED_AFTER
-            or (nhead == "sed" and "-n" in nxt)
-            or (nhead in ("awk", "gawk") and any(_NR.search(w) for w in nxt[1:]))
+        if nhead in _RANGED_AFTER:
+            return _head_tail(nhead, nxt[1:], path)
+        if (nhead == "sed" and "-n" in nxt) or (
+            nhead in ("awk", "gawk") and any(_NR.search(w) for w in nxt[1:])
         ):
             return ShellAction("ranged_read", path=path)
         if nhead in _SEARCHERS:
@@ -387,9 +388,24 @@ def _sed(args: list[str], base: str | None) -> ShellAction | None:
     if not ({"-n", "--quiet", "--silent"} & set(args)) or len(operands) < 2:
         return None
     parts = [p.strip() for p in operands[0].split(";") if p.strip()]
-    if parts and all(_SED_RANGE.match(p) for p in parts):
-        return ShellAction("ranged_read", path=_join(base, operands[-1]))
-    return None
+    found = [m for m in (_SED_RANGE.match(p) for p in parts) if m is not None]
+    if not parts or len(found) != len(parts):
+        return None
+    path = _join(base, operands[-1])
+    span = 0
+    for match in found:
+        first, last = match.group(1), match.group(3) or match.group(1)
+        if first == "$":
+            span += 1
+            continue
+        if last == "$":
+            return (
+                ShellAction("read", path=path)
+                if int(first) <= 1
+                else ShellAction("ranged_read", path=path)
+            )
+        span += max(0, int(last) - int(first) + 1)
+    return ShellAction("ranged_read", path=path, span=span)
 
 
 def _awk(args: list[str], base: str | None) -> ShellAction | None:
@@ -397,6 +413,44 @@ def _awk(args: list[str], base: str | None) -> ShellAction | None:
     if len(operands) >= 2 and _NR.search(operands[0]):
         return ShellAction("ranged_read", path=_join(base, operands[-1]))
     return None
+
+
+_COUNT = re.compile(r"^([+-]?)(\d+)$")
+
+
+def _head_tail(head: str, args: list[str], path: str | None) -> ShellAction:
+    """``head``/``tail`` as a ranged read with the number of lines it asks for (default 10), or a whole read:
+    ``tail -n +1`` (from the first line on) and ``head -n -K`` (all but the last K lines)."""
+    count: str | None = None
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ("-n", "--lines") and i + 1 < len(args):
+            count = args[i + 1]
+            i += 2
+            continue
+        if arg.startswith("--lines="):
+            count = arg.partition("=")[2]
+        elif arg.startswith("-n") and len(arg) > 2:
+            count = arg[2:]
+        elif re.fullmatch(r"-\d+", arg) or (head == "tail" and re.fullmatch(r"\+\d+", arg)):
+            count = arg[1:] if arg.startswith("-") else arg
+        elif arg in ("-c", "--bytes") or arg.startswith(("-c", "--bytes=")):
+            return ShellAction(
+                "ranged_read", path=path
+            )  # bytes, not lines: left as a range (a stated limit)
+        i += 1
+    found = _COUNT.match(count or "10")
+    if not found:
+        return ShellAction("ranged_read", path=path)
+    sign, number = found.group(1), int(found.group(2))
+    if head == "tail" and sign == "+":
+        return (
+            ShellAction("read", path=path) if number <= 1 else ShellAction("ranged_read", path=path)
+        )
+    if head == "head" and sign == "-":
+        return ShellAction("read", path=path)
+    return ShellAction("ranged_read", path=path, span=number)
 
 
 def _last_operand(args: list[str], *, takes_value: set[str]) -> str | None:

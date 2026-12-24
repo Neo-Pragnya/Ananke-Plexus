@@ -735,6 +735,7 @@ def _empty_state() -> dict[str, Any]:
         "files": {},
         "dirs": [],
         "trusted": False,
+        "found": "absent",
     }
 
 
@@ -775,8 +776,10 @@ def _clean_record(record: object, trusted: bool) -> dict[str, Any] | None:
     return {"written": record["written"], "before": before, "restore": clean}
 
 
-def _load_state(root: Path) -> dict[str, Any]:
-    """What enable recorded for this worktree, never raising: a missing, linked, huge or odd file reads as empty.
+def _load_state(root: Path, path: Path | None = None) -> dict[str, Any]:
+    """What enable recorded for this worktree (or in the state file ``path``), never raising: a missing, linked,
+    huge or odd file reads as empty. ``state["found"]`` says which: ``absent`` (no file), ``unreadable`` (a file
+    that is not a state of this version) or ``ok``.
 
     The file may sit inside the project (outside Git) and so be planted: nothing here trusts it beyond its shape,
     and disable acts only on the files of :func:`_allowed_files`.
@@ -785,13 +788,16 @@ def _load_state(root: Path) -> dict[str, Any]:
     import stat
 
     state = _empty_state()
-    path = _state_path(root)
+    path = _state_path(root) if path is None else path
     try:
         fd = os.open(
             path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         )
-    except OSError:
+    except FileNotFoundError:
         return state
+    except OSError:  # there but not opened (a link, no permission): not known to be absent
+        return {**state, "found": "unreadable"}
+    state["found"] = "unreadable"
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size > _STATE_MAX_BYTES:
@@ -812,6 +818,7 @@ def _load_state(root: Path) -> dict[str, Any]:
         os.close(fd)
     if not isinstance(loaded, dict) or loaded.get("version") != STATE_VERSION:
         return state
+    state["found"] = "ok"
     # a copy of earlier text is honoured only from the common git dir, in a private file of this user
     trusted = (
         _in_common_dir(root)
@@ -832,6 +839,37 @@ def _load_state(root: Path) -> dict[str, Any]:
     if isinstance(folders, list):
         state["dirs"] = [d for d in folders if isinstance(d, str) and len(d) <= 4096]
     return state
+
+
+def enable_status(root: Path) -> str:
+    """Whether ``enable`` switched this repository on: ``on`` when a state it recorded can be read, for this
+    worktree or any other worktree of the repository (``<common git dir>/ananke/enable-*.json``); ``unknown`` when a
+    state file is there but none could be read; ``off`` when there is none. Read with :func:`_load_state` only.
+    """
+    import os
+    import re
+
+    from ananke.plexus.board.store import common_dir
+
+    found = {_load_state(root)["found"]}
+    if "ok" not in found:
+        common = common_dir(root)
+        folder = None if common is None else common / "ananke"
+        pattern = re.compile(re.escape(STATE_NAME).replace(re.escape("{worktree}"), r"[^/]+"))
+        try:
+            names = (
+                sorted(os.listdir(folder)) if folder is not None and not folder.is_symlink() else []
+            )
+        except OSError:
+            names = []
+        for name in names:
+            if pattern.fullmatch(name) and folder is not None:
+                found.add(_load_state(root, folder / name)["found"])
+                if "ok" in found:
+                    break
+    if "ok" in found:
+        return "on"
+    return "unknown" if "unreadable" in found else "off"
 
 
 def _write_private(target: Path, text: str) -> None:

@@ -7,9 +7,14 @@ How the decision is reached:
 - **The repository is found from the target**, not only from the session's folder: the file read or edited, the
   folder searched, the ``--project`` of an ``ananke`` command, else the event's ``cwd``. Outside a git worktree the
   answer is allow and nothing is written.
-- Reads, searches and edits are only guarded in a worktree whose graph has been built
-  (``.ananke/context/names.txt`` exists). Graph commands and misses are counted (and mark/unlock) in any git worktree,
-  so the first ``outline`` in a repository already counts.
+- Reads, searches and edits are only guarded in a worktree where Ananke is **switched on** (:func:`switched_on`):
+  ``context enable`` recorded state for this repository, or the graph has been built in this worktree
+  (``.ananke/context/names.txt``), or the settings name an ``enforce`` mode. Anywhere else every such decision is
+  allow, with no board created and nothing written. Graph commands and misses are counted (and mark/unlock) in any
+  git worktree, so the first ``outline`` in a repository already counts.
+- Switched on but no graph here yet (a new worktree): a whole read over the limit is refused as usual (its outline
+  builds the graph); a search for a bare name is refused once per agent with the command that builds the graph;
+  the claim check of an edit never depends on the graph.
 - **Per session and agent.** Unlocks, last refusals and outline marks are keyed by the hook's session id and, for a
   subagent, its agent id. With no agent id the event belongs to the session's main agent (agent ``""``): what a
   subagent unlocked or outlined does not count for the main agent, nor the reverse.
@@ -55,6 +60,12 @@ _deadline: float | None = (
     None  # set by :func:`arm` (the console script); a library call has no deadline
 )
 NAMES_FILE = Path(".ananke") / "context" / "names.txt"
+GRAPH_NEEDED = (
+    "graph_needed"  # ledger event: this agent was told once that the worktree has no graph yet
+)
+# A worktree's first graph build, measured on a 600-file repository: about 1.4 s when another worktree of the
+# repository has built one (the shared cache), 5-7 s when none has.
+BUILD_TIME = "1-2 s if another worktree built one, several seconds if not"
 MAX_READ_BYTES = (
     8 * 1024 * 1024
 )  # a bigger "source" file is not counted line by line: it is allowed
@@ -87,6 +98,9 @@ class GuardEvent:
     command: str | None = None  # the shell command line, for shell tools
     graph_command: str | None = None  # "outline", "symbol", ... for action "graph"
     target: str | None = None  # ``--target`` of a miss
+    span: int | None = (
+        None  # lines a shell range asks for (``head -n N``), when known; wider than the limit = whole
+    )
     raw: Mapping[str, Any] = field(default_factory=dict)  # the client's payload, never stored
 
 
@@ -211,15 +225,55 @@ def decide(event: GuardEvent) -> Decision:
         return run.miss(_relative(root, target_path) if target_path else event.target)
     if event.action not in ("read", "ranged_read", "search", "edit"):
         return ALLOW
-    if not (root / NAMES_FILE).is_file():
-        return ALLOW  # the graph was never built here: nothing to send the agent to
-    if event.action == "ranged_read":
+    why = switched_on(root, settings)
+    if why is None:
+        return ALLOW  # Ananke is not switched on here: nothing is refused, nothing is written
+    if event.action == "ranged_read" and not whole_range(event, settings):
         return run.count(Decision(True, "", "ranged_read", event.tool), rel)
-    if event.action == "read":
+    if event.action in ("read", "ranged_read"):
         return run.read(rel, path)
     if event.action == "search":
-        return run.search()
+        return run.search() if why == "graph" else run.search_without_graph()
     return run.edit(rel)
+
+
+def switched_on(root: Path, settings: Any) -> str | None:
+    """Why reads, searches and edits are guarded in the worktree ``root``, or ``None`` when they are not.
+
+    ``"graph"``: the graph was built here (``names.txt``); ``"settings"``: ``enforce`` is named in
+    ``pyproject.toml`` or ``.ananke/config.toml``; ``"enable"``: ``ananke context enable`` recorded state for this
+    worktree or another worktree of the repository. Enable state that is there but cannot be read is not "on": it
+    is counted as a hook failure on a board that already exists (none is created for it).
+    """
+    if (root / NAMES_FILE).is_file():
+        return "graph"
+    if settings.explicit:
+        return "settings"
+    from ananke.plexus.context_enable import enable_status
+
+    status = enable_status(root)
+    if status == "on":
+        return "enable"
+    if status == "unknown":
+        _count_unreadable_state(root)
+    return None
+
+
+def _count_unreadable_state(root: Path) -> None:
+    with suppress(Exception):  # fails open: nothing to record it in is no reason to stop
+        from ananke.plexus.board.store import Board
+
+        board = Board.open(root, create=False, busy_timeout_ms=HOOK_BUSY_TIMEOUT_MS)
+        if board is None:
+            return
+        with board:
+            board.count(day=time.strftime("%Y-%m-%d"), session="", agent="", worktree=worktree_id(root),
+                        event="hook_failure", name="EnableStateUnreadable")  # fmt: skip
+
+
+def whole_range(event: GuardEvent, settings: Any) -> bool:
+    """A ranged read wider than the read limit (``head -n 5000``) reads the whole file as far as the rule goes."""
+    return event.span is not None and event.span > settings.read_limit
 
 
 def _absolute(base: Path, given: str | None) -> Path | None:
@@ -257,6 +311,7 @@ class _Run:
         self.now = time.time()
         self._board: Any = None
         self._opened = False
+        self.board_error: str | None = None  # why a board that is there could not be opened
         here = os.path.realpath(cwd)
         self.suffix = (
             "" if here == os.path.realpath(root) else f" --project {shlex.quote(str(root))}"
@@ -274,8 +329,9 @@ class _Run:
                 self._board = Board.open(
                     self.root, create=True, busy_timeout_ms=HOOK_BUSY_TIMEOUT_MS
                 )
-            except Exception:  # fails open: no board, no state, and every check allows
+            except Exception as exc:  # fails open: no board, no state, and every check allows
                 self._board = None
+                self.board_error = f"{type(exc).__name__}: {exc}"
             check_budget()
         return self._board
 
@@ -418,7 +474,40 @@ class _Run:
             )
         return self._refuse(message, "search_refused", name)
 
+    def search_without_graph(self) -> Decision:
+        """Switched on, but no graph in this worktree yet, so a bare name may be a symbol or plain text: the first
+        such search of this agent is refused with the command that builds the graph; later ones are allowed."""
+        tool = self.event.tool
+        name = symbol_name(self.event.pattern)
+        text_search = Decision(True, "", "text_search", tool)
+        if name is None or self.board is None:
+            return self.count(text_search)
+        if self._unlocked(name):
+            return self.count(Decision(True, "", "search_unlocked", tool))
+        told = self.board.counters(
+            session=self.session,
+            agent=self.agent,
+            worktree=worktree_id(self.root),
+            event=GRAPH_NEEDED,
+        )
+        if told:
+            return self.count(text_search)  # asked once already: never locked
+        with suppress(Exception):  # fails open: a busy board loses one write
+            self.board.count(day=time.strftime("%Y-%m-%d", time.localtime(self.now)), session=self.session,
+                             agent=self.agent, worktree=worktree_id(self.root), event=GRAPH_NEEDED, name=tool)  # fmt: skip
+        message = (
+            f"ananke: this worktree has no code graph yet, so {name} may be a symbol. Run "
+            f"`ananke context symbol {name}{self.suffix}` first: it builds this worktree's graph ({BUILD_TIME} the "
+            f"first time) and shows {name}'s source; `ananke context callers {name}{self.suffix}` then shows who "
+            "uses it.\n"
+            f'If it is plain text, search again (this is asked once), or: ananke context miss "<your question>" '
+            f"--target {name}{self.suffix}   — then search."
+        )
+        return self._refuse(message, "search_refused", name)
+
     def edit(self, rel: str | None) -> Decision:
+        from ananke.plexus.guard.claims import held_by, judge, ways_out
+
         tool = self.event.tool
         allowed = Decision(True, "", "edit", tool)
         paths = [rel] if rel else []
@@ -430,28 +519,36 @@ class _Run:
                 if found and found not in paths:
                     paths.append(found)
         board = self.board
-        if not paths or board is None:
+        if not paths:
             return self.count(allowed, rel)
-        task = board.task_for_worktree(os.path.realpath(self.root))
-        if task is None:
+        if board is None:
+            if self.board_error is None:
+                return self.count(allowed, rel)
+            # unknown is not free: say the claims could not be checked, and go ahead
+            return Decision(
+                True,
+                f"ananke: could not check the claims on {paths[0]} ({self.board_error}); going ahead.",
+                "edit",
+                tool,
+            )
+        here = os.path.realpath(self.root)
+        verdict = judge(board, paths, worktree=here, now=self.now)
+        if verdict.ok:
             return self.count(allowed, rel)
-        mine = task["task_id"]
-        owned = [c.path for c in board.claims(task_id=mine, now=self.now)]
-        for path in paths:
-            if path in owned:
-                continue
-            holder = board.holder(path, now=self.now)
-            if holder is not None and holder.task_id != mine:
-                listed = ", ".join(owned[:5]) + (", ..." if len(owned) > 5 else "")
-                message = (
-                    f"ananke: {path} is claimed by {holder.task_id} (worktree {holder.worktree or 'unknown'}, until "
-                    f"{clock_text(holder.lease_until)}). Your task {mine} owns: {listed}\n"
-                    f"Ask the coordinator to hand it over, or plan the change for after {holder.task_id}."
-                )
-            else:
-                message = (
-                    f"ananke: {path} is not in {mine}'s claim. If it belongs to this task: ananke work claim {mine} "
-                    f"--add {path}{self.suffix}   — then edit."
-                )
-            return self._refuse(message, "edit_refused", path, path)
-        return self.count(allowed, rel)
+        finding = verdict.findings[0]
+        mine, holder, path = verdict.task, finding.holder, finding.path
+        if holder is not None and mine is None:  # judge reports a free file only to a task
+            message = f"ananke: {held_by(holder)}. {ways_out(holder.task_id, here)}"
+        elif holder is not None:
+            owned = list(verdict.owned)
+            listed = ", ".join(owned[:5]) + (", ..." if len(owned) > 5 else "")
+            message = (
+                f"ananke: {held_by(holder)}. Your task {mine} owns: {listed}\n"
+                f"Ask the coordinator to hand it over, or plan the change for after {holder.task_id}."
+            )
+        else:
+            message = (
+                f"ananke: {path} is not in {mine}'s claim. If it belongs to this task: ananke work claim {mine} "
+                f"--add {path}{self.suffix}   — then edit."
+            )
+        return self._refuse(message, "edit_refused", path, path)
