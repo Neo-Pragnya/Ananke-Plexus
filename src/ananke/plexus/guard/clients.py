@@ -1,20 +1,65 @@
 """Per-client hook adapters (docs/reference/graph-first.md §3.2). Standard library only.
 
 Frozen in wave 0: :func:`parse` (client payload → :class:`GuardEvent`) and :func:`answer` (Decision → what the
-client understands). Built in wave 1 (P4 Guard).
+client understands).
+
+What each adapter assumes, and how sure that is. Field names were taken from each client's published hook reference
+as summarised in the build's study notes (fetched 2026-12-23); they were **not** checked against a running client
+here (no network, no clients installed), so every adapter reads several spellings and treats anything it cannot read
+as ``other`` (allowed). ``context enable --hooks`` says "hook format not verified against a running client" for codex,
+copilot, kiro and cursor.
+
+- ``claude-code``: stdin ``{session_id, cwd, tool_name, tool_input, agent_id?}`` (``agent_id`` on a subagent's call);
+  refusal = exit 2 with the reason on stderr. Established.
+- ``codex``: Claude-style ``PreToolUse`` payload; refusal = JSON ``hookSpecificOutput.permissionDecision: "deny"``
+  with ``permissionDecisionReason``, exit 0. The input field names and whether the reason reaches the model are
+  **unverified**; a shell command may arrive as an argv list.
+- ``copilot``: ``preToolUse`` with camelCase (or PascalCase) keys ``{sessionId?, cwd, toolName, toolArgs,
+  agentId?}``, ``toolArgs`` possibly a JSON string; refusal = JSON ``permissionDecision: "deny"`` +
+  ``permissionDecisionReason``; **always exit 0** (this client blocks on any non-zero exit).
+- ``kiro``: Pre Tool Use command action; non-zero exit blocks and stderr goes to the agent, stdout of exit 0 is added
+  to the context. The stdin payload shape is **unverified**: tool name and input are read from the common spellings.
+- ``cursor``: ``preToolUse`` / ``beforeShellExecution`` / ``beforeReadFile`` / ``beforeMCPExecution``, session in
+  ``conversation_id``; refusal = JSON ``permission: "deny"`` with ``agent_message`` (and ``user_message``), exit 0.
+  Every answer prints JSON (``permission: "allow"`` on an allow), since this client treats invalid JSON from a
+  permission hook as a block. ``beforeReadFile`` carries no range, so it is a whole read; its ``content`` is ignored.
 """
 
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from ananke.plexus.guard.core import Decision, GuardEvent
+from ananke.plexus.guard.shell import MAX_QUESTION_CHARS, classify, patch_paths
 
 _SPEC = "docs/reference/graph-first.md"
 
 CLIENTS = ("claude-code", "codex", "copilot", "kiro", "cursor")
+
+_READ = {"read", "view", "read_file", "readfile", "fs_read", "fsread", "readcode", "read_code"}
+_SEARCH = {"grep", "search", "grep_search", "grepsearch", "rg", "codebase_search_text"}
+_SHELL = {"bash", "shell", "execute_bash", "executebash", "exec_command", "run_terminal_cmd", "run_command",
+          "local_shell", "executepwsh", "terminal", "command"}  # fmt: skip
+_EDIT = {"edit", "write", "multiedit", "notebookedit", "create", "apply_patch", "fs_write", "fswrite", "str_replace",
+         "strreplace", "write_file", "edit_file", "fsappend", "search_replace", "replace", "create_file"}  # fmt: skip
+_RANGE_KEYS = ("offset", "limit", "view_range", "viewRange", "start_line", "end_line", "startLine", "endLine",
+               "line_range", "lineRange", "pages", "lines")  # fmt: skip
+_PATH_KEYS = (
+    "file_path",
+    "path",
+    "notebook_path",
+    "filePath",
+    "target_file",
+    "targetFile",
+    "file",
+    "filename",
+)
+_PATTERN_KEYS = ("pattern", "regex", "query")
+_GRAPH_TOOL = re.compile(r"context[._\-/]?([a-z]+)$")
 
 
 @dataclass(frozen=True)
@@ -24,11 +69,181 @@ class Answer:
     stderr: str = ""
 
 
+def _get(payload: Mapping[str, Any], *names: str) -> Any:
+    for name in names:
+        if name in payload and payload[name] is not None:
+            return payload[name]
+    return None
+
+
+def _text(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _args(value: Any) -> Mapping[str, Any]:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return {"command": value}
+    return value if isinstance(value, Mapping) else {}
+
+
+def _command(value: Any) -> str:
+    """A shell command as text; an argv list such as ``["bash", "-lc", "cat x"]`` gives its script."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list) and all(isinstance(v, str) for v in value):
+        if (
+            len(value) >= 3
+            and value[0].rsplit("/", 1)[-1] in ("bash", "sh", "zsh")
+            and value[1] in ("-c", "-lc")
+        ):
+            return str(value[2])
+        import shlex
+
+        return shlex.join(value)
+    return ""
+
+
+def _kind(tool: str) -> str:
+    """read, search, shell, edit, graph or other, from the tool's name."""
+    low = tool.lower()
+    if "ananke" in low and _GRAPH_TOOL.search(low.replace("__", "_")):
+        return "graph"
+    if low.startswith("mcp") or "/" in low:
+        return "other"  # someone else's tool server
+    bare = low
+    for kind, names in (("read", _READ), ("search", _SEARCH), ("shell", _SHELL), ("edit", _EDIT)):
+        if bare in names:
+            return kind
+    for kind, words in (("edit", ("write", "edit", "replace", "append", "patch", "create")),
+                        ("search", ("grep", "search")), ("shell", ("shell", "bash", "exec")),
+                        ("read", ("read",))):  # fmt: skip
+        if any(word in bare for word in words):
+            return kind
+    return "other"
+
+
+def _event(client: str, tool: str, args: Mapping[str, Any], *, cwd: str, session: str, agent: str,
+           raw: Mapping[str, Any], kind: str | None = None) -> GuardEvent:  # fmt: skip
+    base: dict[str, Any] = {
+        "client": client,
+        "tool": tool,
+        "cwd": cwd,
+        "session": session,
+        "agent": agent,
+        "raw": raw,
+    }
+    kind = kind or _kind(tool)
+    path = _text(_get(args, *_PATH_KEYS)) or None
+    if kind == "read":
+        ranged = any(args.get(key) not in (None, "", []) for key in _RANGE_KEYS)
+        return GuardEvent(action="ranged_read" if ranged else "read", path=path, **base)
+    if kind == "search":
+        return GuardEvent(
+            action="search", path=path, pattern=_text(_get(args, *_PATTERN_KEYS)) or None, **base
+        )
+    if kind == "shell":
+        command = _command(_get(args, "command", "cmd", "script"))
+        found = classify(command)
+        return GuardEvent(action=found.action, path=found.path, pattern=found.pattern, command=command,
+                          graph_command=found.graph_command, target=found.target, **base)  # fmt: skip
+    if kind == "edit":
+        text = next((v for v in args.values() if isinstance(v, str) and "*** " in v), "")
+        if not path and text:
+            named = patch_paths(text)
+            path = named[0] if named else None
+        return GuardEvent(action="edit", path=path, command=text or None, **base)
+    if kind == "graph":
+        found_tool = _GRAPH_TOOL.search(tool.lower().replace("__", "_"))
+        command = found_tool.group(1) if found_tool else ""
+        if command == "miss":
+            question = _text(args.get("question"))
+            if not question.strip() or len(question) > MAX_QUESTION_CHARS:
+                return GuardEvent(action="other", **base)
+            return GuardEvent(action="miss", target=_text(args.get("target")) or None, **base)
+        from ananke.plexus.guard.shell import GRAPH_COMMANDS
+
+        if command in GRAPH_COMMANDS:
+            outline_path = path if command == "outline" else None
+            return GuardEvent(action="graph", graph_command=command, path=outline_path, **base)
+    return GuardEvent(action="other", **base)
+
+
 def parse(client: str, payload: Mapping[str, Any]) -> GuardEvent:
     """The client's hook JSON as a :class:`GuardEvent` (shell commands classified by :mod:`.shell`)."""
-    raise NotImplementedError(f"{_SPEC} §3.2: guard.clients.parse (P4 Guard)")
+    data: Any = payload
+    if not isinstance(data, Mapping):
+        data = {}  # a client that sent something else: nothing to read, so "other"
+    payload = data
+    session = _text(
+        _get(payload, "session_id", "sessionId", "SessionId", "conversation_id", "conversationId")
+    )
+    agent = _text(_get(payload, "agent_id", "agentId", "AgentId"))
+    cwd = _text(_get(payload, "cwd", "Cwd", "workingDirectory"))
+    if client == "cursor":
+        roots = payload.get("workspace_roots")
+        if not cwd and isinstance(roots, list) and roots and isinstance(roots[0], str):
+            cwd = roots[0]
+        hook = _text(payload.get("hook_event_name"))
+        if hook == "beforeShellExecution":
+            return _event(client, "shell", {"command": payload.get("command")}, cwd=cwd, session=session,
+                          agent=agent, raw=payload, kind="shell")  # fmt: skip
+        if hook == "beforeReadFile":
+            return _event(client, "read", {"file_path": payload.get("file_path")}, cwd=cwd, session=session,
+                          agent=agent, raw=payload, kind="read")  # fmt: skip
+    tool = _text(_get(payload, "tool_name", "toolName", "ToolName", "tool"))
+    args = _args(
+        _get(
+            payload,
+            "tool_input",
+            "toolInput",
+            "ToolInput",
+            "toolArgs",
+            "ToolArgs",
+            "input",
+            "arguments",
+        )
+    )
+    return _event(client, tool, args, cwd=cwd, session=session, agent=agent, raw=payload)
 
 
 def answer(client: str, decision: Decision) -> Answer:
     """The decision in the client's refusal channel (exit 2 + stderr, or a JSON permission decision)."""
-    raise NotImplementedError(f"{_SPEC} §3.2: guard.clients.answer (P4 Guard)")
+    message = decision.message
+    out: dict[str, Any]
+    if not decision.allow:
+        if client == "codex":
+            out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                          "permissionDecisionReason": message}}  # fmt: skip
+            return Answer(0, json.dumps(out))
+        if client == "copilot":
+            return Answer(
+                0, json.dumps({"permissionDecision": "deny", "permissionDecisionReason": message})
+            )
+        if client == "cursor":
+            return Answer(
+                0,
+                json.dumps(
+                    {"permission": "deny", "agent_message": message, "user_message": message}
+                ),
+            )
+        if client in ("claude-code", "kiro"):
+            return Answer(2, "", message + "\n")
+        return Answer(0)  # an unknown client: never block
+    if client == "cursor":
+        out = {"permission": "allow"}
+        if message:
+            out["agent_message"] = message
+        return Answer(0, json.dumps(out))
+    if not message:
+        return Answer(0)
+    if client == "kiro":
+        return Answer(0, message + "\n")  # exit 0: stdout is added to the agent's context
+    if client == "claude-code":
+        # advise mode: extra context for the model, no permission decision (that would skip the user's prompts).
+        # Whether this client shows PreToolUse additionalContext to the model is unverified here.
+        out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": message}}
+        return Answer(0, json.dumps(out))
+    return Answer(0, "", message + "\n")
