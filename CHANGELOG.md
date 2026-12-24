@@ -91,6 +91,22 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
   - `graph whatif --rank` shows the ranked list in the text report too.
   - The guard allows a search confined to paths that cannot hold source (documentation folders and files).
   - `questions.facts_index(root)` is public.
+- **Questions asked in the middle of a merge** (Python files):
+  - `outline` of a file holding merge conflict markers (also diff3 style) gives the outline of each side, lines as
+    on disk: the regions with the symbols they sit in, every symbol once, marked `differs`, `ours only` /
+    `theirs only` and `encloses conflict N`. A side that does not parse is named; when neither parses, the regions
+    are the answer. `symbol NAME` prints the body per side; `callers NAME` of a name defined there lists its uses
+    from the source. The conflicted bytes have a cache key of their own, so a resolved file never gets that result.
+  - `outline FILE --rev REV` and `symbol NAME --rev REV [--path P]`: as at that commit (`MERGE_HEAD`, `HEAD`, a
+    branch or id), read with `git cat-file`, nothing checked out or written into the work tree, cached by blob id.
+    Only a plain commit-ish is taken (no leading `-`, no range, no path).
+- **Attributes.** `symbol`/`callers` of an attribute (`_cache`, `self._cache`, `Class.attr`, `mod.attr`) list where
+  it is written, cleared, read, called and imported, with the receiver; receivers of unknown type are listed as
+  possible. `callers` of a function adds the uses by import or through the module object (`mod.func(...)`, a second
+  call from one caller, the import line, a monkeypatch), and `callers NAME --path FILE` for a file that only uses
+  NAME gives the import and the uses there.
+- `literal` finds the fixed part of f-strings, concatenations, `.format` and `%` templates and names the enclosing
+  symbol (roles `f-string part`, `concatenation part`, `format template`, `%-format template`).
 
 ### Changed
 - `hooks install` (and the claim-check hooks) write where git reads hooks: the common git folder (also from a linked
@@ -113,6 +129,9 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
 - An answer that found nothing ends with `(~N tokens; no file to read instead)` rather than a reading cost of ~0.
 - The first-use refusal says the build takes 1–2 s if another worktree of this repository has built a graph,
   otherwise several seconds.
+- The guard judges a search path that is a glob the shell expands (`grep NAME docs/plan/*.md`) by the paths it
+  matches: allowed when they are all documents, refused as before when one may hold source or none matches.
+  `outline P --rev REV` does not mark `P` outlined (it shows another commit).
 
 ### Measured (details and sources in the reference, §4)
 - Synthetic fixture, 49 questions, `ask` recall@3: 0.827 → 1.000 (every class 1.000).

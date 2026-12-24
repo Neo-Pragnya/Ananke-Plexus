@@ -303,3 +303,307 @@ def hint(root: Path, name: str, graph: GraphSnapshot | None = None) -> str:
         "not a function, method, class or module-level name the graph knows (an attribute, a parameter, "
         f"a key?); {count}"
     )
+
+
+# Attributes: ``self.attr`` and module attributes (``mod.name``, ``mod.func(...)``), from the source
+
+
+_DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+_MUTATORS = frozenset(
+    {
+        "append",
+        "add",
+        "update",
+        "setdefault",
+        "pop",
+        "popitem",
+        "extend",
+        "insert",
+        "remove",
+        "discard",
+    }
+)
+_EMPTY = frozenset(
+    {"dict", "list", "set", "tuple", "frozenset", "OrderedDict", "defaultdict", "deque"}
+)
+_HOW = ("written", "cleared", "read", "called", "imported")
+MAX_ATTRIBUTE_FILES = 200
+
+
+@dataclass(frozen=True)
+class Site:
+    """One place a name is used as an attribute or through a module: how, and whether the receiver is known."""
+
+    path: str
+    line: int
+    symbol: str  # the graph symbol it sits in ("" at module level)
+    how: str  # "written" | "cleared" | "read" | "called" | "imported"
+    receiver: str  # "self (Class)", "module a.b", or the receiver as written
+    certain: bool
+    owner: str = ""  # the class or the module the attribute belongs to, when known
+
+
+def walk_named(tree: ast.Module) -> Any:
+    """Every node with the graph symbol it sits in (``func``, ``Class.method``; nested definitions count as the
+    outer one), its innermost class and its parent node."""
+    stack: list[tuple[ast.AST, list[ast.AST]]] = [(tree, [])]
+    while stack:
+        node, outer = stack.pop()
+        for child in ast.iter_child_nodes(node):
+            inner = [*outer, child] if isinstance(child, _DEFS) else outer
+            symbol = ""
+            if inner:
+                method = isinstance(inner[0], ast.ClassDef) and len(inner) > 1
+                method = method and isinstance(inner[1], (ast.FunctionDef, ast.AsyncFunctionDef))
+                symbol = f"{inner[0].name}.{inner[1].name}" if method else inner[0].name  # type: ignore[attr-defined]
+            classes = [d.name for d in inner if isinstance(d, ast.ClassDef)]
+            yield child, symbol, classes[-1] if classes else "", node
+            stack.append((child, inner))
+
+
+def _chain(node: ast.AST) -> str | None:
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    return ".".join([node.id, *reversed(parts)])
+
+
+def _aliases(tree: ast.Module, rel: str) -> dict[str, str]:
+    """Names an import binds in a file, to the dotted name they stand for (relative imports made absolute)."""
+    found: dict[str, str] = {}
+    package = rel.split("/")[:-1]
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    found[alias.asname] = alias.name
+                else:
+                    head = alias.name.split(".", 1)[0]
+                    found[head] = head
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                up = (
+                    package[: len(package) - (node.level - 1)]
+                    if node.level - 1 <= len(package)
+                    else []
+                )
+                base = ".".join([*up, *([base] if base else [])])
+            for alias in node.names:
+                found[alias.asname or alias.name] = f"{base}.{alias.name}" if base else alias.name
+    return found
+
+
+def _empty(value: ast.AST | None) -> bool:
+    if isinstance(value, ast.Constant):
+        return value.value is None
+    if isinstance(value, ast.Dict):
+        return not value.keys
+    if isinstance(value, (ast.List, ast.Set, ast.Tuple)):
+        return not value.elts
+    if isinstance(value, ast.Call) and not value.args and not value.keywords:
+        return (_chain(value.func) or "").rsplit(".", 1)[-1] in _EMPTY
+    return False
+
+
+def _how(node: ast.AST, parent: ast.AST, parents: dict[int, ast.AST], symbol: str = "") -> str:
+    ctx = getattr(node, "ctx", None)
+    if isinstance(ctx, ast.Del):
+        return "cleared"
+    if isinstance(ctx, ast.Store):
+        value = (
+            getattr(parent, "value", None)
+            if isinstance(parent, (ast.Assign, ast.AnnAssign))
+            else None
+        )
+        first = symbol.endswith(
+            (".__init__", ".__post_init__", ".setUp")
+        )  # an empty start is a write there
+        return "cleared" if value is not None and _empty(value) and not first else "written"
+    if isinstance(parent, ast.Call) and parent.func is node:
+        return "called"
+    if isinstance(parent, ast.Attribute) and isinstance(parents.get(id(parent)), ast.Call):
+        if parent.attr == "clear":
+            return "cleared"
+        if parent.attr in _MUTATORS:
+            return "written"
+    if isinstance(parent, ast.Subscript) and not isinstance(parent.ctx, ast.Load):
+        return "written"
+    return "read"
+
+
+def _trees(root: Path, rel: str) -> list[tuple[str, ast.Module, list[int] | None]]:
+    """A file's tree; for a file with merge conflict markers, the tree of each side with its lines on disk."""
+    tree = _tree(root, rel)
+    if tree is not None:
+        return [(rel, tree, None)]
+    from ananke.plexus import sides
+
+    try:
+        text = (root / rel).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    found = sides.conflicted(text, rel)
+    out: list[tuple[str, ast.Module, list[int] | None]] = []
+    for which in ("ours", "theirs") if found else ():
+        side_text, where = sides.side(text, found, which)
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                out.append((rel, ast.parse(side_text), where))
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            continue
+    return out
+
+
+def attribute_sites(root: Path, name: str, graph: GraphSnapshot | None, *, defined: list[str] | None = None,
+                    files: list[str] | None = None, bare: bool = False) -> list[Site]:  # fmt: skip
+    """Where ``name`` (``attr``, ``self.attr``, ``Class.attr``, ``mod.attr``) is written, cleared, read, called or
+    imported as an attribute or through a module object, from the source of the files that mention it.
+
+    ``defined``: the files that define it (a function, a module-level name), so ``mod.name`` counts only when
+    ``mod`` is one of them and ``from mod import name`` is an import site. A receiver of unknown type gives an
+    uncertain site, never a dropped one. ``bare``: a plain ``name`` with no import of it counts as possible."""
+    module, short = _split(name)
+    classes = {n.name for n in (graph.nodes if graph else []) if n.kind == "class"}
+    owner = (
+        module[-1] if module and module[0] not in ("self", "cls") and module[-1] in classes else ""
+    )
+    wanted_module = [] if owner or (module and module[0] in ("self", "cls")) else module
+    if (
+        files is None
+    ):  # files whose lines use the name after a dot, in an import or in getattr/setattr
+        listed = _git(
+            root,
+            "grep",
+            "-n",
+            "-w",
+            "-I",
+            "--untracked",
+            "-e",
+            short,
+            "--",
+            "*.py",
+            ":(exclude).ananke",
+        )
+        marks = (f".{short}", "import", "attr(")
+        found = {p for p, _, text in _hits(listed) if any(m in text for m in marks)}
+        files = sorted(found | {d for d in defined or [] if d.endswith(".py")})[
+            :MAX_ATTRIBUTE_FILES
+        ]
+    if wanted_module and defined is None:
+        defined = [p for p in files if in_module(p, wanted_module)]
+    sites: list[Site] = []
+    for rel, tree, where in (t for f in files for t in _trees(root, f)):
+        aliases = _aliases(tree, rel)
+        home = defined is not None and rel in defined
+        nodes = list(walk_named(tree))
+        parents = {id(child): parent for child, _, _, parent in nodes}
+        imported = {
+            a.asname or a.name
+            for n in ast.walk(tree)
+            if isinstance(n, ast.ImportFrom)
+            for a in n.names
+            if a.name == short
+            and defined is not None
+            and any(
+                in_module(d, aliases.get(a.asname or a.name, "").split(".")[:-1]) for d in defined
+            )
+        }
+
+        def add(
+            node: ast.AST, symbol: str, how: str, receiver: str, certain: bool, owner_: str
+        ) -> None:
+            line = getattr(node, "lineno", 0)
+            line = where[line - 1] if where and 0 < line <= len(where) else line  # noqa: B023
+            sites.append(Site(rel, line, symbol, how, receiver, certain, owner_))  # noqa: B023
+
+        for node, symbol, cls, parent in nodes:
+            if isinstance(node, ast.ImportFrom) and imported & {
+                a.asname or a.name for a in node.names
+            }:
+                add(node, symbol, "imported", f"from {node.module or '.'}", True, "")
+                continue
+            if isinstance(node, ast.Name) and ((node.id == short and home) or node.id in imported):
+                if not (home and isinstance(node.ctx, ast.Store) and symbol):
+                    add(node, symbol, _how(node, parent, parents, symbol), "by name", True, "")
+                continue
+            if isinstance(node, ast.Name) and node.id == short and bare:
+                add(
+                    node,
+                    symbol,
+                    _how(node, parent, parents, symbol),
+                    "by name, not imported here",
+                    False,
+                    "",
+                )
+                continue
+            target: ast.AST | None = None
+            how = ""
+            if isinstance(node, ast.Attribute) and node.attr == short:
+                target, how = node.value, _how(node, parent, parents, symbol)
+            elif isinstance(node, ast.Call) and len(node.args) >= 2:
+                func = (_chain(node.func) or "").rsplit(".", 1)[-1]
+                key = node.args[1]
+                if (
+                    isinstance(key, ast.Constant)
+                    and key.value == short
+                    and func in ("getattr", "hasattr", "setattr", "delattr")
+                ):
+                    target = node.args[0]
+                    how = {"setattr": "written", "delattr": "cleared"}.get(func, "read")
+            if target is None:
+                continue
+            chain = _chain(target)
+            head = (chain or "").split(".", 1)[0]
+            if chain in ("self", "cls") and cls:
+                if not wanted_module and (not owner or owner == cls):
+                    add(node, symbol, how, f"self ({cls})", True, cls)
+                elif owner and owner != cls:
+                    add(node, symbol, how, f"self ({cls})", False, cls)
+            elif chain and head in aliases:
+                dotted = aliases[head] + chain[len(head) :]
+                parts = dotted.split(".")
+                if defined is not None:
+                    if any(in_module(d, parts) for d in defined):
+                        add(node, symbol, how, f"module {dotted}", True, dotted)
+                elif not owner and (
+                    not wanted_module or parts[-len(wanted_module) :] == wanted_module
+                ):
+                    add(node, symbol, how, f"module {dotted}", True, dotted)
+            elif chain in classes and not wanted_module:
+                add(node, symbol, how, f"class {chain}", owner in ("", chain), chain)
+            else:
+                add(node, symbol, how, chain or "an expression", False, "")
+    return sorted(set(sites), key=lambda s: (not s.certain, _HOW.index(s.how), s.path, s.line))
+
+
+def attribute_rows(sites: list[Site], short: str, limit: int) -> list[str]:
+    """Sites grouped by how they use the name, certain ones first, then the uncertain ones as "possible"."""
+    rows: list[str] = []
+    certain = [s for s in sites if s.certain]
+    for how in _HOW:
+        group = [s for s in certain if s.how == how]
+        if group:
+            rows.append(f"{how} at ({len(group)}):")
+            rows += [
+                f"{s.path}:{s.line} {s.symbol or '(module level)'}  {s.receiver}"
+                for s in group[:limit]
+            ]
+            if len(group) > limit:
+                rows.append(f"... and {len(group) - limit} more")
+    possible = [s for s in sites if not s.certain]
+    if possible:
+        rows.append(
+            f"possible ({len(possible)}, not resolved: receiver of unknown type, or no import of it):"
+        )
+        rows += [
+            f"{s.path}:{s.line} {s.symbol or '(module level)'}  {s.how} through {s.receiver}"
+            for s in possible[:limit]
+        ]
+        if len(possible) > limit:
+            rows.append(f"... and {len(possible) - limit} more: git grep -n -w {short}")
+    return rows

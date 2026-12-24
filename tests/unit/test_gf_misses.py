@@ -288,12 +288,14 @@ def test_callers_of_a_table_names_the_table_command(repo: Path) -> None:
     assert "ananke context table harvests" in str(caught.value)
 
 
-def test_callers_of_an_attribute_counts_its_unresolved_mentions(repo: Path) -> None:
-    with pytest.raises(ContextError) as caught:
-        context.callers(repo, "ripeness")
-    message = str(caught.value)
-    assert "no symbol named ripeness" in message
-    assert "3 unresolved mentions in 2 files" in message
+def test_callers_of_an_attribute_lists_its_sites_and_other_mentions(repo: Path) -> None:
+    """Class A (P10): an attribute's write sites from the source, then the text mentions left."""
+    text = context.callers(repo, "ripeness")["text"]
+    assert (
+        "written at (2):\norchard/db.py:9 Cellar.__init__  self (Cellar)\norchard/db.py:13 Cellar.record"
+        in text
+    )
+    assert "1 other mention of ripeness, text only:\ndocs/notes.md:3" in text
 
 
 def test_callers_of_a_string_names_the_literal_command(repo: Path) -> None:

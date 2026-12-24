@@ -27,6 +27,7 @@ How the decision is reached:
 from __future__ import annotations
 
 import fnmatch
+import glob
 import os
 import re
 import shlex
@@ -478,17 +479,28 @@ class _Run:
 
     def _outside_source(self) -> bool:
         """A search whose every named path is a non-source file, or a folder holding no source file (documents,
-        notes): a code name there is text, so the search is not refused. No path named: the whole tree."""
+        notes): a code name there is text, so the search is not refused. No path named: the whole tree. A glob
+        that names no existing path is judged by the paths it matches."""
         given = [p for p in (self.event.path, *self.event.more_paths) if p]
         if not given:
             return False
         suffixes = tuple(self.settings.source_suffixes)
         cwd = Path(os.path.abspath(self.event.cwd or os.getcwd()))
         seen = 0
+        targets: list[Path] = []
         for item in given:
             target = _absolute(cwd, item)
+            if target is not None and not target.exists() and any(c in item for c in "*?["):
+                # a glob the shell expands (docs/plan/*.md): judged by what it matches, nothing when it matches none
+                matched = sorted(glob.glob(str(target)))[: MAX_SCAN_ENTRIES + 1]
+                if not matched or len(matched) > MAX_SCAN_ENTRIES:
+                    return False
+                targets += [Path(m) for m in matched]
+                continue
             if target is None or not target.exists():
                 return False
+            targets.append(target)
+        for target in targets:
             if target.is_file():
                 if target.name.endswith(suffixes):
                     return False

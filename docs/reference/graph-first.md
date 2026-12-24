@@ -101,8 +101,9 @@ fragments), the question commands read them directly, and co-change stays in `hi
   `dict:<key>`, `decorator`, `match`, and `argument` (a string passed to any call when it has the shape of a reason
   word: words joined by `_ . : - /`, no spaces). Under the keyword and dict-key names `reason`, `code`, `kind`,
   `type`, `event`, `event_type`, `status`, `error`, `cause`, `verdict`, `outcome`, `state` and `action` any string
-  counts; under other names only a reason-word-shaped one. f-strings and concatenations are never literal facts;
-  strings over 200 characters are skipped.
+  counts; under other names only a reason-word-shaped one. f-strings and concatenations are never literal facts
+  (`literal` reads their fixed parts from the source when it answers, §2.1); strings over 200 characters are
+  skipped.
 - **Symbols** are graph names: `func`, `Class.method`; nested functions and classes count as their outer symbol; a
   class body is the class; inside a module-level upper-case constant the constant is the symbol.
 - **Constants**: module-level assignments to upper-case names, with their members (strings and names in a list,
@@ -191,6 +192,7 @@ statuses: **0** done, **1** an outcome a script must detect (named per command),
 | `context table NAME [--writes\|--reads] [--json]` | code that writes and reads the SQL table, with the SQL as evidence (writers and readers alternate; `--writes` or `--reads` shows one kind) | no such table, or none of the kind asked |
 | `context config KEY [--json]` | code that reads the config key or environment variable, then the code that calls those readers | nothing found |
 | `context tests NAME\|FILE [--depth 2] [--json]` | test functions that reach the symbol or file through resolved calls or by-name uses in test files, nearest first, with `depth` and the chain | no test reaches it |
+| `context outline FILE [--rev REV]`, `context symbol NAME [--path P] [--rev REV]` | as before; with `--rev`, the file or symbol as it is at that commit (below); a Python file holding merge conflict markers gives each side (below) | — (not found: exit 2, as before) |
 | `context ask QUESTION [--seed NAME\|FILE]... [--budget N] [--json]` | the best matching symbols with their source, then what calls them and what they call, within the budget (below) | no candidate |
 | `context map [--rank] [--seed ...] [--budget N]` | as before; with `--rank`, files and symbols ordered by PageRank (from the seeds, else global), and Rust crates listed | — |
 
@@ -207,6 +209,42 @@ calls it; `tests` ranks by depth, resolved before by-name, aims at code rather t
 also takes a constant (the tests that use it, then the tests that reach its users). Every command also takes words
 instead of a name and answers for the name they describe best (word overlap on identifier parts, a light plural
 stem, a stop list of question words).
+
+**Merge conflicts.** A Python file that does not parse because it holds conflict markers (`<<<<<<<`, `=======`,
+`>>>>>>>`, and `|||||||` in diff3 style) is read side by side: each side is the file with every region's "ours" or
+"theirs" lines chosen, parsed like any file (through the shared cache, keyed by the side's own bytes) and shown with
+the line numbers of the file on disk. `outline` lists each region (`conflict N: lines A-B (ours …, base …, theirs …)
+inside SYMBOLS`) and every symbol once, marked `differs: ours A-B, theirs C-D`, `ours only` / `theirs only` and
+`encloses conflict N`; a side that does not parse is named (`the theirs (BRANCH) side does not parse …`) and, when
+neither does, the regions are the answer, never "no symbols". `symbol NAME` prints the body per side when they
+differ (`--- ours (HEAD): …`, `--- theirs (BRANCH): …`), once when they are the same; `callers NAME` for a name
+defined in such a file lists its uses from the source. The fragment of the conflicted bytes has a key of its own,
+so a resolved file never gets it. JavaScript, TypeScript and Rust files with markers are outlined as before.
+
+**`--rev REV`.** `outline` and `symbol` read the file from a commit with `git cat-file blob <commit>:<path>`
+(argument lists, nothing checked out, nothing written into the work tree; the parse is cached by the blob id). REV is
+a plain commit-ish: letters, digits and `_ . / ~ ^ @ { } -`, not starting with `-`, no `..` (so no option, range or
+path reaches git), resolved with `git rev-parse --verify --end-of-options REV^{commit}`; anything else is refused
+(`INVALID_REQUEST`). During a merge `--rev MERGE_HEAD` reads the other side and `--rev HEAD` this side. Without
+`--path`, `symbol` looks in the files at that commit that mention the name (`git grep -l -w`, at most 40). A path or
+name missing at that commit is `NOT_FOUND` (`no symbol named X at REV (commit)`, `P isn't a file at REV`). Python
+files only.
+
+**Attributes and module objects** (from the source, at question time; not graph edges). `symbol`/`callers` of a
+name that is not a function, class or module-level name (`_cache`, `self._cache`, `Class.attr`, `mod.attr`) list
+where it is `written`, `cleared` (`del`, `= None` or an empty container outside `__init__`, `.clear()`), `read`,
+`called` and `imported`, each with `path:line`, the enclosing symbol and the receiver: `self (Class)`, `module a.b`,
+`class C`. `getattr`/`setattr`/`delattr`/`hasattr` and `monkeypatch.setattr` with the name as a string count. A
+receiver whose type is unknown is listed under `possible (…, not resolved …)`, never dropped and never certain.
+`callers` of a function also lists `more uses by import or through the module object, from the source` — calls as
+`mod.func(...)`, a second call from a caller the graph already lists, the import line, a monkeypatch — and
+`callers NAME --path FILE` where FILE uses but does not define NAME gives the import and the uses in FILE (a plain
+`NAME` with no import there is possible).
+
+**Built strings.** `literal` also finds its text in the fixed part of a string built at run time and names the
+enclosing symbol: `f-string part`, `concatenation part` (`"a" + x + "b"`), `format template` (`"…".format(…)`),
+`%-format template` (`"…" % x`). These rows are found among the text mentions (the source is parsed then); they are
+not facts.
 
 **How `ask` ranks.** One document per symbol, scored with BM25 over weighted fields: name (×3), docstring (×1.5),
 path (×0.4), body (×1: the symbol's own lines and decorators, including whole code names and quoted strings) and
@@ -356,7 +394,8 @@ Decisions, in order:
 2. Not in a git worktree, not **switched on** (below), `enforce = off`, or the path matches `exempt` → allow.
    (Graph commands and misses are still counted, steps 3–4.)
 3. A graph command (`ananke context outline P`, `symbol`, `callers`, `literal`, `constant`, … as a shell command or a
-   tool-server call) → allow; count the graph call; for `outline`, mark `P` outlined for this session and agent.
+   tool-server call) → allow; count the graph call; for `outline`, mark `P` outlined for this session and agent
+   (not for `outline P --rev REV`, which shows another commit).
    Graph commands count in any git worktree, so the first `outline` already marks. An `outline` run outside the
    hooked session (in a terminal the hooks do not see) does not mark anything for the session.
 4. `ananke context miss ... [--target T]` → allow; write an unlock for T (or for this agent's last refusal) for 30
@@ -384,7 +423,9 @@ Decisions, in order:
    ```
    A quoted string or plain words are allowed. A search confined to paths that cannot hold source (every named path
    is a non-source file, or a folder with no file of a source suffix within its first 2,000 entries: `docs/`,
-   `README.md`) is allowed and counted as a text search. In a switched-on worktree with no graph yet, see "First use" below. (The first specification also asked for an `also: ananke context
+   `README.md`) is allowed and counted as a text search. A path that does not exist but holds `*`, `?` or `[` is a glob
+   the shell expands (`docs/plan/*.md`): it is judged by the paths it matches, and refused when it matches none or
+   more than 2,000. In a switched-on worktree with no graph yet, see "First use" below. (The first specification also asked for an `also: ananke context
    literal "TEXT"` hint on such an allowed search; it is not built in 0.4.0.)
 7. **Edit/Write** (Edit, Write, MultiEdit, NotebookEdit, apply_patch, create) of a path, by the claim rule of
    [§2.3](#23-planner-and-claims-ananke-work-c): when this worktree's task has claims, outside the claim and held by another task →
@@ -698,8 +739,17 @@ this page on commit `af1a7c1` at load 16; the others on commits `4e0dd5f` (cache
 - Python is extracted fully. JavaScript, TypeScript and Rust get symbols and calls as before; **facts (literals,
   constants, config, tables, registrations) are Python only**, and not for notebooks.
 - Facts are kept beside the graph, not as graph nodes and edges, so `callers`, `map` and `whatif` do not see them.
-- Literals: only the roles above; a string built at run time (f-strings, concatenation) is not a literal fact; text
-  mentions still show it.
+- Literals: only the roles above; a string built at run time (f-strings, concatenation, `.format`, `%`) is not a
+  literal fact; `literal` finds it among the text mentions, so a fixed part split by a placeholder
+  (`"mode=" + m + "&x"` asked as `mode=ro`) or held in a variable first is a text mention only.
+- Merge conflicts: only Python files are read side by side, and only the two sides (the base of a diff3 region is
+  shown as lines, not parsed); `ask`, `literal` and the other facts commands do not read a conflicted file's sides.
+  `--rev` is for `outline` and `symbol` (Python files), not `callers` or the facts commands, and not in the tool
+  server.
+- Attribute sites come from the source of the files that mention the name after a dot, in an import or in
+  `getattr`/`setattr` (at most 200 files), not from the graph: `map`, `whatif` and `ask` do not see them; an
+  attribute set through `**kwargs`, `vars()`, `__dict__` or a dynamic name is not found; a local variable shadowing
+  an imported module name is taken as the module.
 - Resolution (0.4.0, P8) follows a call through: a local or `self` attribute bound once by a constructor call or an
   annotation (`x = Cls(...)`, `x: Cls`, `self.store = Store()`), a method inherited from a class in the repository
   (`self.m()`, `cls.m()`, `super().m()`), the module a function returns (`mod = _load(); mod.f()`), a function

@@ -433,6 +433,85 @@ def _literal_rows(
     return ordered, places
 
 
+def _fixed_parts(node: ast.AST) -> tuple[str, list[str]] | None:
+    """A string built at run time and its fixed text: an f-string, ``"a" + x``, ``"...".format()``, ``"..." % x``."""
+    if isinstance(node, ast.JoinedStr):
+        return "f-string part", [
+            v.value for v in node.values if isinstance(v, ast.Constant) and isinstance(v.value, str)
+        ]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        parts: list[str] = []
+        stack: list[ast.AST] = [node]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, ast.BinOp) and isinstance(item.op, ast.Add):
+                stack += [item.right, item.left]
+            elif isinstance(item, ast.Constant) and isinstance(item.value, str):
+                parts.append(item.value)
+            elif isinstance(item, ast.JoinedStr):
+                parts += (_fixed_parts(item) or ("", []))[1]
+        return ("concatenation part", parts) if parts else None
+    if (
+        isinstance(node, ast.BinOp)
+        and isinstance(node.op, ast.Mod)
+        and isinstance(node.left, ast.Constant)
+    ):
+        return (
+            ("%-format template", [node.left.value]) if isinstance(node.left.value, str) else None
+        )
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "format"
+    ):
+        held = node.func.value
+        if isinstance(held, ast.Constant) and isinstance(held.value, str):
+            return "format template", [held.value]
+    return None
+
+
+def _fragment_rows(
+    root: Path, query: str, match: LiteralMatch, mentions: list[str]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Text mentions that are the fixed part of a string built at run time, as rows naming the enclosing symbol."""
+    from ananke.plexus.lookup import _trees, walk_named
+
+    by_file: dict[str, set[int]] = {}
+    for m in mentions:
+        rel, _, number = m.rpartition(":")
+        if rel.endswith(".py") and number.isdigit():
+            by_file.setdefault(rel, set()).add(int(number))
+    rows: dict[tuple[str, int], dict[str, Any]] = {}
+    for rel in sorted(by_file)[: MAX_ROWS * 4]:
+        for _, tree, where in _trees(root, rel):
+            for node, symbol, _cls, _parent in walk_named(tree):
+                built = _fixed_parts(node)
+                if built is None or not hasattr(node, "lineno"):
+                    continue
+                start = where[node.lineno - 1] if where else node.lineno
+                end = (
+                    where[(node.end_lineno or node.lineno) - 1]
+                    if where
+                    else node.end_lineno or node.lineno
+                )
+                for line in sorted(
+                    n for n in by_file[rel] if start <= n <= end and (rel, n) not in rows
+                ):
+                    loose: LiteralMatch = "exact" if match == "exact" else "contains"
+                    part = next(
+                        (p for p in built[1] if _quality(p, query, loose) is not None), None
+                    )
+                    if part is not None:
+                        rows[(rel, line)] = {"symbol": symbol, "path": rel, "line": line, "role": built[0],
+                                             "text": part.strip()[:80], "test": is_test_path(rel)}  # fmt: skip
+    ordered = sorted(
+        rows.values(), key=lambda r: (r["test"], not r["symbol"], r["path"], r["line"])
+    )
+    return ordered, [
+        m for m in mentions if tuple(m.rsplit(":", 1)) not in {(p, str(n)) for p, n in rows}
+    ]
+
+
 def literal(
     root: Path, text: str, *, path: str | None = None, match: LiteralMatch = "contains"
 ) -> dict[str, Any]:
@@ -457,6 +536,10 @@ def literal(
     mentions = []
     if rows or not _is_words(query):
         mentions = _mentions(root, _grep(root, "-F", "-e", query), places, scope)
+        built, mentions = _fragment_rows(root, query, match, mentions)
+        rows = sorted(
+            [*rows, *built], key=lambda r: r["test"]
+        )  # code before tests, each in its order
     shown = rows[:MAX_ROWS]
     lines = [f'literal "{query}" ({how}): {len(rows)} symbol{"" if len(rows) == 1 else "s"}']
     for row in shown:

@@ -220,6 +220,19 @@ def test_a_code_name_searched_where_source_may_be_is_still_refused(tmp_path: Pat
         assert not got.allow, (path, more)
 
 
+def test_a_glob_is_judged_by_the_paths_it_matches(tmp_path: Path) -> None:
+    """``grep NAME docs/plan/*.md``: the shell expands the glob, so the guard judges what it matches."""
+    root = make_repo(tmp_path / "r")
+    (root / "docs" / "plan").mkdir(parents=True)
+    (root / "docs" / "plan" / "notes.md").write_text("Board moved\n", encoding="utf-8")
+    (root / "docs" / "plan" / "draft.py").write_text("Board = 1\n", encoding="utf-8")
+    allowed = decide(ev(root, "search", tool="Bash", pattern="Board", path="docs/plan/*.md"))
+    assert allowed == Decision(True, "", "text_search", "Bash")
+    for path in ("docs/plan/*", "docs/plan/*.py", "src/*.py", "docs/none*.md", "docs/[p]lan/*"):
+        got = decide(ev(root, "search", tool="Bash", pattern="Board", path=path))
+        assert not got.allow, path
+
+
 def test_a_shell_search_passes_every_folder_to_the_guard() -> None:
     from ananke.plexus.guard.shell import classify
 

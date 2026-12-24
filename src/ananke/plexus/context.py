@@ -480,8 +480,16 @@ def _int(value: object) -> int:
     return value if isinstance(value, int) else 0
 
 
-def outline(root: Path, path: str, *, signatures: bool = False) -> dict[str, Any]:
-    """What's in a file, for a fraction of the cost of reading it."""
+def outline(
+    root: Path, path: str, *, signatures: bool = False, rev: str | None = None
+) -> dict[str, Any]:
+    """What's in a file, for a fraction of the cost of reading it.
+
+    ``rev``: the file as it is at that commit. A Python file holding merge conflict markers gives each side."""
+    from ananke.plexus import sides
+
+    if rev is not None:
+        return sides.outline_rev(root, path, rev, signatures=signatures)
     root = root.resolve()
     rel = _inside(root, path)
     target = root / rel
@@ -492,6 +500,9 @@ def outline(root: Path, path: str, *, signatures: bool = False) -> dict[str, Any
     )
     if text is None:
         raise ContextError("NOT_FOUND", f"{path} isn't a file in this repository")
+    found = sides.conflicted(text, rel)
+    if found:
+        return sides.conflict_outline(root, rel, text, found, signatures=signatures)
     nodes = [n for n in fresh_graph(root).nodes if n.path == rel and n.kind in SYMBOL_KINDS]
     cost = estimate_tokens(text)
     from ananke.plexus.lookup import outline_rows
@@ -555,15 +566,30 @@ def module_matches(nodes: Any, name: str) -> list[GraphNode]:
     return []
 
 
-def symbol(root: Path, name: str, *, path: str | None = None) -> dict[str, Any]:
-    """One function, method or class with its source. Many matches list their locations instead, to choose from."""
+def symbol(
+    root: Path, name: str, *, path: str | None = None, rev: str | None = None
+) -> dict[str, Any]:
+    """One function, method or class with its source. Many matches list their locations instead, to choose from.
+
+    ``rev``: as it is at that commit. In a file holding merge conflict markers, the source of each side."""
+    from ananke.plexus import sides
+
+    if rev is not None:
+        return sides.symbol_rev(root, name, rev, path=path)
     root = root.resolve()
     rel = _inside(root, path) if path else None
     graph = fresh_graph(root)
     found = _matches(graph, name, rel)
+    split = [
+        answer
+        for each, text, regions in sides.conflicted_files(root, graph, rel)
+        if (answer := sides.conflict_symbol(root, each, text, regions, name))
+    ]
+    if split and not found:
+        return {"name": name, "matches": len(split), "text": "\n\n".join(split) + "\n"}
     if not found:
         return _symbol_elsewhere(root, graph, name, rel)
-    parts = []
+    parts = list(split)
     if len(found) > MAX_BODIES:
         rows = "\n".join(f"{_where(n)} {n.kind} {n.name}" for n in found[:50])
         more = f"\n... and {len(found) - 50} more" if len(found) > 50 else ""
@@ -588,7 +614,7 @@ def symbol(root: Path, name: str, *, path: str | None = None) -> dict[str, Any]:
             else ""
         )
         parts.append(f"{heading}\n" + "\n".join(body) + cut)
-    return {"name": name, "matches": len(found), "text": "\n\n".join(parts) + "\n"}
+    return {"name": name, "matches": len(found) + len(split), "text": "\n\n".join(parts) + "\n"}
 
 
 def _source_of(root: Path, rel: str, start: int, end: int) -> str:
@@ -624,7 +650,7 @@ def _symbol_elsewhere(
 
     places = lookup.module_level(root, name, rel) or lookup.nested(root, name, rel, graph)
     if not places:
-        raise _not_found(root, name, rel, graph)
+        return _attribute_answer(root, graph, name, rel)
     parts = [
         f"{lookup.heading(p)}\n{_source_of(root, p.path, p.start, p.end)}"
         for p in places[:MAX_BODIES]
@@ -680,9 +706,34 @@ def _callers_elsewhere(
             "possible_calls": 0,
             "text": "\n".join(rows) + "\n",
         }
+    from ananke.plexus import sides
+
+    split = [
+        each
+        for each, text, regions in sides.conflicted_files(root, graph, rel)
+        if sides.conflict_symbol(root, each, text, regions, name)
+    ]
+    if split:  # defined in a file with conflict markers: the graph has no node for it
+        sites = lookup.attribute_sites(root, name, graph, defined=split)
+        rows = [
+            f"{name} is defined in {', '.join(split)}, which holds merge conflict markers, so the graph has no "
+            "calls for it; its uses from the source (each side read):",
+            *(lookup.attribute_rows(sites, short, MAX_MENTIONS) or ["none found"]),
+        ]
+        return {
+            "name": name,
+            "resolved": 0,
+            "source_uses": sum(s.certain for s in sites),
+            "other_mentions": sum(not s.certain for s in sites),
+            "possible_calls": 0,
+            "text": "\n".join(rows) + "\n",
+        }
     inner = lookup.nested(root, name, rel, graph)
     if not inner:
-        raise _not_found(root, name, rel, graph)
+        defined = sorted({n.path for n in _matches(graph, name, None)}) if rel else []
+        if defined:
+            return _uses_in(root, graph, name, rel or "", defined)
+        return _attribute_answer(root, graph, name, rel)
     rows = []
     total = 0
     for place in inner[:MAX_BODIES]:
@@ -713,6 +764,76 @@ def _callers_elsewhere(
     }
 
 
+def _attribute_answer(
+    root: Path, graph: GraphSnapshot, name: str, rel: str | None
+) -> dict[str, Any]:
+    """``symbol``/``callers`` for an attribute (``self.attr``, ``Class.attr``, ``mod.attr``): where it is written,
+    cleared, read and called, from the source; receivers of unknown type as possible. No site: not found."""
+    from ananke.plexus import lookup
+
+    short = name.rsplit(".", 1)[-1]
+    sites = lookup.attribute_sites(root, name, graph, files=[rel] if rel else None)
+    if not sites:
+        raise _not_found(root, name, rel, graph)
+    sure = sum(s.certain for s in sites)
+    rows = [
+        f"{short} is not a function, class or module-level name the graph knows; it is used as an attribute "
+        f"at {len(sites)} places ({sure} with a known receiver), from the source:",
+        *lookup.attribute_rows(sites, short, MAX_MENTIONS),
+    ]
+    possible, other = lookup.split_mentions(
+        root, short, {f"{s.path}:{s.line}" for s in sites}, methods=False
+    )
+    rest = possible + other
+    if rest:
+        noun = "mention" if len(rest) == 1 else "mentions"
+        rows += [f"{len(rest)} other {noun} of {short}, text only:", *rest[:MAX_MENTIONS]]
+        if len(rest) > MAX_MENTIONS:
+            rows.append(f"... and {len(rest) - MAX_MENTIONS} more: git grep -n -w {short}")
+    return {
+        "name": name,
+        "matches": len(sites),
+        "resolved": 0,
+        "attribute_sites": sure,
+        "other_mentions": len(sites) - sure,
+        "possible_calls": 0,
+        "text": "\n".join(rows) + "\n",
+    }
+
+
+def _uses_in(
+    root: Path, graph: GraphSnapshot, name: str, rel: str, defined: list[str]
+) -> dict[str, Any]:
+    """``callers NAME --path FILE`` when FILE uses NAME but does not define it: the import and the uses there."""
+    from ananke.plexus import lookup
+
+    ids = {n.node_id for n in _matches(graph, name, None)}
+    edges = sorted(
+        (e for e in graph.edges if e.target in ids and e.source_location.startswith(f"{rel}:")),
+        key=lambda e: e.source_location,
+    )
+    seen = {e.source_location for e in edges}
+    sites = [
+        s
+        for s in lookup.attribute_sites(root, name, graph, defined=defined, files=[rel], bare=True)
+        if f"{s.path}:{s.line}" not in seen
+    ]
+    rows = [f"{name} is defined in {', '.join(defined[:4])}, not in {rel}; its uses in {rel}:"]
+    rows += [
+        f"{e.source_location} {e.source.split(':', 2)[-1]} ({e.kind}, resolved)" for e in edges
+    ]
+    rows += lookup.attribute_rows(sites, name.rsplit(".", 1)[-1], MAX_MENTIONS)
+    if len(rows) == 1:
+        rows.append(f"none: {rel} neither imports nor calls it")
+    return {
+        "name": name,
+        "resolved": len(edges),
+        "other_mentions": len(sites),
+        "possible_calls": sum(not s.certain for s in sites),
+        "text": "\n".join(rows) + "\n",
+    }
+
+
 def callers(root: Path, name: str, *, path: str | None = None) -> dict[str, Any]:
     """What calls or inherits from a symbol, plus text matches the graph couldn't resolve, so a dynamic use isn't missed.
 
@@ -737,17 +858,34 @@ def callers(root: Path, name: str, *, path: str | None = None) -> dict[str, Any]
     short = name.rsplit(".", 1)[-1]
     seen = {e.source_location for e in edges} | {_where(n) for n in found}
     methods = all(n.kind == "method" for n in found)
+    extra: list[str] = []
+    if not methods:  # calls through the module object, imports, a second call from one caller
+        sites = lookup.attribute_sites(root, name, graph, defined=sorted({n.path for n in found}))
+        extra = [
+            f"{s.path}:{s.line} {s.symbol or '(module level)'} ({s.how}, {s.receiver})"
+            for s in sites
+            if s.certain and f"{s.path}:{s.line}" not in seen
+        ]
+        seen |= {row.split(" ", 1)[0] for row in extra}
     possible, other = lookup.split_mentions(root, short, seen, methods=methods)
     registered = lookup.registrations(root, short) if not edges else []
     if edges:
         rows = [f"{len(edges)} resolved, from the code graph:", *resolved]
-    elif possible or other or registered:
+    elif possible or other or registered or extra:
         rows = [
             f"no caller resolved by the code graph (not proof of none): {len(possible) + len(other)} "
             "unresolved mentions below"
         ]
     else:
         rows = ["0 callers: none resolved by the code graph and no other mention in the repository"]
+    if extra:
+        rows += [
+            f"{len(extra)} more uses by import or through the module object, from the source (a caller above "
+            "may call it more than once):",
+            *extra[:MAX_MENTIONS],
+        ]
+        if len(extra) > MAX_MENTIONS:
+            rows.append(f"... and {len(extra) - MAX_MENTIONS} more")
     if registered:
         rows += [f"{len(registered)} registered, from the facts index:", *registered[:MAX_MENTIONS]]
     if possible:
@@ -782,6 +920,7 @@ def callers(root: Path, name: str, *, path: str | None = None) -> dict[str, Any]
     return {
         "name": name,
         "resolved": len(edges),
+        "source_uses": len(extra),
         "other_mentions": len(possible) + len(other),
         "possible_calls": len(possible),
         "text": "\n".join(rows) + "\n",

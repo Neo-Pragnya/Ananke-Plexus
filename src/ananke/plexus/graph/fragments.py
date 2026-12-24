@@ -825,6 +825,24 @@ def load_or_parse(root: Path, rel: str, blob: str) -> Fragment:
     return fragment
 
 
+def parse_bytes(root: Path, rel: str, data: bytes) -> Fragment:
+    """The fragment of ``data`` read as ``rel`` (a side of a merge conflict, the file at another commit).
+
+    Keyed by the hash of these bytes like any file, so it is exactly the fragment a file holding them gets; a file
+    with conflict markers has bytes of its own, so its unparsed fragment is never served for a resolved version.
+    """
+    kind = _kind_of(rel)
+    blob = blob_hash(data)
+    cache, _ = locate(root.resolve(), create=True)
+    store = _Store(cache, write=True, stats=BuildStats())
+    found = store.load(rel, blob, kind, virtual=False)
+    if found is not None:
+        return found
+    fragment = store.parse(rel, kind, data, blob, None)
+    store.save(fragment, virtual=False)
+    return fragment
+
+
 # ── the build ───────────────────────────────────────────────────────────────────────────────────
 
 

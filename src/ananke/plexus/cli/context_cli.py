@@ -52,6 +52,11 @@ def _text(result: dict[str, object], as_json: bool) -> None:
 
 
 _JSON = typer.Option(False, "--json")
+_REV = typer.Option(
+    None,
+    "--rev",
+    help="As it is at this commit (HEAD, MERGE_HEAD, a branch or commit id); read-only, nothing checked out",
+)
 
 
 @context_app.command("outline")
@@ -59,14 +64,17 @@ def outline(
     path: str,
     project: Path = _PROJECT,
     signatures: bool = typer.Option(False, "--signatures", help="Add each function's signature"),
+    rev: str | None = _REV,
     as_json: bool = _JSON,
 ) -> None:
-    """What's in a file, for a fraction of the cost of reading it. Always current."""
+    """What's in a file, for a fraction of the cost of reading it. Always current.
+
+    A file holding merge conflict markers gives the outline of each side."""
     from ananke.plexus.context import ContextError
     from ananke.plexus.context import outline as run
 
     try:
-        _text(run(project, path, signatures=signatures), as_json)
+        _text(run(project, path, signatures=signatures, rev=rev), as_json)
     except ContextError as exc:
         raise _fail(exc) from exc
 
@@ -76,14 +84,17 @@ def symbol(
     name: str,
     project: Path = _PROJECT,
     path: str | None = typer.Option(None, "--path", help="Only in this file"),
+    rev: str | None = _REV,
     as_json: bool = _JSON,
 ) -> None:
-    """One function, method or class with its source. Always current."""
+    """One function, method or class with its source. Always current.
+
+    In a file holding merge conflict markers, the source of each side."""
     from ananke.plexus.context import ContextError
     from ananke.plexus.context import symbol as run
 
     try:
-        _text(run(project, name, path=path), as_json)
+        _text(run(project, name, path=path, rev=rev), as_json)
     except ContextError as exc:
         raise _fail(exc) from exc
 

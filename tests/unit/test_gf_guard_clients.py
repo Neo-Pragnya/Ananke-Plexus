@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -229,6 +230,33 @@ def test_unknown_client_never_blocks() -> None:
 # ── main ────────────────────────────────────────────────────────────────────────────────────────
 
 
+class _CpuClock:
+    """``time`` with ``monotonic`` read from this thread's CPU time: the guard's 120 ms budget (FOLLOW-UP 22) then
+    counts the hook's own work, not the waits a loaded machine adds, and the product budget stays as it is."""
+
+    monotonic = staticmethod(time.thread_time)
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(time, name)
+
+
+@pytest.fixture(autouse=True)
+def cpu_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    import ananke.plexus.guard as guard
+
+    monkeypatch.setattr(guard, "time", _CpuClock())
+    monkeypatch.setattr(core, "time", _CpuClock())
+
+
+def _timed_out(root: Path) -> bool:
+    """Whether the guard of this scratch repository passed its time budget (counted as a hook failure)."""
+    board = Board.open(root, create=False)
+    if board is None:
+        return False
+    with board:
+        return any(r["name"] == "GuardTimeout" for r in board.counters(event="hook_failure"))
+
+
 def run_main(monkeypatch: pytest.MonkeyPatch, client: str, payload: object) -> tuple[int, str, str]:
     stdin = io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode()), encoding="utf-8")
     out, err = io.StringIO(), io.StringIO()
@@ -305,6 +333,29 @@ def test_time_budget_passed_allows(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert (code, err) == (0, "")
 
 
+def test_a_wait_on_a_loaded_machine_does_not_pass_the_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FOLLOW-UP 22: in these tests the budget counts CPU time, so a 0.2 s wait (as under load) still refuses."""
+    root = make_repo(tmp_path / "r")
+    parse_ = clients.parse
+
+    def slow(client: str, payload: object) -> object:
+        time.sleep(0.2)
+        return parse_(client, payload)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(clients, "parse", slow)
+    payload = {
+        "session_id": "s",
+        "cwd": str(root),
+        "tool_name": "Grep",
+        "tool_input": {"pattern": "Board"},
+    }
+    code, _, err = run_main(monkeypatch, "claude-code", payload)
+    assert code == 2 and err.startswith("ananke: Board is a symbol here.")
+    assert not _timed_out(root)
+
+
 def test_help() -> None:
     assert main(["--help"]) == 0
 
@@ -317,10 +368,15 @@ def test_console_script_runs_as_a_process(tmp_path: Path) -> None:
         "tool_name": "Grep",
         "tool_input": {"pattern": "Board"},
     }
-    done = subprocess.run(
-        [sys.executable, "-c", "import sys; from ananke.plexus.guard import main; sys.exit(main())", "claude-code"],
-        input=json.dumps(payload), capture_output=True, text=True, timeout=60,
-        env={**os.environ, "PYTHONWARNINGS": "ignore"},
-    )  # fmt: skip
+    for _attempt in range(
+        3
+    ):  # a separate process counts wall time from its start: a loaded machine may pass it
+        done = subprocess.run(
+            [sys.executable, "-c", "import sys; from ananke.plexus.guard import main; sys.exit(main())", "claude-code"],
+            input=json.dumps(payload), capture_output=True, text=True, timeout=60,
+            env={**os.environ, "PYTHONWARNINGS": "ignore"},
+        )  # fmt: skip
+        if done.returncode != 0 or not _timed_out(root):
+            break
     assert done.returncode == 2
     assert done.stderr.startswith("ananke: Board is a symbol here.")

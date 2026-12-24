@@ -98,7 +98,7 @@ _GIT_GREP_ARGS = (
 _ANANKE_VALUED = frozenset(
     {
         "--project", "--target", "--ran", "--wanted", "--fallback", "--expect", "--path", "--budget",
-        "--seed", "--depth", "-o", "--out", "--by", "--since", "--top",
+        "--seed", "--depth", "-o", "--out", "--by", "--since", "--top", "--rev",
     }
 )  # fmt: skip
 _HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
@@ -435,7 +435,7 @@ def _ananke(words: list[str], base: str | None) -> ShellAction | None:
     if len(rest) < 2 or rest[0] != "context":
         return None
     command, args = rest[1], rest[2:]
-    project, positional, target = _ananke_args(args)
+    project, positional, target, other_commit = _ananke_args(args)
     where = _join(base, _expand(project)) if project else base
     if command == "miss":
         question = positional[0] if positional else ""
@@ -444,14 +444,14 @@ def _ananke(words: list[str], base: str | None) -> ShellAction | None:
         return ShellAction("miss", path=where, target=target)
     if command not in GRAPH_COMMANDS:
         return _OTHER
-    if command == "outline" and positional:
+    if command == "outline" and positional and not other_commit:  # --rev: not the file on disk
         return ShellAction(
             "graph", path=_join(where, _expand(positional[0])), graph_command=command
         )
     return ShellAction("graph", path=where, graph_command=command)
 
 
-def _ananke_args(args: list[str]) -> tuple[str | None, list[str], str | None]:
+def _ananke_args(args: list[str]) -> tuple[str | None, list[str], str | None, bool]:
     values: dict[str, str] = {}
     positional: list[str] = []
     i = 0
@@ -469,7 +469,7 @@ def _ananke_args(args: list[str]) -> tuple[str | None, list[str], str | None]:
         else:
             positional.append(arg)
             i += 1
-    return values.get("--project"), positional, values.get("--target")
+    return values.get("--project"), positional, values.get("--target"), "--rev" in values
 
 
 def _git(words: list[str], base: str | None) -> ShellAction | None:

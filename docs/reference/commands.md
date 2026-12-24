@@ -366,9 +366,9 @@ See [Business processes](../guides/business-processes.md).
 
 - `ananke context map [--budget N] [--refresh] [--json]`: a small picture of the repository, rebuilt only when its sources change.
 - `ananke context status`: which of Serena, repomix and Graphify are ready, and how to get the others.
-- `ananke context outline PATH [--signatures] [--json]`: what's in a file, without reading it.
-- `ananke context symbol NAME [--path FILE] [--json]`: one function, method or class with its source.
-- `ananke context callers NAME [--path FILE] [--json]`: what calls or inherits from a symbol, and text matches the graph couldn't resolve.
+- `ananke context outline PATH [--signatures] [--rev REV] [--json]`: what's in a file, without reading it. A Python file holding merge conflict markers gives each side's symbols with the regions they enclose; `--rev` reads the file at a commit (`HEAD`, `MERGE_HEAD`, a branch or id), read-only.
+- `ananke context symbol NAME [--path FILE] [--rev REV] [--json]`: one function, method or class with its source (per side in a file with conflict markers; at a commit with `--rev`). For an attribute (`self.attr`, `mod.attr`): where it is written, cleared, read and called.
+- `ananke context callers NAME [--path FILE] [--json]`: what calls or inherits from a symbol, uses by import or through the module object, and text matches the graph couldn't resolve. With `--path` of a file that only uses NAME: the import and the uses there.
 - `ananke context ask QUESTION [--seed FILE|SYMBOL]... [--budget N] [--json]`: the code a question is about, within a token budget; ranked by BM25 over names, docstrings, paths, bodies and facts, then from the best candidates and the seeds through the graph; cached per snapshot. Exit 1 when nothing matches.
 - `ananke context map [--rank] [--seed FILE|SYMBOL]...`: with `--rank`, files and symbols ordered by importance (from the seeds, else global), Rust crates listed.
 - `ananke context eval CASES.json [--budget N] [--by-class] [--gate RECALL] [--gate-class CLASS=RECALL]...`: recall and tokens on a list of questions, against reading every matching file; `--by-class` adds `by_class`; exit 1 when recall (or a named class) is below its gate (`GATE_FAILED` on stderr).
