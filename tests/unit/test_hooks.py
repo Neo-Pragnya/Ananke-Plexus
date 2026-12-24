@@ -105,3 +105,50 @@ def test_install_pre_commit_framework_idempotent(tmp_path):
     result = install_pre_commit_framework(tmp_path)
     assert result["installed"] is False
     assert "already present" in str(result.get("reason", ""))
+
+
+# ── graph-first additions (docs/reference/graph-first.md §3.3): shebang first, no paths in scripts ──
+
+
+def test_native_hook_starts_with_the_shebang(tmp_path):
+    repo = _fake_git_repo(tmp_path)
+    install_hook(repo, "pre-commit")
+    lines = (repo / ".git" / "hooks" / "pre-commit").read_text(encoding="utf-8").splitlines()
+    assert lines[0].startswith("#!")
+    assert lines[1] == "# ananke-managed-hook"
+
+
+def test_chained_hook_names_its_backup_relative_to_itself(tmp_path):
+    repo = _fake_git_repo(tmp_path)
+    (repo / ".git" / "hooks" / "pre-commit").write_text("#!/bin/sh\necho original\n")
+    install_hook(repo, "pre-commit", chain=True)
+    text = (repo / ".git" / "hooks" / "pre-commit").read_text(encoding="utf-8")
+    assert text.startswith("#!")
+    assert str(tmp_path) not in text
+    assert '"$0"' in text
+
+
+def test_uninstall_restores_the_original_byte_for_byte(tmp_path):
+    repo = _fake_git_repo(tmp_path)
+    original = repo / ".git" / "hooks" / "pre-commit"
+    data = b"#!/bin/sh\r\n# no trailing newline \xe2\x9c\x93"
+    original.write_bytes(data)
+    original.chmod(0o700)
+    install_hook(repo, "pre-commit", chain=True)
+    uninstall_hook(repo, "pre-commit")
+    assert original.read_bytes() == data
+    assert original.stat().st_mode & 0o777 == 0o700
+
+
+def test_status_reads_an_old_format_managed_hook_as_managed(tmp_path):
+    repo = _fake_git_repo(tmp_path)
+    (repo / ".git" / "hooks" / "pre-push").write_text(
+        "# ananke-managed-hook\n#!/usr/bin/env sh\nexec ananke hooks run pre-push\n"
+    )
+    assert hook_status(repo, "pre-push").managed is True
+
+
+def test_run_stage_lists_no_claim_check_without_the_flag(tmp_path):
+    for stage in ("pre-commit", "pre-push"):
+        names = [c["check"] for c in run_stage(tmp_path, stage).checks]
+        assert "claim-check" not in names
