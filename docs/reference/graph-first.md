@@ -496,6 +496,19 @@ bar; a search for that text is rare and a miss unlocks it). A miss for any of th
 the producer's paths, with `-name`/`-iname` globs as include filters; other producers (`ls | xargs grep`) and xargs
 options outside its closed list are not taken as searches.
 
+**Searches that read a pipe.** A search program of the list above (not `git grep`) with no file operand (or only
+`-`) and no recursive flag (`-r`, `-R`, `--recursive`, `-d recurse`; for `ag` and `ack` also `--recurse`), on the
+reading side of a pipe, reads the pipe and is judged by what feeds it: allowed (`pytest 2>&1 | grep -E 'FAILED|name'`,
+`git log --oneline | grep name`), unless an earlier command of the pipeline is on this closed list of commands that
+pass source text through, which keep their judgement: `cat`, `less`, `more`, `bat`, `nl`, `head`, `tail`, `sed`,
+`awk` printing a file (a code name then follows the whole-read rule of step 5 for that file; plain text is a text
+search); `git show REV:path` and `git cat-file … REV:path` (a search of that path); `git blame`/`annotate` (a search
+of the file); patch output of `git diff` or `git show` (unless `--stat`, `--name-only`, `-s` and the like),
+`git log -p`/`-L`, `git format-patch --stdout` (a search of the project); `find … -exec cat` and `xargs cat` (a search of
+find's paths, or of the project). Outside a pipe nothing changes: `grep`, `egrep` and `fgrep` with no operand read
+their input but stay a search of the project, and `rg`, `ag` and `ack` search the working folder. An input
+redirect (`grep name < src/m.py`, `<<<`) is not a pipe.
+
 **Switched on.** The guard hook may be installed at user level, so it runs before tool calls in every repository on
 the machine. It refuses (or advises) only in a worktree where Ananke is switched on; one function decides
 (`ananke.plexus.guard.core.switched_on`), for reads, searches and edits alike. A worktree is switched on when any of
@@ -864,6 +877,9 @@ this page on commit `af1a7c1` at load 16; the others on commits `4e0dd5f` (cache
   are allowed as text. "Runs the guard" (§3.2) does not look through wrappers (`sh -c`, `env`) or managed settings;
   such a hook gets a project hook beside it, which `status --guard` shows. `enable` never removes a project hook
   an earlier run wrote when a user-level hook appears later.
+- A search reading a pipe is allowed after any producer outside the closed list, also one that prints a file
+  (`sort F`, `diff A B`, `strings F`); of several files given to `cat` only the first is judged, and in a worktree
+  with no graph yet `cat F | grep NAME` is asked once like any bare-name search, not judged by the read rule.
 - The ledger counts what passes through hooks; sessions without hooks are invisible to it.
 - Four of the five hook adapters rest on unverified notes (§3.2); none was run against a live client.
 - Not examined in the build: Windows (link checks are skipped there), repositories with submodules or sparse

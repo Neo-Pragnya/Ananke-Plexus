@@ -156,6 +156,12 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
   several `-e` patterns, `self.name`, `name\s*(`, `^def name`, `fn`/`function` forms, `grep --include GLOB` (the
   glob was read as the pattern), and `find … -exec grep` / `find … | xargs grep`. Searches whose include filters keep
   them to documents (`--include '*.md'`, `-g '*.md'`, `-t md`, the Grep tool's `glob`/`type`) are allowed.
+- The guard no longer refuses a search that filters another command's output (`pytest -q 2>&1 | grep -E
+  'FAILED|name'`, `git log --oneline | grep name`, `ps aux | grep name`): a search with no file operand and no
+  recursive flag on the reading side of a pipe is judged by what feeds the pipe. A closed list of commands that pass
+  source text through keeps its judgement: a file printed by `cat`, `nl`, `sed`, `awk` and the like (`cat F | grep
+  NAME` now follows the whole-read rule of F), `git show REV:path`, `git cat-file`, `git blame`, patch output of
+  `git diff`/`log -p`/`show`, and `find … -exec cat` / `xargs cat`.
 
 ### Measured (details and sources in the reference, §4)
 - Synthetic fixture, 49 questions, `ask` recall@3: 0.827 → 1.000 (every class 1.000).

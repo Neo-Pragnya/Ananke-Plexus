@@ -30,7 +30,7 @@ from ananke.plexus.guard.shell import ShellAction, classify, patch_paths
         ("cat src/app.py 2>&1 | tail -5", ShellAction("ranged_read", path="src/app.py", span=5)),
         (
             "cat src/app.py | grep -n Board",
-            ShellAction("search", path="src/app.py", pattern="Board"),
+            ShellAction("search", path="src/app.py", pattern="Board", piped_read=True),
         ),
     ],
 )

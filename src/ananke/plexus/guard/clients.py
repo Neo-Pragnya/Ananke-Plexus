@@ -152,7 +152,8 @@ def _event(client: str, tool: str, args: Mapping[str, Any], *, cwd: str, session
         found = classify(command)
         return GuardEvent(action=found.action, path=found.path, pattern=found.pattern, command=command,
                           graph_command=found.graph_command, target=found.target, span=found.span,
-                          more_paths=found.more_paths, filters=found.filters, **base)  # fmt: skip
+                          more_paths=found.more_paths, filters=found.filters,
+                          piped_read=found.piped_read, **base)  # fmt: skip
     if kind == "edit":
         text = next((v for v in args.values() if isinstance(v, str) and "*** " in v), "")
         if not path and text:

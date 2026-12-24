@@ -106,6 +106,9 @@ class GuardEvent:
     raw: Mapping[str, Any] = field(default_factory=dict)  # the client's payload, never stored
     more_paths: tuple[str, ...] = ()  # a shell search's other folders or files, after ``path``
     filters: tuple[str, ...] = ()  # a search's include filters: globs, or ``type:NAME``
+    piped_read: bool = (
+        False  # a shell search of the whole file ``path`` through a pipe (``cat F | grep``)
+    )
 
 
 @dataclass(frozen=True)
@@ -541,6 +544,11 @@ class _Run:
         name = known[0]
         if any(self._unlocked(n) for n in known):
             return self.count(Decision(True, "", "search_unlocked", tool))
+        if (
+            self.event.piped_read
+        ):  # ``cat F | grep NAME`` shows no more than ``cat F``: the read rule decides
+            path = _absolute(Path(os.path.abspath(self.event.cwd or os.getcwd())), self.event.path)
+            return self.read(_relative(self.root, path), path)
         miss = f'If that does not answer: ananke context miss "<your question>" --target {name}{self.suffix}   — then search.'
         if _CONSTANT.fullmatch(name) and any(ch.isalpha() for ch in name):
             message = (

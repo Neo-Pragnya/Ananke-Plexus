@@ -18,7 +18,7 @@ from __future__ import annotations
 import posixpath
 import re
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 _SPEC = "docs/reference/graph-first.md"
 
@@ -124,6 +124,8 @@ class ShellAction:
     span: int | None = None  # for a ranged read: how many lines it asks for, when the command says
     # a search's include filters (``--include``, ``-g``: globs; ``-t``: ``type:T``)
     filters: tuple[str, ...] = ()
+    # a search reading the whole file ``path`` through a pipe (``cat F | grep NAME``): a code name follows the read rule
+    piped_read: bool = False
 
 
 _OTHER = ShellAction("other")
@@ -153,7 +155,10 @@ def classify(command: str) -> ShellAction:
     base: str | None = None
     names: dict[str, str | None] = {}  # assignments made earlier in the line; None = unknown value
     segments = _segments(tokens)
+    feeding: list[list[str]] = []  # the earlier commands of the pipeline the current one reads from
     for index, (raw_words, piped_into, settles) in enumerate(segments):
+        if not (index and segments[index - 1][1]):
+            feeding = []
         if _record(raw_words, names, settles):
             continue
         words = _restore(_graph_shape(_strip_prefix(_substitute(raw_words, names))))
@@ -174,9 +179,10 @@ def classify(command: str) -> ShellAction:
             if index and segments[index - 1][1]
             else None
         )
-        found = _classify_words(words, base, nxt, prev)
+        found = _classify_words(words, base, nxt, prev, feeding)
         if found.action != "other":
             return found
+        feeding.append(words)
     return _OTHER
 
 
@@ -394,7 +400,11 @@ def _join(base: str | None, path: str) -> str:
 
 
 def _classify_words(
-    raw: list[str], base: str | None, nxt: list[str] | None, prev: list[str] | None = None
+    raw: list[str],
+    base: str | None,
+    nxt: list[str] | None,
+    prev: list[str] | None = None,
+    feeding: list[list[str]] | None = None,
 ) -> ShellAction:
     words, written = _split_redirects(raw)
     if not words:
@@ -418,7 +428,8 @@ def _classify_words(
         elif head in ("awk", "gawk"):
             found = _awk(words[1:], base)
         elif head in _SEARCHERS:
-            found = _search(head, words[1:], base)
+            piped = feeding if feeding and not _INPUTS.intersection(raw) else None
+            found = _search(head, words[1:], base, piped)
         elif head == "tee":
             files = [w for w in words[1:] if not w.startswith("-")]
             found = ShellAction("edit", path=_join(base, files[0])) if files else None
@@ -486,21 +497,27 @@ def _ananke_args(args: list[str]) -> tuple[str | None, list[str], str | None, bo
     return values.get("--project"), positional, values.get("--target"), "--rev" in values
 
 
-def _git(words: list[str], base: str | None) -> ShellAction | None:
+def _git_sub(words: list[str], base: str | None) -> tuple[str | None, str, list[str]] | None:
+    """(folder, subcommand, its arguments) of a ``git`` command, or None (no subcommand, ``-C`` to a non-path)."""
     i = 1
     where = base
     while i < len(words) and words[i].startswith("-"):
         if words[i] == "-C" and i + 1 < len(words):
             if not _plain(words[i + 1]):
-                return _OTHER
+                return None
             where = _join(where, _expand(words[i + 1]))
             i += 2
         elif words[i] in ("-c", "--git-dir", "--work-tree", "--namespace"):
             i += 2
         else:
             i += 1
-    if i < len(words) and words[i] == "grep":
-        return _search("git-grep", words[i + 1 :], where)
+    return (where, words[i], words[i + 1 :]) if i < len(words) else None
+
+
+def _git(words: list[str], base: str | None) -> ShellAction | None:
+    found = _git_sub(words, base)
+    if found is not None and found[1] == "grep":
+        return _search("git-grep", found[2], found[0])
     return None
 
 
@@ -538,7 +555,7 @@ def _reader(
         ):
             return ShellAction("ranged_read", path=path)
         if nhead in _SEARCHERS:
-            return ShellAction("search", path=path, pattern=_search(nhead, nxt[1:], None).pattern)
+            return None  # the search after it decides (``_fed``): the read rule for a code name, else a text search
     return ShellAction("read", path=path)
 
 
@@ -631,7 +648,10 @@ def _last_operand(args: list[str], *, takes_value: set[str]) -> str | None:
     return operands[-1] if operands else None
 
 
-def _search(head: str, args: list[str], base: str | None) -> ShellAction:
+def _search(
+    head: str, args: list[str], base: str | None, feeding: list[list[str]] | None = None
+) -> ShellAction:
+    """A search; ``feeding``: the commands piping into it, when it stands on the reading side of a pipe."""
     short, long_names = {
         "rg": _RG_ARGS,
         "ag": _AG_ARGS,
@@ -640,7 +660,7 @@ def _search(head: str, args: list[str], base: str | None) -> ShellAction:
     }.get(head, _GREP_ARGS)
     patterns: list[str] = []
     filters: list[str] = []
-    from_file = False
+    from_file = recursive = False
     operands: list[str] = []
     options_done = False
     i = 0
@@ -664,11 +684,13 @@ def _search(head: str, args: list[str], base: str | None) -> ShellAction:
                 filters.append(value)
             elif name == "--type":
                 filters.append(f"type:{value}")
+            recursive |= name in _RECURSIVE or (name == "--directories" and value == "recurse")
         else:
             # a cluster of short flags; the first letter that takes a value eats the rest or the next word
             letters = arg[1:]
             for j, letter in enumerate(letters):
                 if letter not in short:
+                    recursive |= letter in "rR" and head != "rg"  # rg -r is --replace
                     continue
                 value = letters[j + 1 :]
                 if not value:
@@ -682,6 +704,7 @@ def _search(head: str, args: list[str], base: str | None) -> ShellAction:
                     filters.append(value)
                 elif head == "rg" and letter == "t":
                     filters.append(f"type:{value}")
+                recursive |= letter == "d" and value == "recurse"
                 break
     if not patterns and not from_file:
         if not operands:
@@ -691,6 +714,11 @@ def _search(head: str, args: list[str], base: str | None) -> ShellAction:
     more = tuple(p for p in (_join(base, _expand(o)) for o in operands[1:]) if p)
     # several patterns are one per line, as grep itself reads a pattern holding newlines; from a file: unknown
     pattern = "\n".join(patterns) if patterns and not from_file else None
+    if feeding is not None and head != "git-grep" and not recursive and operands in ([], ["-"]):
+        # no file operand, no recursive flag: it reads the pipe, so what feeds the pipe decides
+        return _fed(
+            feeding, base, ShellAction("search", path=base, pattern=pattern, filters=tuple(filters))
+        )
     return ShellAction(
         "search", path=where, pattern=pattern, more_paths=more, filters=tuple(filters)
     )
@@ -732,8 +760,10 @@ def _producer(words: list[str] | None, base: str | None) -> tuple[list[str], lis
 
 def _scoped(head: str, args: list[str], scope: tuple[list[str], list[str]]) -> ShellAction:
     found = _search(head, [a for a in args if a != "{}"], None)
-    if found.action != "search":
-        return found
+    return _within(found, scope) if found.action == "search" else found
+
+
+def _within(found: ShellAction, scope: tuple[list[str], list[str]]) -> ShellAction:
     paths, globs = scope
     return ShellAction("search", path=paths[0] if paths else None, pattern=found.pattern,
                        more_paths=tuple(paths[1:]), filters=found.filters + tuple(globs))  # fmt: skip
@@ -774,3 +804,83 @@ def _find_exec(words: list[str], base: str | None) -> ShellAction | None:
             if run is not None and scope is not None:
                 return _scoped(*run, scope)
     return None
+
+
+# A search with no file operand and no recursive flag on the reading side of a pipe reads the pipe (grep, egrep and
+# fgrep always read their input then; rg, ag and ack read it only when it is a pipe, and search the working folder
+# otherwise, so outside a pipe each keeps the search of the project). It is judged by what feeds the pipe: allowed,
+# unless an earlier command of the pipeline is on this CLOSED list of commands that pass source text through, which
+# keep their judgement. An input redirect (``<``, ``<<<``) is not a pipe.
+_RECURSIVE = frozenset({"--recursive", "--dereference-recursive", "--recurse"})
+_INPUTS = frozenset({"<", "<<", "<<<", "<<-", "<>", "<&"})
+_PASSERS = _READERS | {"nl", "head", "tail", "sed", "awk", "gawk"}  # print a file they are given
+_NO_PATCH = frozenset({"--stat", "--numstat", "--shortstat", "--name-only", "--name-status", "--summary",
+                       "--dirstat", "--compact-summary", "--raw", "-s", "--no-patch", "--quiet"})  # fmt: skip
+_PATCH = re.compile(
+    r"-p|-u|--patch|--patch-with-stat|--patch-with-raw|-U\d*|--unified(=\d+)?|-L.*|--cc"
+)
+
+
+def _fed(feeding: list[list[str]], base: str | None, found: ShellAction) -> ShellAction:
+    for k, words in enumerate(feeding):
+        head = posixpath.basename(words[0])
+        if head in _PASSERS and (files := _passer_files(head, words[1:])):
+            # a whole read through the pipe: the read rule of that file decides for a code name (core.search)
+            return replace(found, path=_join(base, _expand(files[0])), piped_read=True)
+        if head == "git" and (sub := _git_sub(words, base)) is not None:
+            where, command, rest = sub
+            shown = [a.partition(":")[2] for a in rest if ":" in a and not a.startswith("-")]
+            if command in ("show", "cat-file") and shown and shown[0]:
+                return replace(
+                    found, path=_join(where, shown[0])
+                )  # git show REV:path: a search of that path
+            blamed = [a for a in rest if not a.startswith("-")]
+            if command in ("blame", "annotate") and blamed:
+                return replace(found, path=_join(where, blamed[-1]))
+            if (
+                any(_PATCH.fullmatch(a) for a in rest)
+                or (
+                    command in ("show", "diff")
+                    and not any(a.partition("=")[0] in _NO_PATCH for a in rest)
+                )
+                or (command == "format-patch" and "--stdout" in rest)
+            ):
+                return replace(found, path=where)  # patch text: a search of the project, as before
+        run, scope = None, None
+        if head == "find":
+            for flag in ("-exec", "-execdir"):
+                if flag in words and words.index(flag) + 1 < len(words):
+                    run, scope = (
+                        words[words.index(flag) + 1],
+                        _producer(words[: words.index(flag)], base),
+                    )
+        elif head == "xargs":
+            rest = [a for a in words[1:] if a.startswith("-") or a.isdigit()]  # options, roughly
+            run = words[1 + len(rest)] if len(words) > 1 + len(rest) else None
+            scope = _producer(feeding[k - 1], base) if k else None
+        if run is not None and posixpath.basename(run) in _PASSERS:
+            return _within(found, scope) if scope is not None else found
+    return _OTHER
+
+
+def _passer_files(head: str, args: list[str]) -> list[str]:
+    """The files a command of ``_PASSERS`` prints (its program or script is not one)."""
+    if head in ("head", "tail"):
+        path = _last_operand(args, takes_value={"-n", "-c", "--lines", "--bytes"})
+        return [path] if path else []
+    valued = {
+        "sed": ("-e", "-f", "--expression", "--file"),
+        "awk": ("-f", "-v", "-F"),
+        "gawk": ("-f", "-v", "-F"),
+    }
+    takes = valued.get(head, ())
+    operands, script_given, i = [], head not in valued, 0
+    while i < len(args):
+        arg = args[i]
+        i += 1
+        if arg in takes:
+            script_given |= arg in ("-e", "-f", "--expression", "--file")
+            i += 1
+        elif not arg.startswith(("-", "+")) and "=" not in arg:
+            operands.append(arg)
+    return operands if script_given else operands[1:]
