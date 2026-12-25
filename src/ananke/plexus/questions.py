@@ -1259,6 +1259,18 @@ def table(
     index = _index(root)
     names = _choose_tables(index, query)
     found = _table_uses(index, set(names))
+    from ananke.plexus.flow import param_writers
+
+    for rel, symbol, line, table_name, param in param_writers(
+        root, index, set(names or [query.lower()])
+    ):
+        found.append(
+            (
+                rel,
+                TableUse(table_name, "writes", symbol, line, f"table named by parameter {param}"),
+                "",
+            )
+        )
     if names or re.fullmatch(
         r"[A-Za-z_][\w.]*", query
     ):  # .sql files in any folder, read at question time

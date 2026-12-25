@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -626,6 +627,7 @@ class _Walk:
                 self.out.setdefault(e.source, []).append((int(line), self.by_id[e.target]))
         self.classes = _Classes(root, graph)
         self.writes = table_writes(root) if tables else None
+        self.graph = graph
         self.seen: set[tuple[str, str]] = set()
 
     def target(self, n: Any) -> _Target | None:
@@ -638,8 +640,12 @@ class _Walk:
         text = ""
         if self.writes is not None:
             written = self.writes.get((t.path, t.name), [])
-            text += f"  writes {', '.join(written[:5])}" + (f" (+{len(written) - 5} more)" if len(written) > 5
-                                                            else "") if written else "  writes no table"  # fmt: skip
+            parts = [
+                ", ".join(written[:5])
+                + (f" (+{len(written) - 5} more)" if len(written) > 5 else "")
+            ]
+            parts = (parts if written else []) + _param_tables(self.root, self.graph, t)
+            text += f"  writes {'; '.join(parts)}" if parts else "  writes no table"
         if self.check:
             seen, why = _scan(self.root, t.path, t.name, t.method, t.fn, self.check, self.classes)
             mark = _mark(seen).strip()
@@ -853,6 +859,239 @@ def _forward(root: Path, graph: Any, name: str, rel: str | None, depth: int, tab
         {r.strip().split(":", 1)[0] for r in rows if r.strip().split(":", 1)[0].endswith(".py")}
     )
     return shapes._done(root, lines, paths, {"found": bool(targets), "functions": len(walk.seen)})
+
+
+# ── tables named through a parameter (--tables) ───────────────────────────────────────────────────────────────
+
+MAX_VALUES = 8
+_MARK = re.compile(r"__dyn(\d+)__")
+
+
+def _marked(node: ast.expr, parts: list[ast.expr]) -> str | None:
+    """The text of a string, f-string or ``+`` chain with each run-time part as a numbered marker (kept in parts)."""
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.JoinedStr):
+        text = ""
+        for v in node.values:
+            if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                text += v.value
+            else:
+                parts.append(v.value if isinstance(v, ast.FormattedValue) else v)
+                text += f"__dyn{len(parts) - 1}__"
+        return text
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        sides = []
+        for side in (node.left, node.right):
+            got = _marked(side, parts)
+            if got is None:
+                parts.append(side)
+                got = f"__dyn{len(parts) - 1}__"
+            sides.append(got)
+        return "".join(sides)
+    return None
+
+
+def _run_time_writes(fn: _Def) -> list[tuple[str, ast.expr]]:
+    """(table name with a marker, the run-time part that names it) for each SQL write whose table is built at run
+    time; a table name that the string spells out is in the facts already and is not repeated here."""
+    from ananke.plexus.intel import data_model
+
+    out: list[tuple[str, ast.expr]] = []
+    done: set[int] = set()
+    for node in ast.walk(fn):
+        if id(node) in done or not isinstance(node, (ast.JoinedStr, ast.BinOp)):
+            continue
+        parts: list[ast.expr] = []
+        text = _marked(node, parts)
+        if not text or not parts or len(text) > 4096:
+            continue
+        if data_model._head_of(text) not in data_model.SQL_HEADS:
+            continue
+        done.update(id(n) for n in ast.walk(node))
+        try:
+            refs = data_model._read_sql(text, trusted=False).refs
+        except Exception:  # noqa: S112 - the SQL reader failing loses this string only
+            continue
+        for ref in refs:
+            marks = _MARK.findall(ref.name)
+            if ref.access == "write" and len(marks) == 1:
+                out.append((ref.name, parts[int(marks[0])]))
+    return out
+
+
+def _bound(
+    root: Path, rel: str, tree: ast.Module | None, scope: ast.AST | None, name: str
+) -> ast.expr | None:
+    """The expression ``name`` is bound to once: in the scope, at module level, or as a constant imported into the
+    file (through the facts' imports). None when it is bound more than once or cannot be told."""
+    from ananke.plexus import questions as q
+
+    for holder in (scope, tree):
+        nodes = (
+            (holder.body if isinstance(holder, ast.Module) else ast.walk(holder)) if holder else ()
+        )
+        found = [n.value for n in nodes if isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value is not None
+                 and _named(n.targets[0] if isinstance(n, ast.Assign) else n.target, name)]  # fmt: skip
+        if found:
+            return found[0] if len(found) == 1 else None
+    index = q._index(root)
+    facts = index.files.get(rel)
+    mods = q._imported_from(facts, rel).get(name, set()) if facts else set()
+    defs = [d for d in q._all_defs(index).get(name, [])
+            if any(q._names_module(m, q._module_of(d.path)) for m in mods)]  # fmt: skip
+    other = lookup._tree(root, defs[0].path) if len(defs) == 1 else None
+    return next((n.value for n in (other.body if other else ()) if isinstance(n, (ast.Assign, ast.AnnAssign))
+                 and n.lineno == defs[0].constant.line), None)  # fmt: skip
+
+
+def _named(target: ast.expr, name: str) -> bool:
+    return isinstance(target, ast.Name) and target.id == name
+
+
+def _eval(node: ast.expr | None) -> Any:
+    try:
+        return ast.literal_eval(node) if node is not None else None
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return None
+
+
+def _members(node: ast.expr | None, part: str, at: int | None) -> list[Any] | None:
+    """What a loop over a literal collection gives: a dict's keys or values (``part``), a list's items, or item
+    ``at`` of each pair. None when one of them is not a literal."""
+    if isinstance(node, ast.Dict) and None not in node.keys:
+        elts = node.values if part == "values" or (part == "items" and at == 1) else node.keys
+        at = None if part == "items" else at
+    elif isinstance(node, (ast.List, ast.Tuple, ast.Set)) and part == "keys":
+        elts = list(node.elts)
+    else:
+        return None
+    got = [_eval(e) for e in elts]
+    if at is not None:
+        got = [g[at] if isinstance(g, tuple) and len(g) > at else None for g in got]
+    return None if any(g is None for g in got) else got
+
+
+def _values(root: Path, site: _Site, expr: ast.expr) -> tuple[list[Any] | None, str]:
+    """The values a call site passes: a literal, a name bound to one, or a loop variable over a literal collection
+    (``for k in D``, ``for k, v in D.items()``, ``.keys()``, ``.values()``, ``sorted(...)``). None when they cannot
+    be read from the source; and the upper-case constant they come from, if any."""
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, (str, int)):
+        return [expr.value], ""
+    if not isinstance(expr, ast.Name):
+        return None, ""
+    scope = site.scope
+    loops = [n for n in ast.walk(scope or site.tree) if isinstance(n, (ast.For, ast.AsyncFor))
+             and _binds(n.target, expr.id) and n.lineno <= site.call.lineno <= (n.end_lineno or n.lineno)]  # fmt: skip
+    if not loops:
+        held = _eval(_bound(root, site.path, site.tree, scope, expr.id))
+        return [held] if isinstance(held, (str, int)) else None, ""
+    loop = loops[-1]
+    if isinstance(loop.target, ast.Name):
+        at = None
+    elif isinstance(loop.target, ast.Tuple) and all(
+        isinstance(e, ast.Name) for e in loop.target.elts
+    ):
+        at = [e.id for e in loop.target.elts].index(expr.id)  # type: ignore[attr-defined]
+    else:
+        return None, ""
+    it: ast.expr = loop.iter
+    part = "keys"
+    if isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id in ("sorted", "list", "tuple") \
+            and len(it.args) == 1:  # fmt: skip
+        it = it.args[0]
+    if isinstance(it, ast.Call) and isinstance(it.func, ast.Attribute) and not it.args \
+            and it.func.attr in ("items", "keys", "values"):  # fmt: skip
+        part = it.func.attr
+        it = it.func.value
+    node = _bound(root, site.path, site.tree, scope, it.id) if isinstance(it, ast.Name) else it
+    return _members(node, part, at), it.id if isinstance(it, ast.Name) and it.id.isupper() else ""
+
+
+def _param_tables(
+    root: Path, graph: Any, t: _Target, into: dict[str, str] | None = None
+) -> list[str]:
+    """ "(table named by parameter P: values — from N call sites; M cannot tell: where)" for each SQL write whose
+    table name is built from a parameter of ``t`` (directly, or through a lookup in a literal list or dict); ``into``
+    gets each table name read and its parameter."""
+    params = {a.arg for a in (*t.fn.args.posonlyargs, *t.fn.args.args, *t.fn.args.kwonlyargs)}
+    out: list[str] = []
+    for name, part in _run_time_writes(t.fn):
+        expr, table = part, None
+        if isinstance(expr, ast.Name) and expr.id not in params:
+            bound = [n.value for n in ast.walk(t.fn) if isinstance(n, ast.Assign) and len(n.targets) == 1
+                     and isinstance(n.targets[0], ast.Name) and n.targets[0].id == expr.id]  # fmt: skip
+            expr = bound[0] if len(bound) == 1 else expr
+        if isinstance(expr, ast.Subscript):
+            held = expr.value
+            table = _eval(_bound(root, t.path, lookup._tree(root, t.path), t.fn, held.id)
+                          if isinstance(held, ast.Name) else held)  # fmt: skip
+            expr = expr.slice if isinstance(table, (dict, list, tuple)) else part
+        if not (isinstance(expr, ast.Name) and expr.id in params):
+            why = f"(table named by {shapes._one(part)}: cannot tell, not a parameter)"
+            out += [why] if why not in out else []
+            continue
+        found: list[str] = []
+        unread: list[str] = []
+        source: set[str] = set()
+        sites = [s for s in _sites(root, graph, t) if s.scope is not t.fn]
+        for s in sites:
+            given = [
+                a for i, a in enumerate(s.call.args) if _parameter(t, s.call, i, None) == expr.id
+            ]
+            given += [k.value for k in s.call.keywords if k.arg == expr.id]
+            got, origin = _values(root, s, given[0]) if len(given) == 1 else (None, "")
+            if got is not None and table is not None:
+                got = [table.get(v) if isinstance(table, dict) else table[v]
+                       if isinstance(v, int) and -len(table) <= v < len(table) else None for v in got]  # fmt: skip
+            head, _, tail = _MARK.split(name, maxsplit=1)
+            names = [head + v + tail for v in got if isinstance(v, str)] if got else []
+            if got is None or len(names) != len(got):
+                unread.append(f"{s.path}:{s.line}")
+                continue
+            found += [n for n in names if n not in found]
+            source |= {origin} - {""}
+        if into is not None:
+            into.update({n: expr.id for n in found if n not in into})
+        if not sites:
+            out.append(f"(table named by parameter {expr.id}: no resolved call site)")
+            continue
+        hint = f": context constant {min(source)}" if len(source) == 1 else ""
+        shown = ", ".join(found[:MAX_VALUES]) + (f" (+{len(found) - MAX_VALUES} more{hint})"
+                                                  if len(found) > MAX_VALUES else "")  # fmt: skip
+
+        known = len(sites) - len(unread)
+        text = f"table named by parameter {expr.id}: {shown or 'no value read'}"
+        text += f" — from {known} call site{'s' if known != 1 else ''}" if known else ""
+        if unread:
+            text += (f"{';' if known else ' —'} {len(unread)} call site{'s' if len(unread) > 1 else ''} cannot "
+                     f"tell: {', '.join(unread[:3])}" + (f" (+{len(unread) - 3} more)" if len(unread) > 3 else ""))  # fmt: skip
+        out += [f"({text})"] if f"({text})" not in out else []
+    return out
+
+
+def param_writers(root: Path, index: Any, wanted: set[str]) -> list[tuple[str, str, int, str, str]]:
+    """(path, symbol, line, table, parameter) of each function whose SQL names its table through a parameter that a
+    caller fills with one of the wanted names. Only files where a SQL keyword is followed by a run-time part
+    (``FROM {t}``, ``INTO " + t``) are parsed."""
+    pattern = r"""(into|update|from)[[:space:]]+(["`[]?\{|["'][[:space:]]*\+)"""
+    listed = lookup._git(root, "grep", "-l", "-i", "-E", "-e", pattern, "--untracked", "--", "*.py")
+    files = set(listed.splitlines())
+    if not files:
+        return []
+    graph = index.graph()
+    nodes = [n for n in graph.nodes if n.kind in ("function", "method") and n.path in files]
+    out = []
+    for n in nodes[:MAX_FROM]:
+        fn = _def_at(lookup._tree(root, n.path), n.name.rsplit(".", 1)[-1], _line(n))
+        if fn is None or not _run_time_writes(fn):
+            continue
+        named: dict[str, str] = {}
+        _param_tables(
+            root, graph, _Target(n.name, n.path, fn, n.kind == "method", n.node_id), named
+        )
+        out += [(n.path, n.name, fn.lineno, t, p) for t, p in named.items() if t.lower() in wanted]
+    return out
 
 
 # ── calls --from A,B --to X ─────────────────────────────────────────────────────────────────────────────────────

@@ -862,3 +862,51 @@ def usage(
         typer.echo("error: --by takes session, agent, worktree or day (INVALID_REQUEST)", err=True)
         raise typer.Exit(2)
     _text(report(project, by=by, since=_since(since)), as_json)  # type: ignore[arg-type]
+
+
+evalset_app = typer.Typer(
+    help="Score this build on a question set kept outside any repository (a gate before a build goes live)"
+)
+context_app.add_typer(evalset_app, name="evalset")
+_SET = typer.Option(..., "--set", help="The question set (JSONL), kept outside any repository")
+
+
+@evalset_app.command("check")
+def evalset_check(set_path: Path = _SET) -> None:
+    """Check a set's form without running it."""
+    from ananke.plexus.evalset import SetError, load
+
+    try:
+        qs = load(set_path)
+    except SetError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    typer.echo(
+        f"set ok: {len(qs.questions)} questions, threshold {qs.threshold:.2f}, {qs.seconds}s each"
+    )
+
+
+@evalset_app.command("run")
+def evalset_run(
+    set_path: Path = _SET,
+    repo: Path = typer.Option(..., "--repo", help="The repository to answer from (only read)"),
+    rev: str | None = typer.Option(
+        None, "--rev", help="At this commit (default: the set's rev, else HEAD)"
+    ),
+    build: str | None = typer.Option(None, "--build", help="A label for this build in the report"),
+    work: Path | None = typer.Option(
+        None, "--work", help="Keep the clone here between runs (outside the repository)"
+    ),
+    as_json: bool = _JSON,
+) -> None:
+    """Answer every question in a clone at the commit; exit 1 below the set's threshold."""
+    from ananke.plexus.evalset import SetError, report, run
+
+    try:
+        result = run(set_path, repo, rev=rev, build=build, work=work)
+    except SetError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    typer.echo(json.dumps(result, indent=1) if as_json else report(result), nl=as_json)
+    if not result["passed"]:
+        raise typer.Exit(1)
