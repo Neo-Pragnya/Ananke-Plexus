@@ -346,6 +346,25 @@ base 1-5 (ours and theirs changed it)`, `ours only (theirs removed it)`). `table
 files in any folder (a schema kept among documents too), at question time, as rows of symbol
 `(SQL file)`; at most 50 files a table; nothing is stored and the facts version is unchanged.
 
+**Where a value goes, attribute receivers, classes of one name** (0.4.0, P22). `flow F.P --forward` starts from
+parameter P of F and lists the functions the value is passed to: one row per function reached, naming each of its
+parameters that gets the value (`bakery/orders.py:14 bake(loaf)  derived: name (name = order.strip(), line 7) at
+line 8`; `mix(dough, size)  dough as is; size derived: order.size`), indented per hop, each hop marked on its own;
+`--depth N` (at most 3) follows each again. A call is followed where the graph has its call edge or the source binds
+its receiver (as `calls` resolves it); a local name bound from the value (`n = p.strip()`, `for x in p`) is followed
+and marked `derived`, as is any expression built from it. `*args`, `**kwargs`, a spread and a call through an
+expression are `cannot tell` rows with the reason. Per function, calls outside the project (and methods of a
+literal) are one `outside the project, not followed` row, and calls of a name the project also defines on a receiver
+the code does not bind are one `cannot tell, not resolved` row, each by name with its lines (at most 5 names, then a
+count). A function reached twice is `(listed above)`.
+`--tables` adds `writes T` (or `writes no table`) from the same facts as `table`; `--check C` adds `calls C: yes
+(line N)`, `no`, or `by name (…)`, from the code of `calls`. At most 60 rows, then `... and N more`; works at
+`--rev`; nothing is stored. `calls` (and `flow`) also resolve a receiver held in an attribute, `self.attr` or
+`param.attr`, when the class body binds the attribute to one project class: built by `C(...)`, annotated, or only
+ever assigned a parameter annotated with C (`None` aside); a base in the graph that binds it counts. Two project
+classes of one name keep their own methods: the class the function's file defines or imports is used; when it
+cannot be told and the classes disagree, the row stays `yes`, marked `by name (two classes named X)`.
+
 **File operations** (0.4.0, P17). `fileops [PATH]` lists every call of the closed table in `ananke.plexus.fileops.FILE_OPERATIONS` (the same table as the commands reference, checked by a test), grouped by kind with counts. Functions are resolved by import binding, `open` by the scope rule above; method forms (`.write_text`, `.unlink`, ...) are matched by name on any receiver that is not an imported name and marked `method, by name` (receiver types are not checked); `.replace` and `.rename` count only with one positional argument. `--writes` leaves out opens whose mode proves them read-only (a literal mode without `w`, `a`, `x` or `+`, no mode at all, or `os.open` flags that are `os.O_*` names without a write flag); a mode that is not a literal counts as a write, marked `mode not literal`.
 
 **The import lines of a module, by its path** (0.4.0, P15). `callers tests/helper.py` lists the lines that import
@@ -921,7 +940,7 @@ uses the same rule, which fixes hooks installed from a linked worktree that git 
 Read-only: `ananke.context.literal`, `.constant`, `.table` (`verb`, `column`), `.config`, `.tests`, `.attribute`
 (`name`, `class`, `path`), `.handlers` (`exception`, `path`, `broad`), `.fileops` (`path`, `kind`, `writes`), `.inherits`
 (`name`, `path`), `.params` (`name`, `annotation`, `default`, `path`), `.ask`, `.miss`, `.usage`, `key`/`value`/`keys`
-on `.constant`, `history` on `.literal`, `.symbol` and `.table`, `.flow` (`name`, `returns`, `depth` 1-3, `path`),
+on `.constant`, `history` on `.literal`, `.symbol` and `.table`, `.flow` (`name`, `returns`, `depth` 1-3, `path`, `forward`, `tables`, `check`),
 `.calls` (`to`, `from` (at most 200), `from_file`, `from_class`, `path`), and `with` on the existing `.callers`;
 `ananke.work.plan`, `.list`, `.check`. `rev` on `.outline`, `.symbol`, `.callers`, `.literal`, `.constant`, `.table`,
 `.attribute`, `.handlers` and `.tests`; `against` on `.outline`, `.symbol` and `.callers`; `path` on `.tests` (0.4.0,
@@ -1058,6 +1077,7 @@ alone: 88 of 26,058 (the 1.5 s wall cap). With the CPU budget and no checkpoint 
   counts).
 - Builtins and `fileops` (P17): a call through another name bound to the builtin (`f = open; f(p)`, `from builtins import open as o`) is not followed (the assignment or import line is listed); `getattr(builtins, "open")` and `globals()` tricks are not seen; a walrus in a comprehension is taken to bind in the comprehension; the guard adds its two hint lines only to a search it already refuses (a builtin's name that no project symbol has is not refused). `fileops`: method forms are matched by name (a project method named `open` or `touch` is listed as one), an imported module's other functions (`tarfile.open` excepted, it is in the table) are not; Python files only; on the tool server since P19.
 - P19 questions: `constant --keys` reads literals only (see above); `inherits` sees module-level classes through the graph and nested classes only by the written name of their base, resolves a base only as the graph does (a base made at run time or through an assignment the graph does not follow is "not resolved"), and does not follow metaclasses, `__mro_entries__` or `type(...)`; its `super()` targets are for the zero-argument form in the method itself; `params` reads definitions and calls by name, not by callee (a call of another function with the same keyword is listed); `literal --history` counts lines, not occurrences, and lists no merge commits (as `git log -S` does by default).
+- `flow --forward` (P22): a value stored in an attribute, a container or a global and read back later is not followed; a parameter rebound to something else is still followed; calls inside a nested function or lambda of F count as F's; `--tables` names only what the facts attribute to the function itself (not to helpers it does not pass the value to). Attribute receivers: each attribute of a chain is resolved the same way, from what the class's own methods or class body bind (code outside the class that sets it is not read).
 - P21: `calls` binds receivers inside the asked function only (an attribute such as `self.store` or a value returned by another call is not followed); classes are matched by their last name, so two project classes of one name share their methods; `.sql` files are read only when tracked (`git grep`).
 - P20 questions: `flow` is one hop per call and never a whole-program analysis; calls through `getattr`, a dict of functions, `functools.partial` or an object of unknown type are not sites (`callers` lists them as possible calls); `nonlocal`/`global` rebinding, attribute values (use `attribute`) and values passed inside `*args` are not followed. `calls` matches by name, not by callee (a method of another class with the same name is a `yes`). Constructed-instance methods: only the three receiver forms above, one file at a time. `--history` does not follow renamed files, reads at most 200 commits of the file, and does not see a `CREATE TABLE` built at run time. Not built in P20 (bound reached): outline's base side as a third column at a merge conflict, `.sql` files in a docs-like folder indexed as SQL, guard lines naming `flow`/`calls`, and the tool-server tools for `flow`, `calls` and the two `--history` forms.
 - Module imports by path: `importlib`, `__import__`, star imports and `sys.path` edits are not followed; a bare name

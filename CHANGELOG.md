@@ -191,6 +191,15 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
   - P21: tool server `ananke.context.flow`, `.calls` and `history` on `.symbol`/`.table`, in the default
     read-only tool list. The guard names `calls`/`flow` for a refused search written as a call (`NAME(`) and for a
     second refused read of the same file; no decision changes.
+  - P22: `context flow F.P --forward [--depth N] [--tables] [--check C]`: the functions P's value is passed on to,
+    one row each (one hop per level, at most 3, the call edges of the graph plus receivers the source binds), each
+    marked `as is` or `derived` (changed on the way, with the binding); `--tables` names the SQL tables each one
+    writes (the facts `table` uses), `--check C` says whether each one calls C (the code of `calls`). `*args`,
+    `**kwargs` and calls through expressions are `cannot tell`; library calls and unresolved calls are grouped by name. Also the
+    `forward`, `tables` and `check` options of the tool server's `ananke.context.flow`. `calls` resolves a receiver
+    held in an attribute (`self.store.save()`) the class body binds (a construction, an annotation, a typed
+    parameter assigned to it; a base in the graph too) and tells two project classes of one name apart by the file's
+    import; when it cannot, the row stays `yes`, marked `by name (two classes named X)`.
   - `literal` labels strings used as code that the facts index does not hold (conditional expression, subscript
     key, default value, return value, set/list member, dict key/value, …; anything else `string`); for words, or
     when nothing is found, it names the document search the guard allows (comments and documents are not indexed).
