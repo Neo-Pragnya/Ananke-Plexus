@@ -363,7 +363,18 @@ and marked `derived`, as is any expression built from it. `*args`, `**kwargs`, a
 expression are `cannot tell` rows with the reason. Per function, calls outside the project (and methods of a
 literal) are one `outside the project, not followed` row, and calls of a name the project also defines on a receiver
 the code does not bind are one `cannot tell, not resolved` row, each by name with its lines (at most 5 names, then a
-count). A function reached twice is `(listed above)`.
+count). A function reached twice is `(listed above)`. A later call written the same way (the same name or chain) in
+the same function as a call the graph resolved reaches the same function (P24; the graph keeps one call edge per
+caller and callee, on one of its lines, so such calls used to be `cannot tell, not resolved`).
+**Through a value stored on `self`** (P24): when a method stores the value (or one derived from it) on the instance,
+`self.tray = tray`, the row `stored as self.tray (line 19); read by 2 other methods of Oven:` follows, then each
+method of the same class that reads `self.tray` (`bakery/oven.py:24 Oven.light  reads self.tray`) with the calls
+it hands the value to, indented, as for a parameter (`n = self.tray` is followed too); `; not passed to any call`
+when a reader does nothing the walk follows with it; `not read by another method of Oven` when none reads it. Any
+other assignment to `self.tray` in the class's methods is named: `; also set at line 35 (Oven.swap), so a reader may
+get that value`. One stored hop: a value a reader stores again is not followed. Only methods whose first parameter
+is `self` are read; subclasses and code outside the class are not followed, and the row
+`(subclasses and code outside Oven are not followed: ananke context attribute tray --class Oven)` says so.
 `--tables` adds `writes T` (or `writes no table`) from the same facts as `table`; a writer whose SQL builds its
 table name from a parameter (an f-string or `+` over it, or a lookup in a literal list or dict) gets `writes (table
 named by parameter kind: loaves, rolls — from 2 call sites; 1 call site cannot tell: pantry/store.py:25)` (P23):
@@ -374,7 +385,8 @@ value that cannot be read (a parameter of the caller, a call result) is `cannot 
 named by anything other than a parameter is `cannot tell, not a parameter`. `table NAME` lists such a writer as
 `writes  table named by parameter P`: only files where a SQL write is followed by a run-time part are parsed, a
 writer is followed only when some string in the project holds the part a caller would give, and its callers are
-the graph's call edges (measured: about 1 s more per `table` in a repository with 28 such writers); `--check C` adds `calls C: yes
+the graph's call edges (measured: about 1 s more per `table` in a repository with 28 such writers; P24: about
+0.5 s more, see the limits); `--check C` adds `calls C: yes
 (line N)`, `no`, or `by name (…)`, from the code of `calls`. At most 60 rows, then `... and N more`; works at
 `--rev`; nothing is stored. `calls` (and `flow`) also resolve a receiver held in an attribute, `self.attr` or
 `param.attr`, when the class body binds the attribute to one project class: built by `C(...)`, annotated, or only
@@ -1133,7 +1145,15 @@ alone: 88 of 26,058 (the 1.5 s wall cap). With the CPU budget and no checkpoint 
   `cannot tell`, not followed further up); a name rebound in the writer, `.format` and `%` strings are not read;
   `table NAME` matches the full name each writer's callers give. `evalset` answers at a commit, not uncommitted
   edits, and a first run in a new clone builds the graph there (slower than a warm cache).
-- `flow --forward` (P22): a value stored in an attribute, a container or a global and read back later is not followed; a parameter rebound to something else is still followed; calls inside a nested function or lambda of F count as F's; `--tables` names only what the facts attribute to the function itself (not to helpers it does not pass the value to). Attribute receivers: each attribute of a chain is resolved the same way, from what the class's own methods or class body bind (code outside the class that sets it is not read).
+- `table NAME` with such writers (P24): the facts index is loaded once per question (it was loaded again for every
+  imported constant a value came through), and a writer is followed only when its own file or a caller's file holds
+  the part as a string or imports a name from a file that does (the only places a value can be read from). Measured
+  in one repository with 27 candidate writers: 1.45 s → 1.0 s (0.45 s before P23). What is left is parsing the
+  files with run-time SQL writes and walking their functions (about 0.25 s), loading the graph for the call edges
+  (0.1-0.15 s) and following the writers whose part some caller's file holds (about 0.15 s); going back to about
+  0.5 s would take stored facts: per function, its run-time SQL writes (marker, head and tail of the name, the
+  parameter), and per call site the literal or constant each argument names.
+- `flow --forward` (P22): a value stored in an attribute, a container or a global and read back later is not followed (P24: `self.X` read by another method of the same class is, one hop); a parameter rebound to something else is still followed; calls inside a nested function or lambda of F count as F's; `--tables` names only what the facts attribute to the function itself (not to helpers it does not pass the value to). Attribute receivers: each attribute of a chain is resolved the same way, from what the class's own methods or class body bind (code outside the class that sets it is not read).
 - P21: `calls` binds receivers inside the asked function only (an attribute such as `self.store` or a value returned by another call is not followed); classes are matched by their last name, so two project classes of one name share their methods; `.sql` files are read only when tracked (`git grep`).
 - P20 questions: `flow` is one hop per call and never a whole-program analysis; calls through `getattr`, a dict of functions, `functools.partial` or an object of unknown type are not sites (`callers` lists them as possible calls); `nonlocal`/`global` rebinding, attribute values (use `attribute`) and values passed inside `*args` are not followed. `calls` matches by name, not by callee (a method of another class with the same name is a `yes`). Constructed-instance methods: only the three receiver forms above, one file at a time. `--history` does not follow renamed files, reads at most 200 commits of the file, and does not see a `CREATE TABLE` built at run time. Not built in P20 (bound reached): outline's base side as a third column at a merge conflict, `.sql` files in a docs-like folder indexed as SQL, guard lines naming `flow`/`calls`, and the tool-server tools for `flow`, `calls` and the two `--history` forms.
 - Module imports by path: `importlib`, `__import__`, star imports and `sys.path` edits are not followed; a bare name

@@ -215,6 +215,12 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
     `--work` only when its `origin` is the repository asked and its settings are those a clone writes (anything else
     there is refused and left as it is); clones, checks out and answers with no user or system git settings, no
     hooks, no file monitor and no submodule recursion, so nothing the repository read names can run.
+  - P24: `flow F.P --forward` follows a value a method stores on `self` into the other methods of the same class that
+    read it (`stored as self.tray (line 19); read by 2 other methods of Oven:`, then each reader's calls), names any
+    other assignment to that attribute in the class (`also set at line 35 (Oven.swap), so a reader may get that
+    value`), one stored hop; a later call written the same way as a resolved call in the same function is resolved
+    too (it was `cannot tell, not resolved`). `table NAME` with writers named through a parameter: about 1.45 s →
+    1.0 s in one measured repository (facts index loaded once; writers no caller's file can name are not followed).
   - `literal` labels strings used as code that the facts index does not hold (conditional expression, subscript
     key, default value, return value, set/list member, dict key/value, …; anything else `string`); for words, or
     when nothing is found, it names the document search the guard allows (comments and documents are not indexed).

@@ -593,8 +593,28 @@ def _passes(expr: ast.expr, names: dict[str, str]) -> str | None:
     """ "as is" for a followed name passed unchanged, "derived" for an expression built from one, else None."""
     if isinstance(expr, ast.Name) and expr.id in names:
         return names[expr.id]
+    if isinstance(expr, ast.Attribute) and (_self_attr(expr) or "") in names:
+        return names[_self_attr(expr) or ""]
     used = {n.id for n in ast.walk(expr) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+    used |= {a for n in ast.walk(expr) if isinstance(n, ast.Attribute) and (a := _self_attr(n))}
     return "derived" if used & names.keys() else None
+
+
+def _self_attr(node: ast.AST) -> str | None:
+    """``self.X`` (a value stored on the instance) as the key ``self.X``, else None."""
+    if (
+        isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "self"
+    ):
+        return f"self.{node.attr}"
+    return None
+
+
+def _on_self(fn: _Def) -> bool:
+    """A method whose first parameter is named ``self`` (the only spelling followed through stored values)."""
+    first = (*fn.args.posonlyargs, *fn.args.args)[:1]
+    return bool(first) and first[0].arg == "self"
 
 
 def _followed(fn: _Def, start: dict[str, str]) -> dict[str, str]:
@@ -634,6 +654,9 @@ class _Walk:
         self.writes = table_writes(root) if tables else None
         self.graph = graph
         self.seen: set[tuple[str, str]] = set()
+        self.chains: dict[str, dict[int, set[str]]] = {}
+        self.stored: set[tuple[str, str]] = set()
+        self.memo: list[Any] = []  # the facts index, loaded once for the walk when a value needs it
 
     def target(self, n: Any) -> _Target | None:
         fn = _def_at(lookup._tree(self.root, n.path), n.name.rsplit(".", 1)[-1], _line(n))
@@ -649,7 +672,9 @@ class _Walk:
                 ", ".join(written[:5])
                 + (f" (+{len(written) - 5} more)" if len(written) > 5 else "")
             ]
-            parts = (parts if written else []) + _param_tables(self.root, self.graph, t)
+            parts = (parts if written else []) + _param_tables(
+                self.root, self.graph, t, memo=self.memo
+            )
             text += f"  writes {'; '.join(parts)}" if parts else "  writes no table"
         if self.check:
             seen, why = _scan(self.root, t.path, t.name, t.method, t.fn, self.check, self.classes)
@@ -676,6 +701,16 @@ class _Walk:
         written = chain or shapes._one(func)
         hits = [n for line, n in self.out.get(t.node_id, []) if short and line == call.lineno
                 and n.name.rsplit(".", 1)[-1] == short]  # fmt: skip
+        if not hits and chain:
+            # the graph keeps one call edge per caller and callee, on its first line: a later call written the same
+            # way in the same function reaches the same function
+            lines = self.chains.get(t.node_id)
+            if lines is None:
+                lines = self.chains[t.node_id] = {}
+                for c in (c for c in ast.walk(t.fn) if isinstance(c, ast.Call)):
+                    lines.setdefault(c.lineno, set()).add(lookup._chain(c.func) or "")
+            hits = list({n.node_id: n for line, n in self.out.get(t.node_id, [])
+                         if n.name.rsplit(".", 1)[-1] == short and chain in lines.get(line, ())}.values())  # fmt: skip
         via = ""
         if not hits and isinstance(
             call.func, ast.Attribute
@@ -724,7 +759,70 @@ class _Walk:
             "not resolved" if short in self.shorts or not chain else "",
         )
 
-    def rows(self, t: _Target, start: dict[str, str], depth: int, indent: str) -> list[str]:
+    def stores(self, t: _Target, names: dict[str, str], depth: int, indent: str) -> list[str]:
+        """Where a value method ``t`` stores on ``self`` is read: the class's other methods that read ``self.X`` and
+        the calls they hand it to (one stored hop; subclasses and code outside the class are not followed)."""
+        owner = t.name.rsplit(".", 1)[0]
+        stores = sorted((n for n in ast.walk(t.fn) if isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value),
+                        key=lambda n: n.lineno)  # fmt: skip
+        found = [(node.lineno, node.value, key, how) for node in stores
+                 for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+                 if node.value and (key := _self_attr(target)) and (t.path, f"{owner}.{key}") not in self.stored
+                 and (how := _passes(node.value, names))]  # fmt: skip
+        tree = lookup._tree(self.root, t.path) if found and _on_self(t.fn) else None
+        cls = next((c for c in ast.walk(tree) if isinstance(c, ast.ClassDef) and any(
+            isinstance(m, _DEFS) and (m.name, m.lineno) == (t.fn.name, t.fn.lineno) for m in c.body)),
+            None) if tree else None  # fmt: skip
+        if cls is None:
+            return []
+        methods = [m for m in cls.body if isinstance(m, _DEFS)]
+        sets: dict[
+            str, list[tuple[int, str]]
+        ] = {}  # every assignment to self.X in the class's methods
+        for m in methods:
+            for a in ast.walk(m):
+                if not isinstance(a, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                    continue
+                for target in a.targets if isinstance(a, ast.Assign) else [a.target]:
+                    for el in target.elts if isinstance(target, ast.Tuple) else [target]:
+                        if k := _self_attr(el):
+                            sets.setdefault(k, []).append((a.lineno, f"{owner}.{m.name}"))
+        out: list[str] = []
+        for line, value, key, how in found:
+            self.stored.add((t.path, f"{owner}.{key}"))
+            also = [f"line {ln} ({where})" for ln, where in sets.get(key, []) if ln != line]
+            head = f"{indent}stored as {key} (line {line}" + (
+                f", derived: {shapes._one(value)})" if how != "as is" else ")"
+            )
+            head += (f"; also set at {', '.join(also[:3])}" + (" (+more)" if len(also) > 3 else "")
+                     + ", so a reader may get that value") if also else ""  # fmt: skip
+            readers = [m for m in methods if m is not t.fn and _on_self(m) and any(
+                isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Load) and _self_attr(n) == key
+                for n in ast.walk(m))]  # fmt: skip
+            if not readers:
+                out.append(f"{head}; not read by another method of {cls.name}")
+                continue
+            out.append(f"{head}; read by {shapes._s(len(readers), 'other method')} of {cls.name}:")
+            for m in readers[:MAX_USES]:
+                n = self.named.get((t.path, f"{owner}.{m.name}"))
+                reader = self.target(n) if n is not None else None
+                sub = (
+                    self.rows(reader, {key: "as is"}, depth, indent + "    ", store=False)
+                    if reader
+                    else []
+                )
+                out.append(f"{indent}  {t.path}:{m.lineno} {owner}.{m.name}  reads {key}"
+                           + ("" if sub else "; not passed to any call" if reader else " (not in the graph)"))  # fmt: skip
+                out += sub
+            if len(readers) > MAX_USES:
+                out.append(f"{indent}  ... and {len(readers) - MAX_USES} more methods read {key}")
+        out.append(f"{indent}(subclasses and code outside {cls.name} are not followed: ananke context attribute "
+                   f"{found[0][2].removeprefix('self.')} --class {cls.name})")  # fmt: skip
+        return out
+
+    def rows(
+        self, t: _Target, start: dict[str, str], depth: int, indent: str, store: bool = True
+    ) -> list[str]:
         """One row per function a call hands the value to (its parameters that get it), then that function's own."""
         names = _followed(t.fn, start)
         out: list[str] = []
@@ -800,6 +898,8 @@ class _Walk:
                          f"{', ...' if len(ls) > 3 else ''})" for n, ls in group.items()]  # fmt: skip
                 out.append(f"{indent}{label}: {', '.join(named[:5])}"
                            + (f" (+{len(named) - 5} more)" if len(named) > 5 else ""))  # fmt: skip
+        if store and t.method:
+            out += self.stores(t, names, depth, indent)
         return out
 
 
@@ -925,11 +1025,11 @@ def _run_time_writes(fn: _Def) -> list[tuple[str, ast.expr]]:
     return out
 
 
-def _bound(
-    root: Path, rel: str, tree: ast.Module | None, scope: ast.AST | None, name: str
-) -> ast.expr | None:
+def _bound(root: Path, rel: str, tree: ast.Module | None, scope: ast.AST | None, name: str,
+           memo: list[Any] | None = None) -> ast.expr | None:  # fmt: skip
     """The expression ``name`` is bound to once: in the scope, at module level, or as a constant imported into the
-    file (through the facts' imports). None when it is bound more than once or cannot be told."""
+    file (through the facts' imports). None when it is bound more than once or cannot be told. ``memo`` keeps the
+    facts index loaded once for a whole question."""
     from ananke.plexus import questions as q
 
     for holder in (scope, tree):
@@ -940,7 +1040,10 @@ def _bound(
                  and _named(n.targets[0] if isinstance(n, ast.Assign) else n.target, name)]  # fmt: skip
         if found:
             return found[0] if len(found) == 1 else None
-    index = q._index(root)
+    memo = [] if memo is None else memo
+    if not memo:
+        memo.append(q._index(root))
+    index = memo[0]
     facts = index.files.get(rel)
     mods = q._imported_from(facts, rel).get(name, set()) if facts else set()
     defs = [d for d in q._all_defs(index).get(name, [])
@@ -977,7 +1080,9 @@ def _members(node: ast.expr | None, part: str, at: int | None) -> list[Any] | No
     return None if any(g is None for g in got) else got
 
 
-def _values(root: Path, site: _Site, expr: ast.expr) -> tuple[list[Any] | None, str]:
+def _values(
+    root: Path, site: _Site, expr: ast.expr, memo: list[Any]
+) -> tuple[list[Any] | None, str]:
     """The values a call site passes: a literal, a name bound to one, or a loop variable over a literal collection
     (``for k in D``, ``for k, v in D.items()``, ``.keys()``, ``.values()``, ``sorted(...)``). None when they cannot
     be read from the source; and the upper-case constant they come from, if any."""
@@ -989,7 +1094,7 @@ def _values(root: Path, site: _Site, expr: ast.expr) -> tuple[list[Any] | None, 
     loops = [n for n in ast.walk(scope or site.tree) if isinstance(n, (ast.For, ast.AsyncFor))
              and _binds(n.target, expr.id) and n.lineno <= site.call.lineno <= (n.end_lineno or n.lineno)]  # fmt: skip
     if not loops:
-        held = _eval(_bound(root, site.path, site.tree, scope, expr.id))
+        held = _eval(_bound(root, site.path, site.tree, scope, expr.id, memo))
         return [held] if isinstance(held, (str, int)) else None, ""
     loop = loops[-1]
     if isinstance(loop.target, ast.Name):
@@ -1009,17 +1114,19 @@ def _values(root: Path, site: _Site, expr: ast.expr) -> tuple[list[Any] | None, 
             and it.func.attr in ("items", "keys", "values"):  # fmt: skip
         part = it.func.attr
         it = it.func.value
-    node = _bound(root, site.path, site.tree, scope, it.id) if isinstance(it, ast.Name) else it
+    node = (
+        _bound(root, site.path, site.tree, scope, it.id, memo) if isinstance(it, ast.Name) else it
+    )
     return _members(node, part, at), it.id if isinstance(it, ast.Name) and it.id.isupper() else ""
 
 
-def _param_tables(
-    root: Path, graph: Any, t: _Target, into: dict[str, str] | None = None, edges_only: bool = False
-) -> list[str]:
+def _param_tables(root: Path, graph: Any, t: _Target, into: dict[str, str] | None = None, edges_only: bool = False,
+                  memo: list[Any] | None = None) -> list[str]:  # fmt: skip
     """ "(table named by parameter P: values — from N call sites; M cannot tell: where)" for each SQL write whose
     table name is built from a parameter of ``t`` (directly, or through a lookup in a literal list or dict); ``into``
     gets each table name read and its parameter."""
     params = {a.arg for a in (*t.fn.args.posonlyargs, *t.fn.args.args, *t.fn.args.kwonlyargs)}
+    memo = [] if memo is None else memo
     out: list[str] = []
     for name, part in _run_time_writes(t.fn):
         expr, table = part, None
@@ -1029,7 +1136,7 @@ def _param_tables(
             expr = bound[0] if len(bound) == 1 else expr
         if isinstance(expr, ast.Subscript):
             held = expr.value
-            table = _eval(_bound(root, t.path, lookup._tree(root, t.path), t.fn, held.id)
+            table = _eval(_bound(root, t.path, lookup._tree(root, t.path), t.fn, held.id, memo)
                           if isinstance(held, ast.Name) else held)  # fmt: skip
             expr = expr.slice if isinstance(table, (dict, list, tuple)) else part
         if not (isinstance(expr, ast.Name) and expr.id in params):
@@ -1045,7 +1152,7 @@ def _param_tables(
                 a for i, a in enumerate(s.call.args) if _parameter(t, s.call, i, None) == expr.id
             ]
             given += [k.value for k in s.call.keywords if k.arg == expr.id]
-            got, origin = _values(root, s, given[0]) if len(given) == 1 else (None, "")
+            got, origin = _values(root, s, given[0], memo) if len(given) == 1 else (None, "")
             if got is not None and table is not None:
                 got = [table.get(v) if isinstance(table, dict) else table[v]
                        if isinstance(v, int) and -len(table) <= v < len(table) else None for v in got]  # fmt: skip
@@ -1098,26 +1205,53 @@ def param_writers(root: Path, index: Any, wanted: set[str]) -> list[tuple[str, s
         for x in ("-e", f'"{v}"', "-e", f"'{v}'")
     ]
     held = (
-        lookup._git(root, "grep", "-h", "-o", "-i", "-F", *quoted, "--untracked", "--", "*.py")
+        lookup._git(root, "grep", "-o", "-i", "-F", *quoted, "--untracked", "--", "*.py")
         if quoted
         else ""
     )
-    held_parts = {x.strip("\"'").lower() for x in held.splitlines()}
+    held_in: dict[str, set[str]] = {}  # part -> the files that hold it as a string
+    for x in held.splitlines():
+        path, _, text = x.rpartition(":")
+        held_in.setdefault(text.strip("\"'").lower(), set()).add(path)
     graph = None
+    callers: dict[str, set[str]] = {}
     out = []
     for rel, fn, values in writers:
-        if not values & held_parts:
+        holders = set().union(*(held_in.get(v, set()) for v in values))
+        if not holders:
             continue  # no string in the project holds a part a caller would hand it
-        graph = graph or index.graph()
+        if graph is None:
+            graph = index.graph()
+            for e in graph.edges:
+                if e.kind == "calls" and "#cell=" not in e.source_location:
+                    callers.setdefault(e.target, set()).add(e.source_location.rpartition(":")[0])
         n = next((n for n in graph.nodes if n.path == rel and n.kind in ("function", "method")
                   and n.name.rsplit(".", 1)[-1] == fn.name and _line(n) == fn.lineno), None)  # fmt: skip
         named: dict[str, str] = {}
-        if n is not None:
+        # a value is read from the caller's file or a constant it imports (the table from the writer's file or one it
+        # imports): skip a writer when none of those files holds the part
+        if n is not None and any(
+            _reaches(index, f, holders) for f in {rel} | callers.get(n.node_id, set())
+        ):
             _param_tables(
-                root, graph, _Target(n.name, n.path, fn, n.kind == "method", n.node_id), named, True
+                root,
+                graph,
+                _Target(n.name, n.path, fn, n.kind == "method", n.node_id),
+                named,
+                True,
+                [index],
             )
             out += [(rel, n.name, fn.lineno, t, p) for t, p in named.items() if t.lower() in wanted]
     return out
+
+
+def _reaches(index: Any, rel: str, holders: set[str]) -> bool:
+    """Whether file ``rel`` is one of ``holders`` or imports a name from one of them (through the facts' imports)."""
+    from ananke.plexus import questions as q
+
+    facts = index.files.get(rel)
+    mods = set().union(*q._imported_from(facts, rel).values()) if facts else set()
+    return rel in holders or any(q._names_module(m, q._module_of(h)) for m in mods for h in holders)
 
 
 # ── calls --from A,B --to X ─────────────────────────────────────────────────────────────────────────────────────

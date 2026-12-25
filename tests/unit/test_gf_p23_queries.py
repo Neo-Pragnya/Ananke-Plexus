@@ -116,10 +116,13 @@ def pantry(tmp_path: Path) -> Path:
 
 def test_forward_tables_lists_the_values_callers_pass_for_a_table_parameter(pantry: Path) -> None:
     out = flow(pantry, "morning.db", forward=True, tables=True)
-    assert rows(out["text"])[1:5] == [
+    # P24: the repeat calls of clear (lines 24, 25) are resolved like the first
+    assert rows(out["text"])[1:7] == [
         "pantry/store.py:21 morning(db)  start  writes no table",
-        "  pantry/store.py:8 clear(db)  as is at line 24  writes (table named by parameter kind: loaves, rolls"
+        "  pantry/store.py:8 clear(db)  as is at line 23  writes (table named by parameter kind: loaves, rolls"
         " — from 2 call sites; 1 call site cannot tell: pantry/store.py:25)",
+        "  pantry/store.py:8 clear(db)  as is at line 24  (listed above)",
+        "  pantry/store.py:8 clear(db)  as is at line 25  (listed above)",
         "  pantry/store.py:12 clear_kind(db)  as is at line 26  writes (table named by parameter sort: rolls"
         " — from 1 call site; 1 call site cannot tell: pantry/store.py:31)",
         "  pantry/store.py:17 tidy(db)  as is at line 27  writes (table named by parameter which: cakes_log,"

@@ -220,3 +220,140 @@ def test_evalset_clone_runs_nothing_the_repository_holds(tmp_path: Path, monkeyp
     assert (clone / "oven.py").read_text() == OVEN and not any((clone / "crumbs").iterdir())
     assert not (clone / ".git" / "hooks").exists()
     assert load(path).questions[0].id == "q1"
+
+
+# ── 2. forward flow through a value stored on self; 3. repeat calls ─────────────────────────────────────────
+
+BAKERY = {
+    "bakery/__init__.py": "",
+    "bakery/shelf.py": "def stack(item):\n    return [item]\n\n\ndef label(item, text):\n    return text\n",
+    "bakery/oven.py": """from bakery.shelf import label, stack
+
+
+def heat(tray):
+    return tray
+
+
+def bake(tray, warm):
+    heat(tray)
+    stack(tray)
+    if warm:
+        heat(tray)
+        stack(tray)
+    return tray
+
+
+class Oven:
+    def __init__(self, tray, fuel, name):
+        self.tray = tray
+        self.fuel = fuel.strip()
+        self.name = name
+        self.unused = tray
+
+    def light(self):
+        stack(self.tray)
+        heat(self.fuel)
+        label(self.tray, "hot")
+
+    def cool(self):
+        load = self.tray
+        heat(load)
+        return self.name
+
+    def swap(self, other):
+        self.name = other
+
+    def unknown(self, x):
+        self.tray.rotate(x)
+""",
+}
+
+
+@pytest.fixture
+def bakery(tmp_path: Path) -> Path:
+    return a_repo(tmp_path / "bakery", BAKERY)
+
+
+def forward(repo: Path, name: str, *more: str) -> list[str]:
+    done = runner.invoke(app, ["context", "flow", name, "--forward", *more, "--project", str(repo)])
+    assert done.exit_code == 0, done.output
+    return [line.rstrip() for line in done.output.splitlines()]
+
+
+def test_forward_resolves_a_repeat_call_written_the_same_way(bakery: Path) -> None:
+    rows = forward(bakery, "bake.tray")
+    assert "  bakery/oven.py:4 heat(tray)  as is at line 9" in rows
+    assert "  bakery/oven.py:4 heat(tray)  as is at line 12  (listed above)" in rows
+    assert "  bakery/shelf.py:1 stack(item)  as is at line 13  (listed above)" in rows
+    assert not any(r.startswith("  cannot tell") for r in rows)
+
+
+def test_forward_follows_a_value_stored_on_self_into_the_class_s_other_methods(
+    bakery: Path,
+) -> None:
+    rows = forward(bakery, "Oven.__init__.tray")
+    at = rows.index("  stored as self.tray (line 19); read by 3 other methods of Oven:")
+    assert rows[at + 1 : at + 7] == [
+        "    bakery/oven.py:24 Oven.light  reads self.tray",
+        "      bakery/shelf.py:1 stack(item)  as is at line 25",
+        "      bakery/shelf.py:5 label(item)  as is at line 27",
+        "    bakery/oven.py:29 Oven.cool  reads self.tray",
+        "      bakery/oven.py:4 heat(tray)  as is at line 31",
+        "    bakery/oven.py:37 Oven.unknown  reads self.tray; not passed to any call",
+    ], rows
+    assert "  stored as self.unused (line 22); not read by another method of Oven" in rows
+    assert any(r.startswith("  (subclasses and code outside Oven are not followed: ananke context attribute")
+               for r in rows)  # fmt: skip
+    fuel = forward(bakery, "Oven.__init__.fuel")
+    assert (
+        "  stored as self.fuel (line 20, derived: fuel.strip()); read by 1 other method of Oven:"
+        in fuel
+    )
+    assert "      bakery/oven.py:4 heat(tray)  as is at line 26" in fuel
+
+
+def test_forward_through_self_says_when_another_value_may_be_read(bakery: Path) -> None:
+    rows = forward(bakery, "Oven.__init__.name")
+    assert ("  stored as self.name (line 21); also set at line 35 (Oven.swap), so a reader may get that value; "
+            "read by 1 other method of Oven:") in rows  # fmt: skip
+    assert "    bakery/oven.py:29 Oven.cool  reads self.name; not passed to any call" in rows
+
+
+# ── 4. table NAME with writers named through a parameter: the same answer for less work ──────────────────────
+
+LARDER = {
+    "larder/__init__.py": "",
+    "larder/names.py": 'BINS = ["flour", "sugar"]\n',
+    "larder/store.py": (
+        "def sweep(db, bin):\n    db.execute(f'DELETE FROM {bin} WHERE old = 1')\n\n\n"
+        "def wipe(db, bin):\n    db.execute(f'DELETE FROM {bin} WHERE stale = 1')\n"
+    ),
+    "larder/morning.py": (
+        "from larder.names import BINS\nfrom larder.store import sweep\n\n\n"
+        "def morning(db):\n    for b in BINS:\n        sweep(db, b)\n"
+    ),
+    "larder/evening.py": "from larder.store import wipe\n\n\ndef evening(db, b):\n    wipe(db, b)\n",
+}
+
+
+def test_table_reads_the_facts_once_and_skips_writers_no_caller_can_name(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from ananke.plexus import flow as flow_mod
+    from ananke.plexus import questions
+
+    repo = a_repo(tmp_path / "larder", LARDER)
+    loads: list[int] = []
+    followed: list[str] = []
+    real_index, real_tables = questions._index, flow_mod._param_tables
+    monkeypatch.setattr(questions, "_index", lambda root: loads.append(1) or real_index(root))
+    monkeypatch.setattr(flow_mod, "_param_tables", lambda root, graph, t, *a, **k: followed.append(t.name)
+                        or real_tables(root, graph, t, *a, **k))  # fmt: skip
+    done = runner.invoke(app, ["context", "table", "flour", "--project", str(repo)])
+    assert done.exit_code == 0, done.output
+    assert "larder/store.py:1 sweep  writes  table named by parameter bin" in " ".join(
+        done.output.split("\n")
+    )
+    assert "wipe" not in done.output
+    # wipe's only caller holds no "flour" and imports nothing that does: not followed
+    assert followed == ["sweep"] and len(loads) == 1
