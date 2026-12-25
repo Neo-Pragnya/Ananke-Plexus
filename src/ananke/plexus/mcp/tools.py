@@ -21,6 +21,8 @@ GRAPH_FIRST_READ_ONLY_TOOLS = frozenset(
         "ananke.context.fileops",
         "ananke.context.inherits",
         "ananke.context.params",
+        "ananke.context.flow",
+        "ananke.context.calls",
         "ananke.context.ask",
         "ananke.context.miss",
         "ananke.context.usage",
@@ -60,6 +62,10 @@ def _context_tool(root: Path, name: str, args: dict[str, object]) -> dict[str, o
     from ananke.plexus.revs import answer
 
     rev, against = _opt(args, "rev"), _opt(args, "against")
+    if name in ("symbol", "table") and args.get("history") and against is None:
+        return _history_tool(
+            root, name, args
+        )  # reads its own revision, as the CLI's --history does
     if (rev is None and against is None) or name in ("map", "ask", "miss", "usage", "config"):
         return _working_tree_tool(root, name, args)
     own = name in ("outline", "symbol")
@@ -103,7 +109,7 @@ def _working_tree_tool(
         elif name == "callers":
             text = str(callers(root, str(args.get("name", "")), path=path)["text"])
         elif name in ("literal", "constant", "table", "config", "tests", "attribute", "handlers",
-                      "fileops", "inherits", "params"):  # fmt: skip
+                      "fileops", "inherits", "params", "flow", "calls"):  # fmt: skip
             return _question_tool(root, name, args, path)
         elif name == "ask":
             text = _ask_tool(root, args)
@@ -140,6 +146,23 @@ def _working_tree_tool(
             raise
         return {"ok": False, "summary": exc.message, "details": {"code": exc.code}}
     return {"ok": True, "summary": "context", "details": {"text": text}}
+
+
+def _history_tool(root: Path, name: str, args: dict[str, object]) -> dict[str, object]:
+    """``ananke.context.symbol|table`` with ``history``: as ``--history`` (with ``rev``: the history ends there)."""
+    from ananke.plexus.context import ContextError
+    from ananke.plexus.defhistory import symbol_history, table_history
+
+    try:
+        if name == "symbol":
+            result = symbol_history(root, str(args.get("name", "")), path=_opt(args, "path"),
+                                    rev=_opt(args, "rev"))  # fmt: skip
+        else:
+            result = table_history(root, str(args.get("name", "")), rev=_opt(args, "rev"))
+    except ContextError as exc:
+        return {"ok": False, "summary": exc.message, "details": {"code": exc.code}}
+    details = {"text": str(result["text"]), "found": bool(result.get("found"))}
+    return {"ok": True, "summary": "context", "details": details}
 
 
 def _opt(args: dict[str, object], key: str) -> str | None:
@@ -209,6 +232,19 @@ def _question_tool(
 
         result = params(root, str(args.get("name", "")), annotation=_opt(args, "annotation"),
                         default=_opt(args, "default"), path=path)  # fmt: skip
+    elif name == "flow":
+        from ananke.plexus.flow import flow
+
+        depth = args.get("depth")  # 1 to MAX_DEPTH, checked by flow() as for --depth
+        result = flow(root, str(args.get("name", "")), returns=bool(args.get("returns")),
+                      depth=depth if isinstance(depth, int) else 1, path=path)  # fmt: skip
+    elif name == "calls":
+        from ananke.plexus.flow import calls
+
+        listed = args.get("from")
+        names = [str(n) for n in listed] if isinstance(listed, list) else None
+        result = calls(root, _opt(args, "to"), names=names, from_file=_opt(args, "from_file"),
+                       from_class=_opt(args, "from_class"), path=path)  # fmt: skip
     else:
         depth = args.get("depth")
         result = questions.tests(

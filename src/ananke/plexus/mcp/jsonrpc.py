@@ -77,8 +77,12 @@ TOOL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
         _obj({"path": _S, "rev": _S, "against": _S}, ["path"]),
     ),
     "ananke.context.symbol": (
-        "One function, method or class with its source; rev: at a commit, against: compared with another.",
-        _obj({"name": _S, "path": _S, "rev": _S, "against": _S}, ["name"]),
+        "One function, method or class with its source; rev: at a commit, against: compared with another; "
+        "history: the commits where its own text changed (named at rev when given).",
+        _obj(
+            {"name": _S, "path": _S, "history": {"type": "boolean"}, "rev": _S, "against": _S},
+            ["name"],
+        ),
     ),
     "ananke.context.callers": (
         "What calls a symbol, and text matches not resolved; with: only calls passing KW or KW=VALUE; .NAME: "
@@ -122,6 +126,7 @@ TOOL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
                 "verb": _S,
                 "column": _S,
                 "limit": {"type": "integer", "minimum": 1, "maximum": 1000},
+                "history": {"type": "boolean"},
                 "rev": _S,
             },
             ["name"],
@@ -150,6 +155,34 @@ TOOL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
         "A class's bases (library ones marked external), method order, subclasses; CLASS.METHOD: what it "
         "overrides, who overrides it, where its super() goes per class; .METHOD: every class defining it.",
         _obj({"name": _S, "path": _S, "rev": _S}, ["name"]),
+    ),
+    "ananke.context.flow": (
+        "One hop of value flow at each resolved call site: FUNCTION.PARAM, what is passed in; FUNCTION with "
+        "returns, what is done with the result; depth follows again (at most 3).",
+        _obj(
+            {
+                "name": _S,
+                "returns": {"type": "boolean"},
+                "depth": {"type": "integer", "minimum": 1, "maximum": 3},
+                "path": _S,
+                "rev": _S,
+            },
+            ["name"],
+        ),
+    ),
+    "ananke.context.calls": (
+        "Yes or no per function: does its body call to (with the lines); from, from_file (one function per "
+        "line, optionally with its own call) or from_class; at most 200 functions.",
+        _obj(
+            {
+                "to": _S,
+                "from": {"type": "array", "items": _S, "maxItems": 200},
+                "from_file": _S,
+                "from_class": _S,
+                "path": _S,
+                "rev": _S,
+            }
+        ),
     ),
     "ananke.context.params": (
         "Functions taking a parameter of this name (annotation, default) and the calls passing it by keyword.",

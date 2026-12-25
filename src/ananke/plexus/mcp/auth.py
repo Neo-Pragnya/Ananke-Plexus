@@ -63,6 +63,8 @@ DEFAULT_PERMISSION_MAP = PermissionMap(
         "ananke.context.fileops",
         "ananke.context.inherits",
         "ananke.context.params",
+        "ananke.context.flow",
+        "ananke.context.calls",
         "ananke.context.ask",
         "ananke.context.miss",
         "ananke.context.usage",

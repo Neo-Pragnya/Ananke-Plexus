@@ -135,6 +135,14 @@ def _head(root: Path, rev: str | None) -> str:
     return head
 
 
+def _label(root: Path, head: str) -> str:
+    """``REV (sha12)``: the revision a history ends at, as asked and as the commit it names."""
+    from ananke.plexus.context import _git
+
+    sha = (_git(root, "rev-parse", "--verify", "--quiet", f"{head}^{{commit}}") or "").strip()
+    return f"{head} ({sha[:12]})" if sha and not sha.startswith(head) else head
+
+
 def _section(root: Path, head: str, path: str, what: str, cut: Any) -> list[str]:
     rows = _history(root, head, path, cut)
     changes = [r for r in rows if not r.startswith("(")]
@@ -155,6 +163,7 @@ def symbol_history(
     """``context symbol NAME --history [--path P] [--rev R]``."""
     from ananke.plexus.context import ContextError, _inside, _matches, fresh_graph
     from ananke.plexus.questions import _finish
+    from ananke.plexus.revs import Tree
 
     root = root.resolve()
     head = _head(root, rev)
@@ -165,17 +174,18 @@ def symbol_history(
         )
     if path:
         places = [(_inside(root, path), tuple(parts))]
-    else:
-        found = _matches(fresh_graph(root), name, None)
+    else:  # resolved where the history ends: at --rev from that commit's own files, not the working tree
+        graph = fresh_graph(root) if rev is None else Tree(root, head).graph()
+        found = _matches(graph, name, None)
         places = list(
             dict.fromkeys(
                 (n.path, tuple(n.name.split("."))) for n in found if n.path.endswith(".py")
             ).keys()
         )
         if not places:
+            where = "in the working tree" if rev is None else f"at {_label(root, head)}"
             raise ContextError(
-                "NOT_FOUND",
-                f"no symbol named {name} in the working tree; give its file with --path",
+                "NOT_FOUND", f"no symbol named {name} {where}; give its file with --path"
             )
     lines: list[str] = []
     for rel, names in places[:MAX_FILES]:
@@ -186,6 +196,8 @@ def symbol_history(
         lines.append(
             f"... and {len(places) - MAX_FILES} more definitions named {name} (narrow with --path)"
         )
+    if rev is not None:  # the history stops there, whatever the working tree holds
+        lines.append(f"history ends at {_label(root, head)}, not the working tree")
     found_any = any(
         "changed its text" in ln and not ln.split(": ", 1)[1].startswith("0 ") for ln in lines
     )
@@ -209,7 +221,8 @@ def table_history(root: Path, name: str, *, rev: str | None = None) -> dict[str,
         key=lambda f: (f.startswith(("tests/", "test/")) or "/tests/" in f, f)
     )  # code before tests
     if not holding:
-        lines = [f"no file at {head} holds a CREATE TABLE {name} statement written out (one built at run time is not "
+        at = _label(root, head) if rev else head
+        lines = [f"no file at {at} holds a CREATE TABLE {name} statement written out (one built at run time is not "
                  "seen); `ananke context literal --history` counts lines holding a text instead"]  # fmt: skip
         return _finish(root, lines, [], {"found": False})
     lines = []
@@ -219,4 +232,6 @@ def table_history(root: Path, name: str, *, rev: str | None = None) -> dict[str,
         lines.append(
             f"... and {len(holding) - MAX_FILES} more files hold it: {', '.join(holding[MAX_FILES:6])}"
         )
+    if rev is not None:
+        lines.append(f"history ends at {_label(root, head)}, not the working tree")
     return _finish(root, lines, [], {"found": True, "files": len(holding)})

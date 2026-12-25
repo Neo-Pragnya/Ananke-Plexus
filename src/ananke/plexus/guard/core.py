@@ -261,6 +261,24 @@ def _inherits_line(name: str, pattern: str | None, suffix: str) -> str:
     return ""
 
 
+def _call_lines(name: str, pattern: str | None, suffix: str) -> str:
+    """For a refused search written as a call, ``NAME(`` (not ``def NAME(``): the ``calls`` and ``flow`` forms;
+    "" for any other form (whose refusal text stays exactly as it was). Only the message changes."""
+    text = " ".join(
+        _SPACE.sub(" ", (pattern or "").replace("\\(", "(").replace("\\.", ".")).split()
+    )
+    if not re.search(rf"\b{re.escape(name)} ?\(", text) or re.search(
+        rf"\b(?:def|class|fn|func|function) {re.escape(name)}\b", text
+    ):
+        return ""
+    return (
+        f"Which functions call it, yes or no each: `ananke context calls --from A,B --to {name}{suffix}` "
+        "(or --from-class C, --from-file F).\n"
+        f"Where its result goes at each call: `ananke context flow {name} --returns{suffix}`; where a parameter's "
+        f"value comes from: `ananke context flow {name}.PARAM{suffix}`.\n"
+    )
+
+
 def _asks_context(raw: Mapping[str, Any]) -> bool:
     """Whether a search asks for the lines around each match (``-A``/``-B``/``-C``): after a constant's name, those
     are its entries."""
@@ -598,10 +616,17 @@ class _Run:
         if self._unlocked(rel):
             return self.count(Decision(True, "", "read_unlocked", tool), rel)
         check_budget()
+        again = ""
+        if self._last_refusal() == rel:  # refused already: the outline may not be what is wanted
+            again = (
+                "If the question is where a value comes from or where a result goes: `ananke context flow "
+                f"FUNCTION.PARAM{self.suffix}` or `ananke context flow FUNCTION --returns{self.suffix}`; which "
+                f"functions call X: `ananke context calls --from A,B --to X{self.suffix}`.\n"
+            )
         message = (
             f"ananke: {rel} has {lines} lines. Run `ananke context outline {rel}{self.suffix}` first "
             f"(about {outline_tokens(rel, text)} tokens instead of {(len(text) + 3) // 4}), then read the lines you "
-            "need with a range.\n"
+            f"need with a range.\n{again}"
             f'If the outline does not help: ananke context miss "<what you need>" --target {rel}{self.suffix}'
             "   — then read it."
         )
@@ -644,7 +669,8 @@ class _Run:
             message = (
                 f"ananke: {name} is a symbol here. Run `ananke context callers {name}{self.suffix}` (who uses it) or "
                 f"`ananke context symbol {name}{self.suffix}` (its source).\n{_builtin_lines(name, self.suffix)}"
-                f"{_inherits_line(name, self.event.pattern, self.suffix)}{miss}"
+                f"{_inherits_line(name, self.event.pattern, self.suffix)}"
+                f"{_call_lines(name, self.event.pattern, self.suffix)}{miss}"
             )
         hint = self._documents_hint()
         if (

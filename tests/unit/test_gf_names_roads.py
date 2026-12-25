@@ -93,6 +93,8 @@ TOOLS: dict[str, dict[str, object] | None] = {
     "fileops": None,
     "inherits": {"name": "Store"},
     "params": None,
+    "flow": {"name": "price_order", "returns": True},
+    "calls": {"from": ["price_order"], "to": "round"},
     "ask": {"question": "which code prices an order"},
     "miss": None,
     "usage": None,

@@ -589,6 +589,153 @@ def _matches_callee(call: ast.Call, want: str, aliases: dict[str, str]) -> bool:
     return want in (chain.rsplit(".", 1)[-1], full.rsplit(".", 1)[-1])
 
 
+class _Classes:
+    """The project's classes by their last name: the methods each defines and the classes it inherits from."""
+
+    def __init__(self, root: Path, graph: Any) -> None:
+        by_id = {n.node_id: n for n in graph.nodes}
+        self.root = root
+        self.methods: dict[str, set[str]] = {}
+        self.places: dict[str, list[tuple[str, str]]] = {}
+        for n in graph.nodes:
+            if n.kind == "class":
+                short = n.name.rsplit(".", 1)[-1]
+                self.methods.setdefault(short, set())
+                self.places.setdefault(short, []).append((n.path, n.name))
+            elif n.kind == "method" and "." in n.name:
+                owner, _, short = n.name.rpartition(".")
+                self.methods.setdefault(owner.rsplit(".", 1)[-1], set()).add(short)
+        self.bases: dict[str, set[str]] = {}
+        for e in graph.edges:
+            if e.kind == "inherits" and e.source in by_id and e.target in by_id:
+                child = by_id[e.source].name.rsplit(".", 1)[-1]
+                self.bases.setdefault(child, set()).add(by_id[e.target].name.rsplit(".", 1)[-1])
+
+    def above(self, name: str) -> set[str]:
+        """The class and every class it inherits from, as far as the graph resolves them."""
+        seen: set[str] = set()
+        todo = [name]
+        while todo:
+            one = todo.pop()
+            if one not in seen:
+                seen.add(one)
+                todo += self.bases.get(one, ())
+        return seen
+
+    def _open(self, name: str) -> bool:
+        """Whether the class statement names a base (or a metaclass) the graph does not resolve to a class here."""
+        for rel, full in self.places.get(name, [("", "")]):
+            tree = lookup._tree(self.root, rel) if rel else None
+            short = full.rsplit(".", 1)[-1]
+            node = next((c for c in ast.walk(tree) if isinstance(c, ast.ClassDef) and c.name == short), None) \
+                if tree is not None else None  # fmt: skip
+            if node is None or node.keywords:
+                return True
+            written = [b for b in node.bases if lookup._chain(b) != "object"]
+            if len(written) > len(self.bases.get(name, ())):
+                return True
+        return False
+
+    def defines(self, name: str, method: str) -> bool | None:
+        """Whether the class has the method (its own or inherited); None when a base outside the graph may."""
+        line = self.above(name)
+        if any(method in self.methods.get(c, ()) for c in line):
+            return True
+        return None if any(self._open(c) for c in line) else False
+
+
+def _class_of(expr: ast.AST | None, known: dict[str, set[str]]) -> str | None:
+    """The one project class an annotation names (``C``, ``"C"``, ``mod.C``, ``C | None``, ``Optional[C]``)."""
+    found: set[str] = set()
+    for node in ast.walk(expr) if expr is not None else ():
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            word = node.value.rsplit(".", 1)[-1]
+        else:
+            word = (
+                (lookup._chain(node) or "").rsplit(".", 1)[-1]
+                if isinstance(node, (ast.Name, ast.Attribute))
+                else ""
+            )
+        if word in known:
+            found.add(word)
+    return found.pop() if len(found) == 1 else None
+
+
+def _receivers(fn: _Def, owner: str | None, known: dict[str, set[str]]) -> dict[str, str | None]:
+    """Local names the function binds to one project class: ``self``/``cls`` of a method, a parameter annotated with
+    the class, a name assigned a construction ``C(...)``. A name bound to anything else as well maps to None."""
+    bound: dict[str, set[str | None]] = {}
+    args = [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]
+    static = any((lookup._chain(d) or "").endswith("staticmethod") for d in fn.decorator_list)
+    if owner and args and not static:
+        bound[args[0].arg] = {owner}
+    for a in args:
+        if a.annotation is not None and a.arg not in bound:
+            bound[a.arg] = {_class_of(a.annotation, known)}
+    made_at: dict[int, str | None] = {}  # a name assigned a construction (or annotated): that class
+    for node in ast.walk(fn):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            value = node.value
+            made = (
+                (lookup._chain(value.func) or "").rsplit(".", 1)[-1]
+                if isinstance(value, ast.Call)
+                else None
+            )
+            if isinstance(node, ast.AnnAssign):
+                made = _class_of(node.annotation, known) or made
+            for target in targets:
+                made_at[id(target)] = made if made in known else None
+    for node in ast.walk(fn):  # every other binding (loop, with, unpacking, walrus) is not followed
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            bound.setdefault(node.id, set()).add(made_at.get(id(node)))
+    return {k: next(iter(v)) if len(v) == 1 else None for k, v in bound.items()}
+
+
+def _receiver(call: ast.Call, bound: dict[str, str | None], aliases: dict[str, str],
+              known: dict[str, set[str]]) -> str | None:  # fmt: skip
+    """``"module"`` for a call through an imported module, the class of the object a method is called on where the
+    function binds it, or None (not resolved)."""
+    value = call.func.value if isinstance(call.func, ast.Attribute) else None
+    if isinstance(value, ast.Call):  # C(...).method()
+        made = (lookup._chain(value.func) or "").rsplit(".", 1)[-1]
+        return made if made in known else None
+    chain = (lookup._chain(value) or "") if value is not None else ""
+    head = chain.split(".", 1)[0]
+    if "." not in chain and head in bound:
+        return bound[head]
+    if head in aliases and aliases[head].rsplit(".", 1)[-1] not in known:
+        return "module"
+    last = chain.rsplit(".", 1)[-1]
+    return (
+        last if last in known and (head in aliases or "." not in chain) else None
+    )  # C.method(obj)
+
+
+def _checked(call: ast.Call, want: str, bound: dict[str, str | None], aliases: dict[str, str],
+             classes: _Classes) -> tuple[str, str]:  # fmt: skip
+    """``("yes", "")``, ``("name", "")`` (matched by name, receiver not resolved) or ``("no", why)`` for a call that
+    matches ``want`` by name; ``("yes", "")`` for every form whose receiver is not in question."""
+    if want.startswith(".") or not isinstance(call.func, ast.Attribute):
+        return "yes", ""
+    owner, _, method = want.rpartition(".")
+    owner = owner.rsplit(".", 1)[-1]
+    if owner and owner not in classes.methods:
+        return "yes", ""  # module.function: the import chain decided
+    got = _receiver(call, bound, aliases, classes.methods)
+    if got == "module":
+        return "yes", ""
+    if got is None:
+        return "name", ""
+    if owner:
+        related = owner in classes.above(got) or got in classes.above(owner)
+        return ("yes", "") if related else ("no", f"{got}, not {owner}")
+    has = classes.defines(got, method)
+    if has is None:
+        return "name", ""
+    return ("yes", "") if has else ("no", f"{got}, which has no {method}")
+
+
 def _asked(root: Path, graph: Any, to: str | None, names: list[str] | None, from_file: str | None,
            from_class: str | None, rel: str | None) -> list[tuple[str, str]]:  # fmt: skip
     """(function, call) pairs: a file line ``function``, ``function call`` or ``module function call`` (quotes,
@@ -648,6 +795,7 @@ def calls(root: Path, to: str | None = None, *, names: list[str] | None = None, 
     rel = _inside(root, path) if path else None
     graph = fresh_graph(root)
     pairs = _asked(root, graph, to, names, from_file, from_class, rel)
+    classes = _Classes(root, graph)
     one = len({w for _, w in pairs}) == 1
     yes: list[str] = []
     no: list[str] = []
@@ -668,26 +816,46 @@ def calls(root: Path, to: str | None = None, *, names: list[str] | None = None, 
                 missing.append(f"{name} ({n.path}: not parsed)")
                 continue
             aliases = lookup._aliases(tree, n.path)
-            hits = sorted(
-                {
-                    c.lineno
-                    for c in ast.walk(fn)
-                    if isinstance(c, ast.Call) and _matches_callee(c, want, aliases)
-                }
-            )
+            owner = n.name.rsplit(".", 1)[0].rsplit(".", 1)[-1] if n.kind == "method" else None
+            bound = _receivers(fn, owner, classes.methods)
+            seen: dict[int, str] = {}
+            why: list[str] = []
+            for c in ast.walk(fn):
+                if not isinstance(c, ast.Call):
+                    continue
+                by_name = _matches_callee(c, want, aliases)
+                if not by_name and not _on_instance(c, want, classes):
+                    continue
+                kind, reason = _checked(c, want, bound, aliases, classes)
+                if (
+                    not by_name and kind != "yes"
+                ):  # obj.method for Class.method: only a resolved receiver
+                    continue
+                if kind == "no":
+                    why.append(f".{want.rpartition('.')[2]}() at line {c.lineno} is on {reason}")
+                elif seen.get(c.lineno) != "yes":
+                    seen[c.lineno] = kind
+            hits = sorted(seen)
             label = (n.name if len(found) > 1 or not name.endswith(n.name) else name) + (
                 "" if one else f" -> {want}"
             )
             label += f"  {n.path}:{fn.lineno}"
             if hits:
                 more = f" (+{len(hits) - 3} more)" if len(hits) > 3 else ""
-                yes.append(f"yes  {label}  calls it at line {', '.join(map(str, hits[:3]))}{more}")
+                guessed = [h for h in hits if seen[h] == "name"]
+                mark = ("  by name (receiver not resolved)" if len(guessed) == len(hits) else
+                        f"  (line {', '.join(map(str, guessed[:3]))} by name: receiver not resolved)" if guessed else "")  # fmt: skip
+                yes.append(
+                    f"yes  {label}  calls it at line {', '.join(map(str, hits[:3]))}{more}{mark}"
+                )
                 paths.append(n.path)
             else:
-                no.append(f"no   {label}")
+                no.append(f"no   {label}" + (f"  ({why[0]}" + (f"; +{len(why) - 1} more" if len(why) > 1 else "") + ")"
+                                             if why else ""))  # fmt: skip
     what = f"calls of {pairs[0][1]}" if one else "each its own call"
     head = (f"{shapes._s(len(pairs), 'function')} asked, {what} (by the callee's name, import aliases followed; "
-            f"receivers not checked): {len(yes)} yes, {len(no)} no, {len(missing)} not found")  # fmt: skip
+            "a method's receiver checked where the function binds it: self, a typed parameter, a construction): "
+            f"{len(yes)} yes, {len(no)} no, {len(missing)} not found")  # fmt: skip
     lines = [head, *shapes._rows(no + yes, MAX_ROWS)]
     if len(pairs) > MAX_FROM:
         lines.append(
@@ -697,6 +865,19 @@ def calls(root: Path, to: str | None = None, *, names: list[str] | None = None, 
         lines += [f"not found in the graph ({len(missing)}):", *shapes._rows(missing)]
     return shapes._done(root, lines, paths[:MAX_ROWS], {"found": bool(yes or no), "yes": len(yes), "no": len(no),
                                                          "missing": len(missing)})  # fmt: skip
+
+
+def _on_instance(call: ast.Call, want: str, classes: _Classes) -> bool:
+    """A candidate whose receiver decides: ``Class.method`` asked and the call is ``something.method(...)``, or a
+    bare name asked and the call is ``C(...).name(...)`` (no written name to match)."""
+    owner, _, method = want.rpartition(".")
+    if want.startswith(".") or not isinstance(call.func, ast.Attribute) or call.func.attr != method:
+        return False
+    return (
+        owner.rsplit(".", 1)[-1] in classes.methods
+        if owner
+        else isinstance(call.func.value, ast.Call)
+    )
 
 
 # ── methods called on instances of a library class ──────────────────────────────────────────────────────────────

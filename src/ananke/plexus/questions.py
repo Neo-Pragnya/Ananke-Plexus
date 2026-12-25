@@ -1153,6 +1153,45 @@ def _sql_filter(
     return out
 
 
+MAX_SQL_FILES = 50
+
+
+def _sql_file_uses(root: Path, names: list[str]) -> list[tuple[str, TableUse, str]]:
+    """Statements of tracked ``.sql`` files (a schema kept among documents too) that read or write one of
+    the tables, as rows of the file itself; nothing is stored. At most :data:`MAX_SQL_FILES` files per table."""
+    from ananke.plexus.context import _git, source_text
+    from ananke.plexus.graph.facts import MAX_SQL_CHARS
+    from ananke.plexus.intel import data_model
+
+    out: list[tuple[str, TableUse, str]] = []
+    files: set[str] = set()
+    for name in names:
+        listed = _git(root, "grep", "-l", "-i", "-I", "-w", "-F", "-e", name, "--", "*.sql") or ""
+        files.update(sorted(r for r in listed.splitlines() if r.endswith(".sql"))[:MAX_SQL_FILES])
+    for rel in sorted(files):
+        try:
+            text = source_text(root, rel)
+        except OSError:
+            continue
+        if len(text) > MAX_SQL_CHARS:
+            continue
+        try:
+            sql = data_model._read_sql(text, trusted=True)
+        except Exception:  # noqa: S112 - the SQL reader failing loses this file's rows only
+            continue
+        lines = text.splitlines()
+        for ref in sql.refs:
+            if ref.name.lower() in names:
+                said = (
+                    " ".join(lines[ref.line].split())[:_EVIDENCE_CHARS]
+                    if ref.line < len(lines)
+                    else ""
+                )
+                mode = "writes" if ref.access == "write" else "reads"
+                out.append((rel, TableUse(ref.name, mode, "(SQL file)", ref.line + 1, said), ""))
+    return out
+
+
 def table(
     root: Path,
     name: str,
@@ -1204,6 +1243,10 @@ def table(
                 if users:
                     continue
             found.append((rel, use, ""))
+    if names or re.fullmatch(
+        r"[A-Za-z_][\w.]*", query
+    ):  # .sql files in any folder, read at question time
+        found += _sql_file_uses(root, names or [query.lower()])
     rows: dict[tuple[str, ...], dict[str, Any]] = {}
     for rel, use, through in found:
         key = (

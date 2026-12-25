@@ -260,6 +260,13 @@ def conflict_outline(root: Path, rel: str, text: str, found: list[Region], *, ti
     cost = estimate_tokens(text)
     parsed = _parse_sides(root, rel, text, found, signatures=signatures)
     names = _side_names(found)
+    base: dict[tuple[str, str], Sym] | None = (
+        None  # diff3 markers: the side both started from, a third column
+    )
+    if "base" in present_sides(found):
+        base_text, where = side(text, found, "base")
+        held = symbols(root, rel, base_text.encode("utf-8"), where, signatures=signatures)
+        base = None if held is None else {(s.kind, s.name): s for s in held}
     every = [s for syms in parsed.values() for s in syms or []]
     rows = [
         f"{title or rel} (about {cost} tokens to read) holds {len(found)} merge conflict "
@@ -277,6 +284,8 @@ def conflict_outline(root: Path, rel: str, text: str, found: list[Region], *, ti
     for which, syms in parsed.items():
         if syms is None:
             rows.append(f"the {names[which]} side does not parse, so its symbols are not listed")
+    if base is None and "base" in present_sides(found):
+        rows.append("the base side does not parse, so what each side changed is not said")
     merged: dict[tuple[str, str], dict[str, Sym]] = {}
     for which, syms in parsed.items():
         for sym in syms or []:
@@ -291,12 +300,28 @@ def conflict_outline(root: Path, rel: str, text: str, found: list[Region], *, ti
             str(i) for i, r in enumerate(found, 1) if any(_overlaps(s, r) for s in pair.values())
         ]
         marks = []
+        old = None if base is None else base.get((any_side.kind, any_side.name))
         if ours and theirs and ours.source != theirs.source:
-            marks.append(
-                f"differs: ours {ours.start}-{ours.end}, theirs {theirs.start}-{theirs.end}"
-            )
+            mark = f"differs: ours {ours.start}-{ours.end}, theirs {theirs.start}-{theirs.end}"
+            if base is not None:
+                moved = [
+                    w
+                    for w, s in (("ours", ours), ("theirs", theirs))
+                    if old is None or s.source != old.source
+                ]
+                mark += (
+                    f", base {old.start}-{old.end}" if old else ", base none"
+                ) + f" ({' and '.join(moved)} changed it)"
+            marks.append(mark)
         elif not (ours and theirs) and all(parsed.values()):
-            marks.append(f"{'ours' if ours else 'theirs'} only")
+            mark = f"{'ours' if ours else 'theirs'} only"
+            if base is not None:
+                mark += (
+                    f" ({'theirs' if ours else 'ours'} removed it)"
+                    if old
+                    else " (added there; not in base)"
+                )
+            marks.append(mark)
         if notes:
             marks.append(f"encloses conflict {', '.join(notes)}")
         suffix = f"  [{'; '.join(marks)}]" if marks else ""
