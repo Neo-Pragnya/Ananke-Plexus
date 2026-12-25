@@ -183,6 +183,14 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
   - P20: `callers`/`inherits` of a library class that is constructed list the methods called on its instances;
     `symbol NAME --history` and `table NAME --history`: the commits where the definition's text changed.
     `flow` and `calls` count as graph calls.
+  - P21: `symbol NAME --history --rev REV` finds NAME at REV (not only in the working tree); with `--rev`, both
+    history forms say where the history ends. `calls` checks a method call's receiver where the function binds it
+    (`self`, a typed parameter, a construction) and marks the rest `by name (receiver not resolved)`; never a `no`
+    for an unresolved receiver. The diff3 outline of a conflicted file adds the base side; `table` reads tracked
+    `.sql` files in any folder.
+  - P21: tool server `ananke.context.flow`, `.calls` and `history` on `.symbol`/`.table`, in the default
+    read-only tool list. The guard names `calls`/`flow` for a refused search written as a call (`NAME(`) and for a
+    second refused read of the same file; no decision changes.
   - `literal` labels strings used as code that the facts index does not hold (conditional expression, subscript
     key, default value, return value, set/list member, dict key/value, …; anything else `string`); for words, or
     when nothing is found, it names the document search the guard allows (comments and documents are not indexed).

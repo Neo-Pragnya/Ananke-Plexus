@@ -332,6 +332,20 @@ ananke context attribute .NAME`).
 
 **History of a definition or a table** (0.4.0, P20). `symbol NAME --history` (a function, method, class or module-level assignment; `--path` when it is no longer in the working tree) and `table NAME --history` (each file holding `CREATE TABLE NAME (…)` written out at the revision, code before tests, at most 3) cut the definition out of the file at each of its newest 200 commits and compare it with the commit's first parent: `first seen`, `changed (+a -b lines)` or `removed`, then the dates of the last change and the first sight. A merge that only brings a side branch's change is not listed (the side commit is); a merge whose first parent lacked the change is.
 
+**At a revision, receivers, conflicts and `.sql` files** (0.4.0, P21). `symbol NAME --history --rev REV` finds NAME
+in REV's own files (as `symbol --rev` does), so a definition since removed from the working tree is found; with
+`--rev`, `symbol --history` and `table --history` end with `history ends at REV (sha), not the working tree`.
+`calls --to NAME` checks a method call's receiver where the asked function binds it: `self`/`cls` of a method, a
+parameter annotated with a project class, a name assigned `C(...)` (and nothing else), or `C(...).NAME()`. A
+receiver of a class that neither defines nor inherits NAME (all its bases in the graph) is `no`, with the reason;
+a receiver the function does not bind stays `yes`, marked `by name (receiver not resolved)`, as does one whose
+class has a base outside the graph. `--to C.NAME` also counts `obj.NAME()` when `obj` is bound to C, a subclass or
+a base of C; `--to .NAME` (any object) is not checked. At a merge conflict written with a base (`diff3`), the
+outline adds the base side as a third span and says which side changed a symbol (`differs: ours 1-3, theirs 1-7,
+base 1-5 (ours and theirs changed it)`, `ours only (theirs removed it)`). `table NAME` also reads tracked `.sql`
+files in any folder (a schema kept among documents too), at question time, as rows of symbol
+`(SQL file)`; at most 50 files a table; nothing is stored and the facts version is unchanged.
+
 **File operations** (0.4.0, P17). `fileops [PATH]` lists every call of the closed table in `ananke.plexus.fileops.FILE_OPERATIONS` (the same table as the commands reference, checked by a test), grouped by kind with counts. Functions are resolved by import binding, `open` by the scope rule above; method forms (`.write_text`, `.unlink`, ...) are matched by name on any receiver that is not an imported name and marked `method, by name` (receiver types are not checked); `.replace` and `.rename` count only with one positional argument. `--writes` leaves out opens whose mode proves them read-only (a literal mode without `w`, `a`, `x` or `+`, no mode at all, or `os.open` flags that are `os.O_*` names without a write flag); a mode that is not a literal counts as a write, marked `mode not literal`.
 
 **The import lines of a module, by its path** (0.4.0, P15). `callers tests/helper.py` lists the lines that import
@@ -625,6 +639,12 @@ Decisions, in order:
    `ananke context inherits .NAME`.``; a constant searched with context lines (`-A`, `-B`, `-C`) adds ``Its
    entries, one line each: `ananke context constant NAME --keys` (one: --key K; by value: --value V).``
    Each goes before the `If that does not answer` line; any other form keeps its text, and no decision changes (P19).
+   A search written as a call, `NAME(` (also `.NAME(`, `self.NAME(`; not `def NAME(`), adds ``Which functions call
+   it, yes or no each: `ananke context calls --from A,B --to NAME` (or --from-class C, --from-file F).`` and
+   ``Where its result goes at each call: `ananke context flow NAME --returns`; where a parameter's value comes from:
+   `ananke context flow NAME.PARAM`.``; a second refused whole-file read of the same file in a session adds one
+   line naming `flow FUNCTION.PARAM`, `flow FUNCTION --returns` and `calls --from A,B --to X` before its `If the
+   outline does not help` line. Only the messages change (P21).
    When NAME is also a Python builtin, or the last name of a callable in the file-operation table, one line each
    is added before the `If that does not answer` line (0.4.0, P17):
    ```
@@ -901,7 +921,8 @@ uses the same rule, which fixes hooks installed from a linked worktree that git 
 Read-only: `ananke.context.literal`, `.constant`, `.table` (`verb`, `column`), `.config`, `.tests`, `.attribute`
 (`name`, `class`, `path`), `.handlers` (`exception`, `path`, `broad`), `.fileops` (`path`, `kind`, `writes`), `.inherits`
 (`name`, `path`), `.params` (`name`, `annotation`, `default`, `path`), `.ask`, `.miss`, `.usage`, `key`/`value`/`keys`
-on `.constant`, `history` on `.literal`, and `with` on the existing `.callers`;
+on `.constant`, `history` on `.literal`, `.symbol` and `.table`, `.flow` (`name`, `returns`, `depth` 1-3, `path`),
+`.calls` (`to`, `from` (at most 200), `from_file`, `from_class`, `path`), and `with` on the existing `.callers`;
 `ananke.work.plan`, `.list`, `.check`. `rev` on `.outline`, `.symbol`, `.callers`, `.literal`, `.constant`, `.table`,
 `.attribute`, `.handlers` and `.tests`; `against` on `.outline`, `.symbol` and `.callers`; `path` on `.tests` (0.4.0,
 P15). Mutation (only with `serve-mcp --allow-mutations`): `ananke.work.claim`,
@@ -1037,6 +1058,7 @@ alone: 88 of 26,058 (the 1.5 s wall cap). With the CPU budget and no checkpoint 
   counts).
 - Builtins and `fileops` (P17): a call through another name bound to the builtin (`f = open; f(p)`, `from builtins import open as o`) is not followed (the assignment or import line is listed); `getattr(builtins, "open")` and `globals()` tricks are not seen; a walrus in a comprehension is taken to bind in the comprehension; the guard adds its two hint lines only to a search it already refuses (a builtin's name that no project symbol has is not refused). `fileops`: method forms are matched by name (a project method named `open` or `touch` is listed as one), an imported module's other functions (`tarfile.open` excepted, it is in the table) are not; Python files only; on the tool server since P19.
 - P19 questions: `constant --keys` reads literals only (see above); `inherits` sees module-level classes through the graph and nested classes only by the written name of their base, resolves a base only as the graph does (a base made at run time or through an assignment the graph does not follow is "not resolved"), and does not follow metaclasses, `__mro_entries__` or `type(...)`; its `super()` targets are for the zero-argument form in the method itself; `params` reads definitions and calls by name, not by callee (a call of another function with the same keyword is listed); `literal --history` counts lines, not occurrences, and lists no merge commits (as `git log -S` does by default).
+- P21: `calls` binds receivers inside the asked function only (an attribute such as `self.store` or a value returned by another call is not followed); classes are matched by their last name, so two project classes of one name share their methods; `.sql` files are read only when tracked (`git grep`).
 - P20 questions: `flow` is one hop per call and never a whole-program analysis; calls through `getattr`, a dict of functions, `functools.partial` or an object of unknown type are not sites (`callers` lists them as possible calls); `nonlocal`/`global` rebinding, attribute values (use `attribute`) and values passed inside `*args` are not followed. `calls` matches by name, not by callee (a method of another class with the same name is a `yes`). Constructed-instance methods: only the three receiver forms above, one file at a time. `--history` does not follow renamed files, reads at most 200 commits of the file, and does not see a `CREATE TABLE` built at run time. Not built in P20 (bound reached): outline's base side as a third column at a merge conflict, `.sql` files in a docs-like folder indexed as SQL, guard lines naming `flow`/`calls`, and the tool-server tools for `flow`, `calls` and the two `--history` forms.
 - Module imports by path: `importlib`, `__import__`, star imports and `sys.path` edits are not followed; a bare name
   is taken to bind the file only from files under the module's folder.
