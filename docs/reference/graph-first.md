@@ -128,6 +128,13 @@ once). Commits still checkpoint passively, and other commands' connections check
 3.12 or later (`sqlite3.Connection.setconfig`); on Python 3.11 a hook's connection checkpoints on close as before,
 so many agents at once wait longer there. Schema version in `PRAGMA user_version` (1).
 
+**Python version for the guard hook.** Run the hook on Python 3.12 or newer where you can. On 3.11 the decisions are
+identical; what differs is the board's files: measured with one read payload per call, every hook call on 3.11
+rewrote the main board file and removed the write-ahead log on close (about three file writes, creations or
+removals per call), while on 3.12+ the main file was written on no call and the log was kept. At low concurrency
+the time did not differ (40 calls: median about 52 ms on both; 4 hooks at once: medians 55-64 ms on both); the
+cost on 3.11 is the extra file work per call and, with many agents, the exclusive lock the close takes.
+
 | table | columns |
 |---|---|
 | `plans` | `plan_id`, `created_at`, `source`, `json` (the planner output) |
@@ -357,7 +364,17 @@ expression are `cannot tell` rows with the reason. Per function, calls outside t
 literal) are one `outside the project, not followed` row, and calls of a name the project also defines on a receiver
 the code does not bind are one `cannot tell, not resolved` row, each by name with its lines (at most 5 names, then a
 count). A function reached twice is `(listed above)`.
-`--tables` adds `writes T` (or `writes no table`) from the same facts as `table`; `--check C` adds `calls C: yes
+`--tables` adds `writes T` (or `writes no table`) from the same facts as `table`; a writer whose SQL builds its
+table name from a parameter (an f-string or `+` over it, or a lookup in a literal list or dict) gets `writes (table
+named by parameter kind: loaves, rolls — from 2 call sites; 1 call site cannot tell: pantry/store.py:25)` (P23):
+the values its resolved call sites pass, read from a literal, a name bound once to one (an imported constant too)
+or the variable of a loop over a literal collection (`for k in D`, `D.items()`, `.keys()`, `.values()`,
+`sorted(...)`); at most 8 names, then a count and, when they come from one constant, `context constant NAME`. A
+value that cannot be read (a parameter of the caller, a call result) is `cannot tell` with the call site; a table
+named by anything other than a parameter is `cannot tell, not a parameter`. `table NAME` lists such a writer as
+`writes  table named by parameter P`: only files where a SQL write is followed by a run-time part are parsed, a
+writer is followed only when some string in the project holds the part a caller would give, and its callers are
+the graph's call edges (measured: about 1 s more per `table` in a repository with 28 such writers); `--check C` adds `calls C: yes
 (line N)`, `no`, or `by name (…)`, from the code of `calls`. At most 60 rows, then `... and N more`; works at
 `--rev`; nothing is stored. `calls` (and `flow`) also resolve a receiver held in an attribute, `self.attr` or
 `param.attr`, when the class body binds the attribute to one project class: built by `C(...)`, annotated, or only
@@ -595,6 +612,26 @@ source files and measures the prediction; `-o` writes the report. The text gains
 `ranked_recall`, `ranked_precision`, `by_weight`, and per case `cochange_*` and `ranked_*`. Co-change for each
 commit uses only the commits before it. `ranked_weight` is the weight with the best F1 among 0, 1, 3 and 5 **on the
 same commits** (in-sample), which the report's limits say.
+
+### 2.4.1 Question sets for a build: `context evalset` (P23)
+
+`ananke context evalset run --set FILE --repo PATH [--rev REV] [--build LABEL] [--work DIR] [--json]` scores this
+build on a question set kept outside any repository, before the build becomes the one agents' hooks run. The set is
+JSONL: one `{"set": {"threshold": 0.8, "seconds": 60, "rev": "COMMIT"}}` line (`seconds` and `rev` optional) and one
+line per question, `{"id": "q1", "class": "callers", "command": ["context", "callers", "bake"], "expect":
+{"rows_all": [...], "rows_any": [...], "absent": [...], "found": true}}` (`from` and `added` may be kept too). The
+command is a reading graph command (the guard's list) without `--project` or `--rev`. Expectations are row
+fragments, so unrelated changes to an answer do not fail it: **answered** when every `rows_all` fragment, one
+`rows_any` fragment (if any) and the `found` exit status (if given) hold and no `absent` fragment appears;
+**partly** when some expected fragment appears; **not** otherwise, and on an error or a time-out.
+
+Each question runs as `python -m ananke` of this build, one process each, in a clone of PATH checked out at `--rev`
+(else the set's `rev`, else HEAD) inside `--work` (kept for the next run) or a temporary folder: PATH itself is only
+read (`git rev-parse`, `git clone`), so uncommitted edits are not seen. The report prints one line per question id
+(status and seconds), the counts per class, total, median and P95 time; never a question's text or an answer.
+Exit 1 when the answered share is below the threshold, 2 for a set that cannot be run. `evalset check --set FILE`
+checks the form only and names problems by line number. Refused: a set inside a work tree of this tool's own
+repository, a work folder inside PATH, more than 200 questions, more than 300 seconds a question.
 
 ### 2.5 Cache commands
 
@@ -1077,6 +1114,10 @@ alone: 88 of 26,058 (the 1.5 s wall cap). With the CPU budget and no checkpoint 
   counts).
 - Builtins and `fileops` (P17): a call through another name bound to the builtin (`f = open; f(p)`, `from builtins import open as o`) is not followed (the assignment or import line is listed); `getattr(builtins, "open")` and `globals()` tricks are not seen; a walrus in a comprehension is taken to bind in the comprehension; the guard adds its two hint lines only to a search it already refuses (a builtin's name that no project symbol has is not refused). `fileops`: method forms are matched by name (a project method named `open` or `touch` is listed as one), an imported module's other functions (`tarfile.open` excepted, it is in the table) are not; Python files only; on the tool server since P19.
 - P19 questions: `constant --keys` reads literals only (see above); `inherits` sees module-level classes through the graph and nested classes only by the written name of their base, resolves a base only as the graph does (a base made at run time or through an assignment the graph does not follow is "not resolved"), and does not follow metaclasses, `__mro_entries__` or `type(...)`; its `super()` targets are for the zero-argument form in the method itself; `params` reads definitions and calls by name, not by callee (a call of another function with the same keyword is listed); `literal --history` counts lines, not occurrences, and lists no merge commits (as `git log -S` does by default).
+- Tables named through a parameter (P23): one hop only (a value the caller itself received as a parameter is
+  `cannot tell`, not followed further up); a name rebound in the writer, `.format` and `%` strings are not read;
+  `table NAME` matches the full name each writer's callers give. `evalset` answers at a commit, not uncommitted
+  edits, and a first run in a new clone builds the graph there (slower than a warm cache).
 - `flow --forward` (P22): a value stored in an attribute, a container or a global and read back later is not followed; a parameter rebound to something else is still followed; calls inside a nested function or lambda of F count as F's; `--tables` names only what the facts attribute to the function itself (not to helpers it does not pass the value to). Attribute receivers: each attribute of a chain is resolved the same way, from what the class's own methods or class body bind (code outside the class that sets it is not read).
 - P21: `calls` binds receivers inside the asked function only (an attribute such as `self.store` or a value returned by another call is not followed); classes are matched by their last name, so two project classes of one name share their methods; `.sql` files are read only when tracked (`git grep`).
 - P20 questions: `flow` is one hop per call and never a whole-program analysis; calls through `getattr`, a dict of functions, `functools.partial` or an object of unknown type are not sites (`callers` lists them as possible calls); `nonlocal`/`global` rebinding, attribute values (use `attribute`) and values passed inside `*args` are not followed. `calls` matches by name, not by callee (a method of another class with the same name is a `yes`). Constructed-instance methods: only the three receiver forms above, one file at a time. `--history` does not follow renamed files, reads at most 200 commits of the file, and does not see a `CREATE TABLE` built at run time. Not built in P20 (bound reached): outline's base side as a third column at a merge conflict, `.sql` files in a docs-like folder indexed as SQL, guard lines naming `flow`/`calls`, and the tool-server tools for `flow`, `calls` and the two `--history` forms.

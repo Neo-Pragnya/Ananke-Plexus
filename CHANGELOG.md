@@ -200,6 +200,17 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
     held in an attribute (`self.store.save()`) the class body binds (a construction, an annotation, a typed
     parameter assigned to it; a base in the graph too) and tells two project classes of one name apart by the file's
     import; when it cannot, the row stays `yes`, marked `by name (two classes named X)`.
+  - P23: `flow --forward --tables` names the tables of a writer whose SQL builds its table name from a parameter
+    (an f-string or `+` over it, or a lookup in a literal list or dict): the values its call sites pass, read from a
+    literal, a name bound once to one (an imported constant too) or a loop over a literal collection
+    (`writes (table named by parameter kind: loaves, rolls — from 2 call sites; 1 call site cannot tell: …)`);
+    `table NAME` lists such a writer among the writers. A value that cannot be read is `cannot tell` with the call
+    site. Read at question time; nothing stored.
+  - P23: `context evalset check --set FILE` and `context evalset run --set FILE --repo PATH [--rev REV] [--build
+    LABEL] [--work DIR] [--json]`: score this build on a question set kept outside any repository (JSONL: a reading
+    graph command and the row fragments its answer must or must not hold), in a clone made outside the repository
+    it reads; the report names question ids, counts and timings only; exit 1 below the set's threshold. A set inside
+    this tool's own repository is refused; at most 200 questions, a time limit per question.
   - `literal` labels strings used as code that the facts index does not hold (conditional expression, subscript
     key, default value, return value, set/list member, dict key/value, …; anything else `string`); for words, or
     when nothing is found, it names the document search the guard allows (comments and documents are not indexed).

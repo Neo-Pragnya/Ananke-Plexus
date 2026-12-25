@@ -1,12 +1,12 @@
-"""``ananke context evalset``: score a build on a question set kept outside any repository (graph-first.md §2.7).
+"""``ananke context evalset``: score a build on a question set kept outside any repository (graph-first.md §2.4.1).
 
 A set is a JSONL file: one ``{"set": {"threshold": 0.8, "seconds": 60, "rev": "..."}}`` line and one line per
 question, ``{"id": "q1", "class": "callers", "command": ["context", "callers", "bake"], "expect": {"rows_all":
 [...], "rows_any": [...], "absent": [...], "found": true}}``. Expectations are row fragments, not whole outputs.
 
-``run`` answers every question with this build (``python -m ananke``, one subprocess each, with a time limit) in a
-clone of the repository at the commit asked, made in a work folder outside it: the repository itself is only read
-(``git rev-parse`` and ``git clone``). What it prints names question ids, counts and timings only, never a
+``run`` answers every question with this build (``python -I -m ananke``, so the repository cannot shadow it; one
+subprocess each, with a time limit) in a clone of the repository at the commit asked, made in a work folder outside
+it: the repository itself is only read (``git rev-parse`` and ``git clone``). What it prints names question ids, counts and timings only, never a
 question's text or an answer, so a private set's result can be shown anywhere.
 """
 
@@ -250,7 +250,7 @@ def run(set_path: Path, repo: Path, *, rev: str | None = None, build: str | None
             start = time.monotonic()
             try:
                 done = subprocess.run([sys.executable,  # noqa: S603 - this build, a checked graph command
-                                      "-m", "ananke", *q.command, "--project", str(clone)],
+                                      "-I", "-m", "ananke", *q.command, "--project", str(clone)],
                                       cwd=clone, capture_output=True, text=True, timeout=qs.seconds,
                                       stdin=subprocess.DEVNULL)  # fmt: skip
                 code, out, note = (

@@ -117,8 +117,9 @@ def _imported_as(tree: ast.Module, short: str) -> set[str]:
             if a.name == short}  # fmt: skip
 
 
-def _sites(root: Path, graph: Any, t: _Target) -> list[_Site]:
-    """Every resolved call of ``t``, one row per call (a caller calling it twice has two)."""
+def _sites(root: Path, graph: Any, t: _Target, edges_only: bool = False) -> list[_Site]:
+    """Every resolved call of ``t``, one row per call (a caller calling it twice has two); ``edges_only``: the
+    graph's call edges alone, without the receivers the source binds."""
     short = t.fn.name
     places: dict[str, set[int]] = {}
     callers: set[tuple[str, str]] = (
@@ -136,8 +137,12 @@ def _sites(root: Path, graph: Any, t: _Target) -> list[_Site]:
                     places.setdefault(p, set()).add(int(line))
                     callers.add((p, e.source.split(":", 2)[-1]))
         ok = ("self (", "class ") if t.method else ("by name", "module ")
-        for s in lookup.attribute_sites(
-            root, t.name if t.method else short, graph, defined=[t.path]
+        for s in (
+            ()
+            if edges_only
+            else lookup.attribute_sites(
+                root, t.name if t.method else short, graph, defined=[t.path]
+            )
         ):
             if s.how == "called" and s.certain and s.receiver.startswith(ok):
                 places.setdefault(s.path, set()).add(s.line)
@@ -1009,7 +1014,7 @@ def _values(root: Path, site: _Site, expr: ast.expr) -> tuple[list[Any] | None, 
 
 
 def _param_tables(
-    root: Path, graph: Any, t: _Target, into: dict[str, str] | None = None
+    root: Path, graph: Any, t: _Target, into: dict[str, str] | None = None, edges_only: bool = False
 ) -> list[str]:
     """ "(table named by parameter P: values — from N call sites; M cannot tell: where)" for each SQL write whose
     table name is built from a parameter of ``t`` (directly, or through a lookup in a literal list or dict); ``into``
@@ -1034,7 +1039,7 @@ def _param_tables(
         found: list[str] = []
         unread: list[str] = []
         source: set[str] = set()
-        sites = [s for s in _sites(root, graph, t) if s.scope is not t.fn]
+        sites = [s for s in _sites(root, graph, t, edges_only) if s.scope is not t.fn]
         for s in sites:
             given = [
                 a for i, a in enumerate(s.call.args) if _parameter(t, s.call, i, None) == expr.id
@@ -1072,25 +1077,46 @@ def _param_tables(
 
 def param_writers(root: Path, index: Any, wanted: set[str]) -> list[tuple[str, str, int, str, str]]:
     """(path, symbol, line, table, parameter) of each function whose SQL names its table through a parameter that a
-    caller fills with one of the wanted names. Only files where a SQL keyword is followed by a run-time part
-    (``FROM {t}``, ``INTO " + t``) are parsed."""
-    pattern = r"""(into|update|from)[[:space:]]+(["`[]?\{|["'][[:space:]]*\+)"""
+    caller fills with one of the wanted names. Only files where a SQL write is followed by a run-time part
+    (``DELETE FROM {t}``, ``INTO " + t``) are parsed, each once; the graph is read only when one has such a write."""
+    verbs = r"(into|update|delete[[:space:]]+from)[[:space:]]+"
+    pattern = verbs + r"""(["`[]?\{|["'][[:space:]]*\+)"""
     listed = lookup._git(root, "grep", "-l", "-i", "-E", "-e", pattern, "--untracked", "--", "*.py")
-    files = set(listed.splitlines())
-    if not files:
-        return []
-    graph = index.graph()
-    nodes = [n for n in graph.nodes if n.kind in ("function", "method") and n.path in files]
+    writers: list[
+        tuple[str, _Def, set[str]]
+    ] = []  # (path, function, the parts its callers would have to give)
+    for rel in sorted(set(listed.splitlines()))[:MAX_FROM]:
+        tree = lookup._tree(root, rel)
+        for fn in (d for d in ast.walk(tree) if isinstance(d, _DEFS)) if tree else ():
+            values = {w[len(h) : len(w) - len(t)] for name, _ in _run_time_writes(fn)
+                      for h, _, t in [_MARK.split(name, maxsplit=1)] for w in wanted
+                      if w.startswith(h.lower()) and w.endswith(t.lower()) and len(w) > len(h) + len(t)}  # fmt: skip
+            writers += [(rel, fn, values)] if values else []
+    quoted = [
+        x
+        for v in sorted({v for *_, vs in writers for v in vs})
+        for x in ("-e", f'"{v}"', "-e", f"'{v}'")
+    ]
+    held = (
+        lookup._git(root, "grep", "-h", "-o", "-i", "-F", *quoted, "--untracked", "--", "*.py")
+        if quoted
+        else ""
+    )
+    held_parts = {x.strip("\"'").lower() for x in held.splitlines()}
+    graph = None
     out = []
-    for n in nodes[:MAX_FROM]:
-        fn = _def_at(lookup._tree(root, n.path), n.name.rsplit(".", 1)[-1], _line(n))
-        if fn is None or not _run_time_writes(fn):
-            continue
+    for rel, fn, values in writers:
+        if not values & held_parts:
+            continue  # no string in the project holds a part a caller would hand it
+        graph = graph or index.graph()
+        n = next((n for n in graph.nodes if n.path == rel and n.kind in ("function", "method")
+                  and n.name.rsplit(".", 1)[-1] == fn.name and _line(n) == fn.lineno), None)  # fmt: skip
         named: dict[str, str] = {}
-        _param_tables(
-            root, graph, _Target(n.name, n.path, fn, n.kind == "method", n.node_id), named
-        )
-        out += [(n.path, n.name, fn.lineno, t, p) for t, p in named.items() if t.lower() in wanted]
+        if n is not None:
+            _param_tables(
+                root, graph, _Target(n.name, n.path, fn, n.kind == "method", n.node_id), named, True
+            )
+            out += [(rel, n.name, fn.lineno, t, p) for t, p in named.items() if t.lower() in wanted]
     return out
 
 
