@@ -158,11 +158,15 @@ TOOL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
     ),
     "ananke.context.flow": (
         "One hop of value flow at each resolved call site: FUNCTION.PARAM, what is passed in; FUNCTION with "
-        "returns, what is done with the result; depth follows again (at most 3).",
+        "returns, what is done with the result; FUNCTION.PARAM with forward, the functions the value is passed "
+        "on to (tables: what each writes; check: whether each calls it); depth follows again (at most 3).",
         _obj(
             {
                 "name": _S,
                 "returns": {"type": "boolean"},
+                "forward": {"type": "boolean"},
+                "tables": {"type": "boolean"},
+                "check": _S,
                 "depth": {"type": "integer", "minimum": 1, "maximum": 3},
                 "path": _S,
                 "rev": _S,

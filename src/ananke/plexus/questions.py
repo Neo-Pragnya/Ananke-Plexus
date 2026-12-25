@@ -1192,6 +1192,42 @@ def _sql_file_uses(root: Path, names: list[str]) -> list[tuple[str, TableUse, st
     return out
 
 
+def _table_uses(index: Any, names: set[str] | None) -> list[tuple[str, TableUse, str]]:
+    """(path, use, through) for each use of the tables named (every table for None) in the facts; SQL held in a
+    constant counts for the code that uses the constant, ``through`` naming it."""
+    defs = _all_defs(index)
+    found: list[tuple[str, TableUse, str]] = []
+    for rel, facts in index.files.items():
+        own = {c.name for c in facts.constants}
+        for use in facts.tables:
+            if names is not None and use.name.lower() not in names:
+                continue
+            if use.symbol in own:  # SQL held in a constant: the code that uses the constant
+                target = next(d for d in defs[use.symbol] if d.path == rel)
+                unique = len({d.path for d in defs[use.symbol]}) <= 1
+                users = [
+                    (r, u)
+                    for r, u in _constant_users(index, target, unique)
+                    if u.symbol != use.symbol
+                ]
+                for user_rel, user in users:
+                    via = TableUse(use.name, use.mode, user.symbol, user.line, use.evidence)
+                    found.append((user_rel, via, use.symbol))
+                if users:
+                    continue
+            found.append((rel, use, ""))
+    return found
+
+
+def table_writes(root: Path) -> dict[tuple[str, str], list[str]]:
+    """(path, symbol) -> the SQL tables the symbol writes, from the same facts and rules as ``context table``."""
+    out: dict[tuple[str, str], set[str]] = {}
+    for rel, use, _ in _table_uses(_index(_root(root)), None):
+        if use.mode == "writes":
+            out.setdefault((rel, use.symbol), set()).add(use.name)
+    return {k: sorted(v) for k, v in out.items()}
+
+
 def table(
     root: Path,
     name: str,
@@ -1222,27 +1258,7 @@ def table(
     query = _query(name, "table name")
     index = _index(root)
     names = _choose_tables(index, query)
-    defs = _all_defs(index)
-    found: list[tuple[str, TableUse, str]] = []  # (path, use, through)
-    for rel, facts in index.files.items():
-        own = {c.name for c in facts.constants}
-        for use in facts.tables:
-            if use.name.lower() not in names:
-                continue
-            if use.symbol in own:  # SQL held in a constant: the code that uses the constant
-                target = next(d for d in defs[use.symbol] if d.path == rel)
-                unique = len({d.path for d in defs[use.symbol]}) <= 1
-                users = [
-                    (r, u)
-                    for r, u in _constant_users(index, target, unique)
-                    if u.symbol != use.symbol
-                ]
-                for user_rel, user in users:
-                    via = TableUse(use.name, use.mode, user.symbol, user.line, use.evidence)
-                    found.append((user_rel, via, use.symbol))
-                if users:
-                    continue
-            found.append((rel, use, ""))
+    found = _table_uses(index, set(names))
     if names or re.fullmatch(
         r"[A-Za-z_][\w.]*", query
     ):  # .sql files in any folder, read at question time

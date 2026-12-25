@@ -549,17 +549,30 @@ def flow(
         1, "--depth", help="Follow parameters and returns again, up to 3 hops"
     ),
     path: str | None = typer.Option(None, "--path", help="Only the definition in this file"),
+    forward: bool = typer.Option(
+        False, "--forward", help="Where the parameter's value goes: the functions it is passed to"
+    ),
+    tables: bool = typer.Option(
+        False, "--tables", help="With --forward: the SQL tables each function reached writes"
+    ),
+    check: str | None = typer.Option(
+        None,
+        "--check",
+        help="With --forward: whether each function reached calls this (as `calls --to`)",
+    ),
     rev: str | None = _REV,
     as_json: bool = _JSON,
 ) -> None:
     """One hop of value flow at each resolved call site: what is passed as a parameter, or what is done with the
-    result (bound, passed on, returned, compared, discarded); dynamic forms are "cannot tell"."""
+    result (bound, passed on, returned, compared, discarded); dynamic forms are "cannot tell". With --forward, the
+    functions a parameter's value is passed on to (derived when changed on the way)."""
     from ananke.plexus.context import ContextError
     from ananke.plexus.flow import flow as run
 
     try:
         result = _at(project, "flow", f"flow {name}", rev, None,
-                     lambda _w: run(project, name, returns=returns, depth=depth, path=path))  # fmt: skip
+                     lambda _w: run(project, name, returns=returns, depth=depth, path=path, forward=forward,
+                                    tables=tables, check=check))  # fmt: skip
     except ContextError as exc:
         raise _fail(exc) from exc
     _answer(result, as_json)

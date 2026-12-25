@@ -527,11 +527,11 @@ def _return_rows(root: Path, graph: Any, name: str, rel: str | None, depth: int,
     return rows
 
 
-def flow(
-    root: Path, name: str, *, returns: bool = False, depth: int = 1, path: str | None = None
-) -> dict[str, Any]:
+def flow(root: Path, name: str, *, returns: bool = False, depth: int = 1, path: str | None = None,
+         forward: bool = False, tables: bool = False, check: str | None = None) -> dict[str, Any]:  # fmt: skip
     """``context flow F.P [--depth N]``: where the value passed as parameter P of F comes from at each resolved call
-    site. ``context flow F --returns [--depth N]``: what each resolved caller does with F's result."""
+    site. ``context flow F --returns [--depth N]``: what each resolved caller does with F's result.
+    ``context flow F.P --forward [--depth N] [--tables] [--check C]``: the functions P's value is passed on to."""
     from ananke.plexus.context import _inside, fresh_graph
 
     root = root.resolve()
@@ -541,8 +541,17 @@ def flow(
     if not all(p.isidentifier() for p in parts) or (not returns and len(parts) < 2):
         raise shapes._error("INVALID_REQUEST", f"{name!r}: give FUNCTION.PARAM (prepare.amount), or FUNCTION "
                             "--returns (prepare --returns)")  # fmt: skip
+    if ((tables or check) and not forward) or (forward and returns):
+        raise shapes._error("INVALID_REQUEST", "--tables and --check go with --forward; --forward and --returns "
+                            "are two questions: ask one")  # fmt: skip
+    if check is not None and not all(p.isidentifier() for p in check.removeprefix(".").split(".")):
+        raise shapes._error(
+            "INVALID_REQUEST", f"--check {check!r} isn't a call name: try save or Store.save"
+        )
     rel = _inside(root, path) if path else None
     graph = fresh_graph(root)
+    if forward:
+        return _forward(root, graph, name, rel, depth, tables, check)
     budget = [MAX_ROWS]
     if returns:
         lines = [f"where the result of {name} goes, at each resolved call site (one hop"
@@ -571,6 +580,281 @@ def flow(
     return shapes._done(root, lines, paths, {"found": found, "sites": MAX_ROWS - budget[0]})
 
 
+# ── where a parameter's value goes (--forward) ────────────────────────────────────────────────────────────────
+
+
+def _passes(expr: ast.expr, names: dict[str, str]) -> str | None:
+    """ "as is" for a followed name passed unchanged, "derived" for an expression built from one, else None."""
+    if isinstance(expr, ast.Name) and expr.id in names:
+        return names[expr.id]
+    used = {n.id for n in ast.walk(expr) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+    return "derived" if used & names.keys() else None
+
+
+def _followed(fn: _Def, start: dict[str, str]) -> dict[str, str]:
+    """The parameters reached and the local names bound from their value (``n = p.strip()``, ``for x in p``)."""
+    names = dict(start)
+    for _ in range(3):  # a name bound from a name bound from the value, a few rounds deep
+        for node in ast.walk(fn):
+            how: str | None = None
+            targets: list[ast.expr] = []
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                how = _passes(node.value, names)
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            elif isinstance(node, (ast.For, ast.AsyncFor)) and _passes(node.iter, names):
+                how, targets = "derived", [node.target]
+            for t in targets if how else ():
+                for n in (n for n in ast.walk(t) if isinstance(n, ast.Name) and n.id not in names):
+                    names[n.id] = how if isinstance(t, ast.Name) else "derived"  # type: ignore[assignment]
+    return names
+
+
+class _Walk:
+    """One forward walk: the graph's call edges by caller, the classes, the table facts and the check asked."""
+
+    def __init__(self, root: Path, graph: Any, tables: bool, check: str | None) -> None:
+        from ananke.plexus.questions import table_writes
+
+        self.root, self.check = root, check
+        self.by_id = {n.node_id: n for n in graph.nodes}
+        self.named = {(n.path, n.name): n for n in graph.nodes if n.kind in ("function", "method")}
+        self.shorts = {n.name.rsplit(".", 1)[-1] for n in self.named.values()}
+        self.out: dict[str, list[tuple[int, Any]]] = {}
+        for e in graph.edges:
+            line = e.source_location.rpartition(":")[2]
+            if e.kind == "calls" and line.isdigit() and e.target in self.by_id:
+                self.out.setdefault(e.source, []).append((int(line), self.by_id[e.target]))
+        self.classes = _Classes(root, graph)
+        self.writes = table_writes(root) if tables else None
+        self.seen: set[tuple[str, str]] = set()
+
+    def target(self, n: Any) -> _Target | None:
+        fn = _def_at(lookup._tree(self.root, n.path), n.name.rsplit(".", 1)[-1], _line(n))
+        return (
+            _Target(n.name, n.path, fn, n.kind == "method", n.node_id) if fn is not None else None
+        )
+
+    def facts(self, t: _Target) -> str:
+        text = ""
+        if self.writes is not None:
+            written = self.writes.get((t.path, t.name), [])
+            text += f"  writes {', '.join(written[:5])}" + (f" (+{len(written) - 5} more)" if len(written) > 5
+                                                            else "") if written else "  writes no table"  # fmt: skip
+        if self.check:
+            seen, why = _scan(self.root, t.path, t.name, t.method, t.fn, self.check, self.classes)
+            mark = _mark(seen).strip()
+            lines = f"line {', '.join(map(str, sorted(seen)[:3]))}" + (
+                " (+more)" if len(seen) > 3 else ""
+            )
+            verdict = ("no" + (f" ({why[0]})" if why else "") if not seen else mark if mark.startswith("by name")
+                       else f"yes ({lines}{'; ' + mark.strip('()') if mark else ''})")  # fmt: skip
+            text += f"  calls {self.check}: {verdict}"
+        return text
+
+    def callee(self, t: _Target, call: ast.Call) -> tuple[_Target | None, str, str]:
+        """(the function a call reaches, how its receiver was resolved, why not when it is not resolved)."""
+        chain = lookup._chain(call.func) or ""
+        func = call.func
+        short = (
+            func.attr
+            if isinstance(func, ast.Attribute)
+            else func.id
+            if isinstance(func, ast.Name)
+            else ""
+        )
+        written = chain or shapes._one(func)
+        hits = [n for line, n in self.out.get(t.node_id, []) if short and line == call.lineno
+                and n.name.rsplit(".", 1)[-1] == short]  # fmt: skip
+        via = ""
+        if not hits and isinstance(
+            call.func, ast.Attribute
+        ):  # a method on a receiver the source binds
+            tree = lookup._tree(self.root, t.path)
+            owner = t.name.rsplit(".", 1)[0].rsplit(".", 1)[-1] if t.method else None
+            bound = _receivers(t.fn, owner, self.classes.methods)
+            got = _receiver(
+                call, bound, lookup._aliases(tree, t.path) if tree else {}, self.classes, t.path
+            )
+            if isinstance(got, list) and len(got) > 1:
+                return None, "", f"{written}(...): {_two(got[0][1], len(got))}"
+            for key in self.classes.above(got[0]) if isinstance(got, list) else ():
+                n = self.named.get((key[0], f"{key[1]}.{short}"))
+                if n is not None:
+                    hits, via = [n], f" on {shapes._one(call.func.value)}: {got[0][1]}"  # type: ignore[index]
+                    break
+        if len(hits) > 1:
+            return (
+                None,
+                "",
+                f"{written}(...): {len(hits)} functions of that name on line {call.lineno}",
+            )
+        if hits and hits[0].kind == "class":
+            init = self.named.get((hits[0].path, f"{hits[0].name}.__init__"))
+            if init is None:
+                return (
+                    None,
+                    "",
+                    f"{written}(...): makes {hits[0].name}, which has no __init__ here (not followed)",
+                )
+            hits = [init]
+        if hits:
+            got_t = self.target(hits[0])
+            return got_t, via, "" if got_t else f"{written}(...): not parsed"
+        if not short:
+            return None, "", f"{written}(...): a call through an expression"
+        if isinstance(func, ast.Attribute) and isinstance(
+            func.value,
+            (ast.Constant, ast.JoinedStr, *_COMPS, ast.List, ast.Dict, ast.Set, ast.Tuple),
+        ):
+            return None, "", ""  # a str, list or dict method  # fmt: skip
+        return (
+            None,
+            "",
+            "not resolved" if short in self.shorts or not chain else "",
+        )
+
+    def rows(self, t: _Target, start: dict[str, str], depth: int, indent: str) -> list[str]:
+        """One row per function a call hands the value to (its parameters that get it), then that function's own."""
+        names = _followed(t.fn, start)
+        out: list[str] = []
+        loose: dict[str, dict[str, list[int]]] = {"outside the project, not followed": {},
+                                                  "cannot tell, not resolved": {}}  # fmt: skip
+        for call in sorted((c for c in ast.walk(t.fn) if isinstance(c, ast.Call)),
+                           key=lambda c: (c.lineno, c.col_offset)):  # fmt: skip
+            given: list[tuple[int | None, str | None, ast.expr]] = [
+                (i, None, a) for i, a in enumerate(call.args)
+            ]
+            given += [(None, k.arg, k.value) for k in call.keywords if k.arg is not None]
+            reached = [(i, k, e, h) for i, k, e in given
+                       if (h := _passes(e.value if isinstance(e, ast.Starred) else e, names))]  # fmt: skip
+            spreads = [k.value for k in call.keywords if k.arg is None and _passes(k.value, names)]
+            if not reached and not spreads:
+                continue
+            at = f"line {call.lineno}"
+            callee, via, why = self.callee(t, call)
+            if callee is None and why in ("", "not resolved"):
+                group = loose[
+                    "cannot tell, not resolved" if why else "outside the project, not followed"
+                ]
+                group.setdefault(lookup._chain(call.func) or shapes._one(call.func), []).append(
+                    call.lineno
+                )
+                continue
+            if callee is None:
+                out.append(f"{indent}{at}: cannot tell: {why}")
+                continue
+            head = f"{indent}{callee.path}:{callee.fn.lineno} {callee.name}"
+            star = next((j for j, x in enumerate(call.args) if isinstance(x, ast.Starred)), None)
+            got: dict[str, tuple[str, str]] = {}
+            for index, key, expr, how in reached:
+                if isinstance(expr, ast.Starred) or (
+                    key is None and star is not None and star <= (index or 0)
+                ):
+                    inside = (
+                        shapes._one(expr)
+                        if isinstance(expr, ast.Starred)
+                        else "*" + shapes._one(expr)
+                    )
+                    out.append(f"{indent}{at}: cannot tell: {callee.name} gets it inside {inside}")
+                    continue
+                param = _parameter(callee, call, index, key)
+                if param.startswith("cannot tell"):
+                    out.append(f"{head}  {param} ({at})")
+                    continue
+                bound = (
+                    _bindings(t.fn, expr.id)
+                    if isinstance(expr, ast.Name) and expr.id not in start
+                    else []
+                )
+                got[param] = (how, "as is" if how == "as is" else f"derived: {shapes._one(expr)}"
+                              + (f" ({bound[0][1]}, line {bound[0][0]})" if bound else ""))  # fmt: skip
+            out += [
+                f"{indent}{at}: cannot tell: spread as **{shapes._one(v)} into {callee.name}"
+                for v in spreads
+            ]
+            if not got:
+                continue
+            marks = "; ".join(m if len(got) == 1 else f"{p} {m}" for p, (_, m) in got.items())
+            row = f"{head}({', '.join(got)})  {marks} at {at}{via}"
+            if (callee.path, callee.name) in self.seen:
+                out.append(f"{row}  (listed above)")
+                continue
+            self.seen.add((callee.path, callee.name))
+            out.append(row + self.facts(callee))
+            if depth > 1:
+                out += self.rows(callee, dict.fromkeys(got, "as is"), depth - 1, indent + "  ")
+        for label, group in loose.items():
+            if group:
+                named = [f"{n} (line{'s' if len(ls) > 1 else ''} {', '.join(map(str, ls[:3]))}"
+                         f"{', ...' if len(ls) > 3 else ''})" for n, ls in group.items()]  # fmt: skip
+                out.append(f"{indent}{label}: {', '.join(named[:5])}"
+                           + (f" (+{len(named) - 5} more)" if len(named) > 5 else ""))  # fmt: skip
+        return out
+
+
+def _line(n: Any) -> int:
+    from ananke.plexus.context import _int
+
+    return _int(n.metadata.get("line"))
+
+
+def _parameter(t: _Target, call: ast.Call, index: int | None, key: str | None) -> str:
+    """The parameter of ``t`` a call's argument lands in, or "cannot tell: why"."""
+    a = t.fn.args
+    names = [x.arg for x in (*a.posonlyargs, *a.args, *a.kwonlyargs)]
+    if key is not None:
+        return key if key in names else f"cannot tell: collected by **{a.kwarg.arg}" if a.kwarg else \
+            f"cannot tell: {key}= is not one of its parameters"  # fmt: skip
+    positional = [x.arg for x in (*a.posonlyargs, *a.args)]
+    decorators = {lookup._chain(d) for d in t.fn.decorator_list}
+    cls = t.name.split(".")[0] if t.method else ""
+    explicit = isinstance(call.func, ast.Attribute) and lookup._chain(call.func.value) == cls
+    implicit = t.fn.name == "__init__" or not (explicit and "classmethod" not in decorators)
+    drop = 1 if t.method and "staticmethod" not in decorators and implicit else 0
+    pos = (index or 0) + drop
+    if pos < len(positional):
+        return positional[pos]
+    return (
+        f"cannot tell: collected by *{a.vararg.arg}"
+        if a.vararg
+        else "cannot tell: more arguments than parameters"
+    )
+
+
+def _forward(root: Path, graph: Any, name: str, rel: str | None, depth: int, tables: bool,
+             check: str | None) -> dict[str, Any]:  # fmt: skip
+    func, _, param = name.rpartition(".")
+    walk = _Walk(root, graph, tables, check)
+    lines = [f"where {param} of {func} goes: the functions it is passed to, at each resolved call (forward, "
+             f"{'one hop' if depth == 1 else f'--depth {depth}'}; derived = changed on the way):"]  # fmt: skip
+    targets = _targets(root, graph, func, rel)
+    rows: list[str] = []
+    for t in targets[:MAX_TARGETS]:
+        if _position(t, param) is None:
+            rows.append(f"{t.path}:{t.fn.lineno} {t.name}: {param} is not one of its parameters")
+            continue
+        walk.seen.add((t.path, t.name))
+        rows.append(f"{t.path}:{t.fn.lineno} {t.name}({param})  start{walk.facts(t)}")
+        rows += walk.rows(t, {param: "as is"}, depth, "  ") or [
+            f"  {param} is not passed to any call in {t.name}"
+        ]
+    if not targets:
+        rows.append(
+            f"no function or method named {func} in the graph (record a miss if it is made at run time)"
+        )
+    elif len(targets) > MAX_TARGETS:
+        rows.append(
+            f"... and {len(targets) - MAX_TARGETS} more definitions named {func} (narrow with --path)"
+        )
+    lines += shapes._rows(rows, MAX_ROWS)
+    lines.append("(calls through getattr, a dict of functions or an object of unknown type are not resolved: "
+                 "\"cannot tell\" rows name them)")  # fmt: skip
+    paths = sorted(
+        {r.strip().split(":", 1)[0] for r in rows if r.strip().split(":", 1)[0].endswith(".py")}
+    )
+    return shapes._done(root, lines, paths, {"found": bool(targets), "functions": len(walk.seen)})
+
+
 # ── calls --from A,B --to X ─────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -589,32 +873,42 @@ def _matches_callee(call: ast.Call, want: str, aliases: dict[str, str]) -> bool:
     return want in (chain.rsplit(".", 1)[-1], full.rsplit(".", 1)[-1])
 
 
+_Key = tuple[str, str]  # a project class: (its file, its name)
+
+
 class _Classes:
-    """The project's classes by their last name: the methods each defines and the classes it inherits from."""
+    """The project's classes: the methods each defines and the classes it inherits from, by (file, name), so two
+    classes of one name keep their own methods; ``methods`` joins them by last name (the names a file may write)."""
 
     def __init__(self, root: Path, graph: Any) -> None:
         by_id = {n.node_id: n for n in graph.nodes}
         self.root = root
         self.methods: dict[str, set[str]] = {}
         self.places: dict[str, list[tuple[str, str]]] = {}
+        self.own: dict[_Key, set[str]] = {}
         for n in graph.nodes:
             if n.kind == "class":
                 short = n.name.rsplit(".", 1)[-1]
                 self.methods.setdefault(short, set())
                 self.places.setdefault(short, []).append((n.path, n.name))
+                self.own.setdefault((n.path, short), set())
             elif n.kind == "method" and "." in n.name:
                 owner, _, short = n.name.rpartition(".")
                 self.methods.setdefault(owner.rsplit(".", 1)[-1], set()).add(short)
-        self.bases: dict[str, set[str]] = {}
+                self.own.setdefault((n.path, owner.rsplit(".", 1)[-1]), set()).add(short)
+        self.bases: dict[_Key, set[_Key]] = {}
         for e in graph.edges:
             if e.kind == "inherits" and e.source in by_id and e.target in by_id:
-                child = by_id[e.source].name.rsplit(".", 1)[-1]
-                self.bases.setdefault(child, set()).add(by_id[e.target].name.rsplit(".", 1)[-1])
+                child, base = by_id[e.source], by_id[e.target]
+                self.bases.setdefault((child.path, child.name.rsplit(".", 1)[-1]), set()).add(
+                    (base.path, base.name.rsplit(".", 1)[-1]))  # fmt: skip
+        self._attrs: dict[_Key, dict[str, str]] = {}
+        self._aliases: dict[str, dict[str, str]] = {}
 
-    def above(self, name: str) -> set[str]:
+    def above(self, key: _Key) -> set[_Key]:
         """The class and every class it inherits from, as far as the graph resolves them."""
-        seen: set[str] = set()
-        todo = [name]
+        seen: set[_Key] = set()
+        todo = [key]
         while todo:
             one = todo.pop()
             if one not in seen:
@@ -622,26 +916,105 @@ class _Classes:
                 todo += self.bases.get(one, ())
         return seen
 
-    def _open(self, name: str) -> bool:
-        """Whether the class statement names a base (or a metaclass) the graph does not resolve to a class here."""
-        for rel, full in self.places.get(name, [("", "")]):
-            tree = lookup._tree(self.root, rel) if rel else None
-            short = full.rsplit(".", 1)[-1]
-            node = next((c for c in ast.walk(tree) if isinstance(c, ast.ClassDef) and c.name == short), None) \
-                if tree is not None else None  # fmt: skip
-            if node is None or node.keywords:
-                return True
-            written = [b for b in node.bases if lookup._chain(b) != "object"]
-            if len(written) > len(self.bases.get(name, ())):
-                return True
-        return False
+    def node(self, key: _Key) -> ast.ClassDef | None:
+        tree = lookup._tree(self.root, key[0])
+        return next((c for c in ast.walk(tree) if isinstance(c, ast.ClassDef) and c.name == key[1]), None) \
+            if tree is not None else None  # fmt: skip
 
-    def defines(self, name: str, method: str) -> bool | None:
+    def _open(self, key: _Key) -> bool:
+        """Whether the class statement names a base (or a metaclass) the graph does not resolve to a class here."""
+        node = self.node(key)
+        if node is None or node.keywords:
+            return True
+        written = [b for b in node.bases if lookup._chain(b) != "object"]
+        return len(written) > len(self.bases.get(key, ()))
+
+    def defines(self, key: _Key, method: str) -> bool | None:
         """Whether the class has the method (its own or inherited); None when a base outside the graph may."""
-        line = self.above(name)
-        if any(method in self.methods.get(c, ()) for c in line):
+        line = self.above(key)
+        if any(method in self.own.get(c, ()) for c in line):
             return True
         return None if any(self._open(c) for c in line) else False
+
+    def aliases(self, rel: str) -> dict[str, str]:
+        if rel not in self._aliases:
+            tree = lookup._tree(self.root, rel)
+            self._aliases[rel] = lookup._aliases(tree, rel) if tree is not None else {}
+        return self._aliases[rel]
+
+    def pick(self, short: str, rel: str) -> list[_Key]:
+        """The classes named ``short`` that the file ``rel`` means: the one it defines, else the one it imports;
+        every class of that name when it cannot be told."""
+        every = sorted({(p, short) for p, _ in self.places.get(short, [])})
+        if len(every) < 2:
+            return every
+        mine = [k for k in every if k[0] == rel]
+        if mine:
+            return mine
+        wanted = {
+            v.rpartition(".")[0]
+            for v in self.aliases(rel).values()
+            if v.rsplit(".", 1)[-1] == short
+        }
+        dotted = {
+            k: "." + k[0].removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+            for k in every
+        }
+        hit = [k for k in every if any(w and dotted[k].endswith("." + w) for w in wanted)]
+        return hit if len(hit) == 1 else every
+
+    def attr_class(self, keys: list[_Key], attr: str) -> list[_Key] | None:
+        """The class an attribute holds where the class body (or a base in the graph) binds it to one: a
+        construction, an annotation, or a typed parameter assigned to it; None otherwise."""
+        found: list[_Key] = []
+        for key in keys:
+            line = sorted(self.above(key), key=lambda k: k != key)  # its own body first
+            where = next(
+                ((k, self._attr_map(k)[attr]) for k in line if attr in self._attr_map(k)), None
+            )
+            if where is None:
+                return None
+            found += self.pick(where[1], where[0][0])
+        return sorted(set(found)) or None
+
+    def _attr_map(self, key: _Key) -> dict[str, str]:
+        if key not in self._attrs:
+            node = self.node(key)
+            self._attrs[key] = _attr_classes(node, self.methods) if node is not None else {}
+        return self._attrs[key]
+
+
+def _attr_classes(cls: ast.ClassDef, known: dict[str, set[str]]) -> dict[str, str]:
+    """``self`` attributes the class binds to one project class (``receivers.class_receivers``: built by one call or
+    annotated), and those only ever assigned a parameter annotated with one class (or None)."""
+    from ananke.plexus.graph.receivers import class_receivers
+
+    out = {a: r[-1] for a, r in class_receivers(cls).items() if r[-1] in known}
+    seen: dict[str, set[str | None]] = {}
+    for member in (m for m in cls.body if isinstance(m, _DEFS)):
+        a = member.args
+        typed = {
+            x.arg: _class_of(x.annotation, known) for x in (*a.posonlyargs, *a.args, *a.kwonlyargs)
+        }
+        for node in ast.walk(member):
+            targets = node.targets if isinstance(node, ast.Assign) else []
+            for t in targets:
+                if (
+                    not (isinstance(t, ast.Attribute) and lookup._chain(t.value) == "self")
+                    or t.attr in out
+                ):
+                    continue
+                v = node.value  # type: ignore[attr-defined]
+                made = (
+                    (lookup._chain(v.func) or "").rsplit(".", 1)[-1]
+                    if isinstance(v, ast.Call)
+                    else None
+                )
+                if not (isinstance(v, ast.Constant) and v.value is None):
+                    seen.setdefault(t.attr, set()).add(typed.get(v.id) if isinstance(v, ast.Name) else
+                                                       made if made in known else None)  # fmt: skip
+    out.update({k: next(iter(v)) for k, v in seen.items() if len(v) == 1 and None not in v})  # type: ignore[misc]
+    return out
 
 
 def _class_of(expr: ast.AST | None, known: dict[str, set[str]]) -> str | None:
@@ -692,48 +1065,113 @@ def _receivers(fn: _Def, owner: str | None, known: dict[str, set[str]]) -> dict[
     return {k: next(iter(v)) if len(v) == 1 else None for k, v in bound.items()}
 
 
-def _receiver(call: ast.Call, bound: dict[str, str | None], aliases: dict[str, str],
-              known: dict[str, set[str]]) -> str | None:  # fmt: skip
-    """``"module"`` for a call through an imported module, the class of the object a method is called on where the
-    function binds it, or None (not resolved)."""
+def _receiver(call: ast.Call, bound: dict[str, str | None], aliases: dict[str, str], classes: _Classes,
+              rel: str) -> str | list[_Key] | None:  # fmt: skip
+    """``"module"`` for a call through an imported module, the classes the object a method is called on may be
+    where the function binds it (``self.attr`` through what the class binds the attribute to), or None."""
+    known = classes.methods
     value = call.func.value if isinstance(call.func, ast.Attribute) else None
     if isinstance(value, ast.Call):  # C(...).method()
         made = (lookup._chain(value.func) or "").rsplit(".", 1)[-1]
-        return made if made in known else None
+        return classes.pick(made, rel) if made in known else None
     chain = (lookup._chain(value) or "") if value is not None else ""
-    head = chain.split(".", 1)[0]
-    if "." not in chain and head in bound:
-        return bound[head]
+    head, *attrs = chain.split(".")
+    if head in bound and not (attrs and head in aliases):
+        cls = bound[head]
+        keys = classes.pick(cls, rel) if cls else None
+        for attr in attrs:
+            keys = classes.attr_class(keys, attr) if keys else None
+        return keys or None
     if head in aliases and aliases[head].rsplit(".", 1)[-1] not in known:
         return "module"
     last = chain.rsplit(".", 1)[-1]
     return (
-        last if last in known and (head in aliases or "." not in chain) else None
+        classes.pick(last, rel) if last in known and (head in aliases or not attrs) else None
     )  # C.method(obj)
 
 
 def _checked(call: ast.Call, want: str, bound: dict[str, str | None], aliases: dict[str, str],
-             classes: _Classes) -> tuple[str, str]:  # fmt: skip
-    """``("yes", "")``, ``("name", "")`` (matched by name, receiver not resolved) or ``("no", why)`` for a call that
-    matches ``want`` by name; ``("yes", "")`` for every form whose receiver is not in question."""
+             classes: _Classes, rel: str = "") -> tuple[str, str]:  # fmt: skip
+    """``("yes", "")``, ``("name", why)`` (matched by name: the receiver is not resolved, or two classes of its name
+    may be meant) or ``("no", why)`` for a call that matches ``want`` by name; ``("yes", "")`` for every form whose
+    receiver is not in question."""
     if want.startswith(".") or not isinstance(call.func, ast.Attribute):
         return "yes", ""
     owner, _, method = want.rpartition(".")
     owner = owner.rsplit(".", 1)[-1]
     if owner and owner not in classes.methods:
         return "yes", ""  # module.function: the import chain decided
-    got = _receiver(call, bound, aliases, classes.methods)
+    got = _receiver(call, bound, aliases, classes, rel)
     if got == "module":
         return "yes", ""
-    if got is None:
-        return "name", ""
+    if not got or isinstance(got, str):
+        return "name", "receiver not resolved"
+    named = got[0][1]
     if owner:
-        related = owner in classes.above(got) or got in classes.above(owner)
-        return ("yes", "") if related else ("no", f"{got}, not {owner}")
-    has = classes.defines(got, method)
-    if has is None:
-        return "name", ""
-    return ("yes", "") if has else ("no", f"{got}, which has no {method}")
+        every = sorted({(p, owner) for p, _ in classes.places.get(owner, [])})
+        owners = [
+            o for o in every if classes.defines(o, method)
+        ] or every  # the asked name: those with the method
+        found = {any(o in classes.above(g) or g in classes.above(o) for o in owners) for g in got}
+        if found == {False}:
+            return "no", f"{named}" + (
+                f" of {got[0][0]}" if named == owner else ""
+            ) + f", not {owner}"
+        if found == {True} and len(owners) == 1:
+            return "yes", ""
+        return "name", _two(named, len(got)) if len(got) > 1 else _two(owner, len(owners))
+    has = {classes.defines(g, method) for g in got}
+    if len(has) > 1:
+        return "name", _two(named, len(got))
+    one = has.pop()
+    if one is None:
+        return "name", "receiver not resolved"
+    return ("yes", "") if one else ("no", f"{named}, which has no {method}")
+
+
+def _two(name: str, count: int) -> str:
+    return f"{'two' if count == 2 else count} classes named {name}"
+
+
+def _scan(root: Path, rel: str, name: str, method: bool, fn: _Def, want: str, classes: _Classes
+          ) -> tuple[dict[int, tuple[str, str]], list[str]]:  # fmt: skip
+    """The lines of ``fn`` that call ``want``: {line: (kind, why)} (kind "yes" or "name"), and why each call matched
+    by name only was on another class ("no")."""
+    tree = lookup._tree(root, rel)
+    aliases = lookup._aliases(tree, rel) if tree is not None else {}
+    owner = name.rsplit(".", 1)[0].rsplit(".", 1)[-1] if method else None
+    bound = _receivers(fn, owner, classes.methods)
+    seen: dict[int, tuple[str, str]] = {}
+    why: list[str] = []
+    for c in ast.walk(fn):
+        if not isinstance(c, ast.Call):
+            continue
+        by_name = _matches_callee(c, want, aliases)
+        if not by_name and not _on_instance(c, want, classes):
+            continue
+        kind, reason = _checked(c, want, bound, aliases, classes, rel)
+        if not by_name and (
+            kind == "no" or reason == "receiver not resolved"
+        ):  # obj.method for Class.method:
+            continue  # only a resolved receiver (one of two classes of the name may be meant: by name)
+        if kind == "no":
+            why.append(f".{want.rpartition('.')[2]}() at line {c.lineno} is on {reason}")
+        elif seen.get(c.lineno, ("",))[0] != "yes":
+            seen[c.lineno] = (kind, reason)
+    return seen, why
+
+
+def _mark(seen: dict[int, tuple[str, str]]) -> str:
+    """How sure a "yes" is: "" when every line's receiver is resolved, else the lines matched by name and why."""
+    hits = sorted(seen)
+    guessed = [h for h in hits if seen[h][0] == "name"]
+    reasons = list(dict.fromkeys(seen[h][1] for h in guessed))
+    if not guessed:
+        return ""
+    if len(guessed) == len(hits) and len(reasons) == 1:
+        return f"  by name ({reasons[0]})"
+    return "  (" + "; ".join(f"line {', '.join(str(h) for h in [g for g in guessed if seen[g][1] == r][:3])} "
+                             f"by name: {r}" for r in reasons) + ")"  # fmt: skip
 
 
 def _asked(root: Path, graph: Any, to: str | None, names: list[str] | None, from_file: str | None,
@@ -815,26 +1253,7 @@ def calls(root: Path, to: str | None = None, *, names: list[str] | None = None, 
             if fn is None or tree is None:
                 missing.append(f"{name} ({n.path}: not parsed)")
                 continue
-            aliases = lookup._aliases(tree, n.path)
-            owner = n.name.rsplit(".", 1)[0].rsplit(".", 1)[-1] if n.kind == "method" else None
-            bound = _receivers(fn, owner, classes.methods)
-            seen: dict[int, str] = {}
-            why: list[str] = []
-            for c in ast.walk(fn):
-                if not isinstance(c, ast.Call):
-                    continue
-                by_name = _matches_callee(c, want, aliases)
-                if not by_name and not _on_instance(c, want, classes):
-                    continue
-                kind, reason = _checked(c, want, bound, aliases, classes)
-                if (
-                    not by_name and kind != "yes"
-                ):  # obj.method for Class.method: only a resolved receiver
-                    continue
-                if kind == "no":
-                    why.append(f".{want.rpartition('.')[2]}() at line {c.lineno} is on {reason}")
-                elif seen.get(c.lineno) != "yes":
-                    seen[c.lineno] = kind
+            seen, why = _scan(root, n.path, n.name, n.kind == "method", fn, want, classes)
             hits = sorted(seen)
             label = (n.name if len(found) > 1 or not name.endswith(n.name) else name) + (
                 "" if one else f" -> {want}"
@@ -842,9 +1261,7 @@ def calls(root: Path, to: str | None = None, *, names: list[str] | None = None, 
             label += f"  {n.path}:{fn.lineno}"
             if hits:
                 more = f" (+{len(hits) - 3} more)" if len(hits) > 3 else ""
-                guessed = [h for h in hits if seen[h] == "name"]
-                mark = ("  by name (receiver not resolved)" if len(guessed) == len(hits) else
-                        f"  (line {', '.join(map(str, guessed[:3]))} by name: receiver not resolved)" if guessed else "")  # fmt: skip
+                mark = _mark(seen)
                 yes.append(
                     f"yes  {label}  calls it at line {', '.join(map(str, hits[:3]))}{more}{mark}"
                 )

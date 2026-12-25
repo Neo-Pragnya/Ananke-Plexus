@@ -237,7 +237,8 @@ def _question_tool(
 
         depth = args.get("depth")  # 1 to MAX_DEPTH, checked by flow() as for --depth
         result = flow(root, str(args.get("name", "")), returns=bool(args.get("returns")),
-                      depth=depth if isinstance(depth, int) else 1, path=path)  # fmt: skip
+                      depth=depth if isinstance(depth, int) else 1, path=path, forward=bool(args.get("forward")),
+                      tables=bool(args.get("tables")), check=_opt(args, "check"))  # fmt: skip
     elif name == "calls":
         from ananke.plexus.flow import calls
 
