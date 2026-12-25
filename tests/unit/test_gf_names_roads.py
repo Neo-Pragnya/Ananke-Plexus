@@ -49,6 +49,8 @@ BUILDS: dict[str, list[str]] = {
     "benchmark": [],
     "handlers": ["ValueError"],
     "inherits": ["Store"],
+    "flow": ["price_order", "--returns"],
+    "calls": ["--from", "price_order", "--to", "round"],
 }
 # ``ananke context CMD`` that answers without keeping a graph, and why: not held to leave names.txt.
 WITHOUT_GRAPH: dict[str, str] = {

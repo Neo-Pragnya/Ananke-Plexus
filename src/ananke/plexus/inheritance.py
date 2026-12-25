@@ -434,6 +434,17 @@ def inherits(root: Path, name: str, *, path: str | None = None) -> dict[str, Any
         found_any = bool(found or loose)
     else:
         found_any = bool(found)
+    if (
+        not found_any and len(parts) == 1 and cls[:1].isupper()
+    ):  # a library class made, not subclassed
+        from ananke.plexus.context import fresh_graph
+        from ananke.plexus.reach import import_uses
+
+        made = import_uses(root, fresh_graph(root), cls, scope)
+        if made and made.get("source_uses"):
+            lines = [f"no class of the repository is named {cls} or names it as a base; it comes from outside the "
+                     "project and is constructed here (not subclassed):", *made["text"].splitlines()]  # fmt: skip
+            return _finish(root, lines, [], {"found": True, "constructed": made["source_uses"]})
     if not found_any:
         lines = [f"no class named {cls} in the graph" + (f" under {scope}" if scope else "") + ", and no class "
                  "statement names it as a base. If it is made at run time, record a miss (`ananke context miss`)."]  # fmt: skip

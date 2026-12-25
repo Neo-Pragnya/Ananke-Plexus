@@ -376,16 +376,23 @@ def import_uses(root: Path, graph: GraphSnapshot, name: str, rel: str | None, *,
     found = _uses_by_group(root, files, name)
     if (
         not found
-        and rel is not None
+        and (
+            rel is not None or files
+        )  # files mention it, none uses it: 0 uses, not "no symbol named"
         and "." in name
         and name.split(".", 1)[0] in sys.stdlib_module_names
     ):
         # a standard-library function the file or folder does not use: say so, not "no symbol named"
         read = len(files[:MAX_FILES])
         text = (
-            f"0 uses of {name} in {rel} ({name} is defined outside this project (standard library); looked at "
-            f"the imports and calls of {read} Python file{'' if read == 1 else 's'} there); the rest of the "
-            f"repository: ananke context callers {name}\n"
+            f"0 uses of {name} in {rel or 'the repository'} ({name} is defined outside this project (standard "
+            f"library); looked at the imports and calls of {read} Python file{'' if read == 1 else 's'} "
+            + (
+                "there); the rest of the repository: ananke context callers " + name
+                if rel
+                else "that mention " + short + "; a mention in a string or comment is not a use)"
+            )
+            + "\n"
         )
         return {"name": name, "resolved": 0, "source_uses": 0, "other_mentions": 0, "possible_calls": 0,
                 "outside_project": [], "outside_applied": True, "text": text}  # fmt: skip
@@ -416,6 +423,17 @@ def import_uses(root: Path, graph: GraphSnapshot, name: str, rel: str | None, *,
                 ]
                 if len(group) > limit:
                     lines.append(f"... and {len(group) - limit} more")
+        made = [(p, n, w) for p, n, _s, h, w in sites if h == "called"]
+        if (
+            made and full.rsplit(".", 1)[-1][:1].isupper()
+        ):  # a class made here, not subclassed: what is called on it
+            from ananke.plexus.flow import instance_calls
+
+            if on := instance_calls(root, made, limit):
+                lines += [
+                    "methods called on the instances (receiver bound by the construction):",
+                    *on,
+                ]
         total += len(sites)
     read = min(len(files), MAX_FILES)
     looked = rel or f"{read} Python file{'' if read == 1 else 's'} that mention {short}"

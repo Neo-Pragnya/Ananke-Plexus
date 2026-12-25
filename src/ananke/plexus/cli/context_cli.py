@@ -101,6 +101,11 @@ def symbol(
     name: str,
     project: Path = _PROJECT,
     path: str | None = typer.Option(None, "--path", help="Only in this file"),
+    history: bool = typer.Option(
+        False,
+        "--history",
+        help="The commits where its own text changed (from git, at most 20 listed)",
+    ),
     rev: str | None = _REV,
     against: str | None = _AGAINST,
     as_json: bool = _JSON,
@@ -112,6 +117,11 @@ def symbol(
     from ananke.plexus.context import symbol as run
 
     try:
+        if history:
+            from ananke.plexus.defhistory import symbol_history
+
+            _answer(symbol_history(project, name, path=path, rev=rev), as_json)
+            return
         result = _at(project, "symbol", f"symbol {name}", rev, against,
                      lambda w: run(project, name, path=path, rev=w), own_rev=True)  # fmt: skip
         _text(result, as_json)
@@ -526,6 +536,66 @@ def params(
     _answer(result, as_json)
 
 
+@context_app.command("flow")
+def flow(
+    name: str = typer.Argument(
+        ..., help="FUNCTION.PARAM (where its value comes from), or FUNCTION with --returns"
+    ),
+    project: Path = _PROJECT,
+    returns: bool = typer.Option(
+        False, "--returns", help="Where its result goes at each call site"
+    ),
+    depth: int = typer.Option(
+        1, "--depth", help="Follow parameters and returns again, up to 3 hops"
+    ),
+    path: str | None = typer.Option(None, "--path", help="Only the definition in this file"),
+    rev: str | None = _REV,
+    as_json: bool = _JSON,
+) -> None:
+    """One hop of value flow at each resolved call site: what is passed as a parameter, or what is done with the
+    result (bound, passed on, returned, compared, discarded); dynamic forms are "cannot tell"."""
+    from ananke.plexus.context import ContextError
+    from ananke.plexus.flow import flow as run
+
+    try:
+        result = _at(project, "flow", f"flow {name}", rev, None,
+                     lambda _w: run(project, name, returns=returns, depth=depth, path=path))  # fmt: skip
+    except ContextError as exc:
+        raise _fail(exc) from exc
+    _answer(result, as_json)
+
+
+@context_app.command("calls")
+def calls(
+    to: str | None = typer.Option(
+        None,
+        "--to",
+        help="The call checked: name, module.name or .method (or per line in --from-file)",
+    ),
+    names: str | None = typer.Option(None, "--from", help="Comma-separated functions to check"),
+    from_file: str | None = typer.Option(
+        None, "--from-file", help="One function per line, optionally followed by its own call"
+    ),
+    from_class: str | None = typer.Option(None, "--from-class", help="Every method of this class"),
+    project: Path = _PROJECT,
+    path: str | None = typer.Option(None, "--path", help="Only definitions in this file"),
+    rev: str | None = _REV,
+    as_json: bool = _JSON,
+) -> None:
+    """Yes or no per function: does its body call --to (with the lines), in one bounded table."""
+    from ananke.plexus.context import ContextError
+    from ananke.plexus.flow import calls as run
+
+    listed = names.split(",") if names else None
+    try:
+        result = _at(project, "calls", f"calls --to {to or '(per line)'}", rev, None,
+                     lambda _w: run(project, to, names=listed, from_file=from_file, from_class=from_class,
+                                    path=path))  # fmt: skip
+    except ContextError as exc:
+        raise _fail(exc) from exc
+    _answer(result, as_json)
+
+
 @context_app.command("table")
 def table(
     name: str,
@@ -539,6 +609,9 @@ def table(
     limit: int | None = typer.Option(
         None, "--limit", help="Show up to N rows (default 20, at most 1000)"
     ),
+    history: bool = typer.Option(
+        False, "--history", help="The commits where its CREATE TABLE statement changed (from git)"
+    ),
     rev: str | None = _REV,
     as_json: bool = _JSON,
 ) -> None:
@@ -546,6 +619,14 @@ def table(
     from ananke.plexus.context import ContextError
     from ananke.plexus.questions import table as run
 
+    if history:
+        from ananke.plexus.defhistory import table_history
+
+        try:
+            _answer(table_history(project, name, rev=rev), as_json)
+        except ContextError as exc:
+            raise _fail(exc) from exc
+        return
     if writes and reads:
         typer.echo("error: use --writes or --reads, not both (INVALID_REQUEST)", err=True)
         raise typer.Exit(2)
