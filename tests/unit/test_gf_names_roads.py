@@ -56,7 +56,7 @@ BUILDS: dict[str, list[str]] = {
 WITHOUT_GRAPH: dict[str, str] = {
     "literal": "reads the per-file facts (facts.json), never the graph",
     "constant": "reads the per-file facts (facts.json), never the graph",
-    "table": "reads the per-file facts (facts.json), never the graph",
+    "table": "reads the per-file facts (facts.json); the graph only for a writer naming its table by a parameter",
     "attribute": "parses the Python files whose text has the word, never the graph",
     "fileops": "parses the Python files whose text names a callable of its table, never the graph",
     "params": "parses the Python files whose text has the word, never the graph",
@@ -75,6 +75,7 @@ NO_GRAPH: dict[str, str] = {
     "usage": "reads the board's ledger",
     "misses": "reads the board's misses (group: list, export)",
     "cache": "reports on, prunes or clears the shared fragment cache (group)",
+    "evalset": "runs this build's commands in a clone outside the repository it reads (group: check, run)",
 }
 # ``ananke.context.*`` tools of the tool server: arguments, or ``None`` for a tool that builds no graph (miss,
 # usage) or answers from the facts alone (literal, constant, table, as in WITHOUT_GRAPH).
