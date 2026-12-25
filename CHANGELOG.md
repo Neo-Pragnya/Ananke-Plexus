@@ -174,6 +174,15 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
     graph calls. The guard names `inherits NAME` for a refused `class NAME` search, `inherits .NAME` for `def NAME`
     or `.NAME`, and `constant NAME --keys` for a constant searched with context lines; other refusal texts and
     every decision are unchanged.
+  - P20: `context flow F.P [--depth N]`: where the value passed as parameter P comes from at each resolved call
+    site (literal, binding line, attribute, call result, conditional branches, caller parameter with the next
+    `flow` command; `*args`/`**kwargs` are "cannot tell"); `context flow F --returns`: what each caller does with
+    the result (bound and its next uses, passed on, returned, compared, discarded). Read at question time.
+  - P20: `context calls --to X --from A,B | --from-file F | --from-class C`: yes/no per function with the lines,
+    in one bounded table; a file line may name its own call.
+  - P20: `callers`/`inherits` of a library class that is constructed list the methods called on its instances;
+    `symbol NAME --history` and `table NAME --history`: the commits where the definition's text changed.
+    `flow` and `calls` count as graph calls.
   - `literal` labels strings used as code that the facts index does not hold (conditional expression, subscript
     key, default value, return value, set/list member, dict key/value, …; anything else `string`); for words, or
     when nothing is found, it names the document search the guard allows (comments and documents are not indexed).
