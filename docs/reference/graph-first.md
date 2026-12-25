@@ -631,7 +631,22 @@ read (`git rev-parse`, `git clone`), so uncommitted edits are not seen. The repo
 (status and seconds), the counts per class, total, median and P95 time; never a question's text or an answer.
 Exit 1 when the answered share is below the threshold, 2 for a set that cannot be run. `evalset check --set FILE`
 checks the form only and names problems by line number. Refused: a set inside a work tree of this tool's own
-repository, a work folder inside PATH, more than 200 questions, more than 300 seconds a question.
+repository, a work folder inside PATH, more than 200 questions, more than 300 seconds a question, a `rev` (the set's
+or `--rev`) that starts with `-` (git is also given `--end-of-options` before it).
+
+Hardening (P24). The command-line parser takes no abbreviation of a long option (`--proj`, `--re` are "No such
+option") and no command declares a short alias of `--project` or `--rev`, so those two words and their `=` forms are
+the only spellings `check` refuses; a test pins this for every reading graph command. With `--work`, a `clone` folder
+already there is reused only when it is a plain clone whose `origin` resolves to PATH and whose settings are only
+those `git clone` writes; anything else there (another repository's clone, a plain folder, a file, a clone with
+added settings) is refused with a plain message and left as it is: never fetched from, never deleted. Clone, fetch,
+checkout and every question's own git calls run with no user or system git settings (`GIT_CONFIG_GLOBAL` empty,
+`GIT_CONFIG_NOSYSTEM`), no `GIT_*` variable of the caller, hooks off (`core.hooksPath=/dev/null`, an empty template),
+no file monitor and no submodule recursion. Measured with a scratch repository: its own hooks, filter drivers,
+submodule settings and file monitor never reach a clone (git copies none of its settings), but before this change a
+filter driver in the user's settings ran because the repository's attributes named it, and the user's hooks ran on
+checkout and on the questions' git calls; now nothing runs. A user's git settings therefore do not apply inside the
+clone (a large-file filter, for one, leaves pointer files).
 
 ### 2.5 Cache commands
 

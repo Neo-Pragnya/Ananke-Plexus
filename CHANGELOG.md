@@ -211,6 +211,10 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
     graph command and the row fragments its answer must or must not hold), in a clone made outside the repository
     it reads; the report names question ids, counts and timings only; exit 1 below the set's threshold. A set inside
     this tool's own repository is refused; at most 200 questions, a time limit per question.
+  - P24: `evalset` refuses a `rev` that starts with `-` (and gives git `--end-of-options`); reuses a clone kept in
+    `--work` only when its `origin` is the repository asked and its settings are those a clone writes (anything else
+    there is refused and left as it is); clones, checks out and answers with no user or system git settings, no
+    hooks, no file monitor and no submodule recursion, so nothing the repository read names can run.
   - `literal` labels strings used as code that the facts index does not hold (conditional expression, subscript
     key, default value, return value, set/list member, dict key/value, …; anything else `string`); for words, or
     when nothing is found, it names the document search the guard allows (comments and documents are not indexed).

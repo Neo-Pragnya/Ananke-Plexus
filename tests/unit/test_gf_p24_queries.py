@@ -1,0 +1,222 @@
+"""P24: ``context evalset`` hardened; ``flow --forward`` through a value stored on ``self``.
+
+Scratch repositories, sets and HOME folders under ``tmp_path`` only; every name is invented.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+from common_dir_guard import nothing_written_into
+from typer.main import get_command
+from typer.testing import CliRunner
+
+from ananke.plexus.cli.app import app
+from ananke.plexus.evalset import load
+from ananke.plexus.guard.shell import GRAPH_COMMANDS
+
+REPO = Path(__file__).resolve().parents[2]
+runner = CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def _nothing_written_into_the_checkout_s_common_dir() -> Any:
+    with nothing_written_into(REPO):
+        yield
+
+
+def git(root: Path, *args: str) -> str:
+    done = subprocess.run(
+        ["git", "-C", str(root), "-c", "user.email=t@example.com", "-c", "user.name=t",
+         "-c", "protocol.file.allow=always", *args],
+        capture_output=True, text=True, check=True,
+    )  # fmt: skip
+    return done.stdout
+
+
+def a_repo(root: Path, files: dict[str, str]) -> Path:
+    root.mkdir(parents=True)
+    git(root, "init", "-q")
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "files")
+    return root
+
+
+def a_set(tmp_path: Path, header: dict[str, Any] | None = None, name: str = "s.jsonl") -> Path:
+    path = tmp_path / "sets" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    q = {"id": "q1", "class": "outline", "command": ["context", "outline", "oven.py"],
+         "expect": {"rows_all": ["function bake"]}}  # fmt: skip
+    path.write_text(json.dumps({"set": header or {"threshold": 1}}) + "\n" + json.dumps(q) + "\n")
+    return path
+
+
+OVEN = "def bake(tray):\n    return tray\n"
+
+
+def snapshot(root: Path) -> dict[str, tuple[int, int]]:
+    out = {}
+    for base, _, files in os.walk(root):
+        for f in files:
+            st = (Path(base) / f).stat()
+            out[str(Path(base) / f)] = (st.st_size, st.st_mtime_ns)
+    return out
+
+
+# ── 1. evalset ───────────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_evalset_refuses_a_rev_that_starts_with_a_dash(tmp_path: Path) -> None:
+    repo = a_repo(tmp_path / "oven", {"oven.py": OVEN})
+    bad = a_set(tmp_path, {"threshold": 1, "rev": "-q"})
+    done = runner.invoke(app, ["context", "evalset", "check", "--set", str(bad)])
+    assert (
+        done.exit_code == 2
+        and "line 1: rev is a commit id, branch or tag, not starting with '-'" in done.output
+    )
+    good = a_set(tmp_path, name="good.jsonl")
+    for rev in ("-q", "--all", "-h"):
+        ran = runner.invoke(app, ["context", "evalset", "run", "--set", str(good), "--repo", str(repo),
+                                  "--work", str(tmp_path / "w"), "--rev", rev])  # fmt: skip
+        assert ran.exit_code == 2 and "not starting with '-'" in ran.output, ran.output
+    assert not (tmp_path / "w").exists()
+    ok = runner.invoke(app, ["context", "evalset", "run", "--set", str(good), "--repo", str(repo)])
+    assert ok.exit_code == 0 and "1 answered" in ok.output
+
+
+def test_no_spelling_of_the_run_s_own_options_reaches_a_graph_command() -> None:
+    """Measured: the command-line parser takes no abbreviation of a long option and no short alias of --project
+    or --rev, so ``--project``/``--rev`` and their ``=`` forms are the only spellings ``check`` must refuse."""
+    context = get_command(app).commands["context"]  # type: ignore[attr-defined]
+    assert not context.context_settings.get("token_normalize_func")
+    seen = 0
+    for name in sorted(GRAPH_COMMANDS):
+        cmd = context.commands[name]
+        for p in cmd.params:
+            if {"--project", "--rev"} & set(p.opts):
+                assert len(p.opts) == 1 and not p.secondary_opts, (name, p.opts)
+        for word in ("--proj", "--pro", "--re", "--r", "-p", "-r", "--PROJECT"):
+            with pytest.raises(Exception) as refused:
+                cmd.make_context(name, [word, "x"], resilient_parsing=False)
+            assert type(refused.value).__name__ == "NoSuchOption", (name, word)
+            seen += 1
+    assert seen == 7 * len(GRAPH_COMMANDS)
+    for words in (["--project", "."], ["--project=."], ["--rev=HEAD"]):
+        q = {"id": "q", "command": ["context", "symbol", "bake", *words], "expect": {"found": True}}
+        from ananke.plexus.evalset import _question_problems
+
+        assert "the run sets --project and --rev" in " ".join(
+            _question_problems(q, GRAPH_COMMANDS, set())
+        )
+
+
+def test_evalset_reuses_a_work_clone_only_when_its_origin_is_the_repository_asked(
+    tmp_path: Path,
+) -> None:
+    oven = a_repo(tmp_path / "oven", {"oven.py": OVEN})
+    other = a_repo(
+        tmp_path / "other", {"oven.py": "def bake(tray):\n    return 2\n", "x.py": "y = 1\n"}
+    )
+    path = a_set(tmp_path)
+    work = tmp_path / "w"
+
+    def run(repo: Path) -> Any:
+        return runner.invoke(app, ["context", "evalset", "run", "--set", str(path), "--repo", str(repo),
+                                   "--work", str(work)])  # fmt: skip
+
+    assert run(oven).exit_code == 0
+    assert run(oven).exit_code == 0  # reused
+    kept = snapshot(work)
+    other_before = snapshot(other)
+    refused = run(other)
+    assert refused.exit_code == 2 and "not a plain clone of this repository" in refused.output
+    assert "left as it is" in refused.output
+    assert snapshot(work) == kept and snapshot(other) == other_before
+    # a clone of the same repository reached through a symlinked path is the same repository
+    (tmp_path / "link").symlink_to(oven)
+    assert run(tmp_path / "link").exit_code == 0
+    # anything else in that place: a plain folder, a file, a clone with settings a clone does not write
+    for planted in ("folder", "file", "settings"):
+        place = tmp_path / f"w-{planted}"
+        clone = place / "clone"
+        if planted == "folder":
+            (clone / "notes").mkdir(parents=True)
+            (clone / "notes" / "keep.txt").write_text("mine\n")
+        elif planted == "file":
+            place.mkdir()
+            clone.write_text("mine\n")
+        else:
+            subprocess.run(
+                ["git", "clone", "-q", str(oven), str(clone)], check=True, capture_output=True
+            )
+            git(clone, "config", "filter.crust.smudge", "cat")
+        before = snapshot(place)
+        done = runner.invoke(app, ["context", "evalset", "run", "--set", str(path), "--repo", str(oven),
+                                   "--work", str(place)])  # fmt: skip
+        assert done.exit_code == 2 and "not a plain clone" in done.output, (planted, done.output)
+        assert snapshot(place) == before, planted
+
+
+HOOKS = ("post-checkout", "post-merge", "reference-transaction", "post-index-change")
+
+
+def test_evalset_clone_runs_nothing_the_repository_holds(tmp_path: Path, monkeypatch: Any) -> None:
+    """Planted: hooks, a hooks path, filter drivers, submodule recursion and an update command, and a file
+    monitor in the source repository; in the user's own settings a filter driver that the repository's
+    attributes name, recursion into submodules, a hooks path and a template folder with hooks. Measured on
+    the previous build: the source's own settings and hooks never reach a clone, but the user's driver ran
+    because the repository's attributes named it, and the user's hooks ran on checkout and on the questions'
+    own git calls in the clone."""
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
+
+    def hook_dir(d: Path, tag: str) -> Path:
+        d.mkdir(parents=True, exist_ok=True)
+        for h in HOOKS:
+            (d / h).write_text(f"#!/bin/sh\ntouch '{marks}/{tag}-{h}'\n")
+            (d / h).chmod(0o755)
+        return d
+
+    sub = a_repo(tmp_path / "crumbs", {"c.py": "c = 1\n"})
+    src = a_repo(tmp_path / "oven", {"oven.py": OVEN, ".gitattributes": "*.py filter=crust\n"})
+    git(src, "submodule", "add", "-q", str(sub), "crumbs")
+    git(src, "commit", "-q", "-m", "sub")
+    fsm = tmp_path / "fsm.sh"
+    fsm.write_text(f"#!/bin/sh\ntouch '{marks}/src-monitor'\n")
+    fsm.chmod(0o755)
+    hook_dir(src / ".git" / "hooks", "src-hook")
+    for key, value in (("filter.crust.smudge", f"touch '{marks}/src-filter'; cat"),
+                       ("filter.crust.process", f"touch '{marks}/src-process'"),
+                       ("submodule.recurse", "true"), ("submodule.crumbs.update", f"!touch '{marks}/src-sub'"),
+                       ("core.fsmonitor", str(fsm)),
+                       ("core.hooksPath", str(hook_dir(tmp_path / "srchooks", "src-path")))):  # fmt: skip
+        git(src, "config", key, value)
+    hook_dir(tmp_path / "tmpl" / "hooks", "user-template")
+    (home / ".gitconfig").write_text(
+        f"[filter \"crust\"]\n\tsmudge = touch '{marks}/user-filter'; cat\n[submodule]\n\trecurse = true\n"
+        f"[core]\n\thooksPath = {hook_dir(tmp_path / 'userhooks', 'user-path')}\n"
+        f'[init]\n\ttemplateDir = {tmp_path / "tmpl"}\n[protocol "file"]\n\tallow = always\n'
+    )
+    path = a_set(tmp_path)
+    for work in ("w", "w"):  # a new clone, then the reused one (fetch)
+        done = runner.invoke(app, ["context", "evalset", "run", "--set", str(path), "--repo", str(src),
+                                   "--work", str(tmp_path / work)])  # fmt: skip
+        assert done.exit_code == 0, done.output
+    assert sorted(p.name for p in marks.iterdir()) == []
+    clone = tmp_path / "w" / "clone"
+    assert (clone / "oven.py").read_text() == OVEN and not any((clone / "crumbs").iterdir())
+    assert not (clone / ".git" / "hooks").exists()
+    assert load(path).questions[0].id == "q1"
