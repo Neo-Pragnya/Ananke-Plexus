@@ -49,6 +49,7 @@ GRAPH_COMMANDS = frozenset(
         "params",  # parses the files that name the word (P19)
         "flow",  # parses the files of a function's resolved call sites (P20)
         "calls",  # parses the asked functions' files (P20)
+        "changed",  # two commits' graphs and the changed files (P28)
     }
 )
 _READERS = frozenset({"cat", "less", "more", "bat", "batcat"})

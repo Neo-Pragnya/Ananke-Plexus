@@ -775,6 +775,36 @@ def tests(
     _answer(result, as_json)
 
 
+@context_app.command("changed")
+def changed(
+    base: str = typer.Option(..., "--base", help="The commit the change starts from"),
+    head: str | None = typer.Option(
+        None, "--head", help="The commit it ends at (default: the working tree)"
+    ),
+    project: Path = _PROJECT,
+    only: str | None = typer.Option(
+        None, "--only", help="One definition (NAME, Class.method) or one file, with longer lists"
+    ),
+    budget: int | None = typer.Option(
+        None, "--budget", help="About how many tokens (default 2500)"
+    ),
+    tests_to_run: bool = typer.Option(
+        False, "--tests-to-run", help="Only the test files the change reaches, one per line"
+    ),
+    as_json: bool = _JSON,
+) -> None:
+    """A change between two commits: for each definition what it does now and no longer does, its callers (and those
+    that no longer fit), new refusals with the writes before them, readers of what it changed, and its tests."""
+    from ananke.plexus.changed import changed as run
+    from ananke.plexus.context import ContextError
+
+    try:
+        result = run(project, base, head, only=only, budget=budget, tests_to_run=tests_to_run)
+    except ContextError as exc:
+        raise _fail(exc) from exc
+    _answer(result, as_json)
+
+
 @context_app.command("miss")
 def miss(
     question: str,

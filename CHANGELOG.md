@@ -249,6 +249,11 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
     NAME --rev REV` also lists definitions inside functions; which functions write a table named at run time is kept per
     file, so the first `table` after an edit reads less; `table --column` also knows the columns named after the first
     120 characters of a statement.
+  - P28: `ananke context changed --base A [--head B]`: a change read through the graph in place of its text diff. Per
+    definition: callers and those that no longer fit the new signature, what it does now and no longer does (tables,
+    files, calls, attributes, exceptions), new refusals with the writes that may come before them, readers of what it
+    changed, tests that reach it, lists that name it or its neighbours. `--only`, `--budget`, `--tests-to-run`; also
+    the tool `ananke.context.changed`.
   - `literal` labels strings used as code that the facts index does not hold (conditional expression, subscript
     key, default value, return value, set/list member, dict key/value, …; anything else `string`); for words, or
     when nothing is found, it names the document search the guard allows (comments and documents are not indexed).

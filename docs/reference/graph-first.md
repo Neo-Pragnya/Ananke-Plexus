@@ -228,6 +228,7 @@ statuses: **0** done, **1** an outcome a script must detect (named per command),
 | `context flow F --returns [--depth N] [--path P] [--rev REV] [--json]` | what each resolved caller does with F's result: bound to a name (then its next uses in the caller), passed as which argument of which callee, returned (with the `flow` command that follows it), compared, used as a condition, discarded (below) | no such function |
 | `context calls --to X (--from A,B \| --from-file F\|- \| --from-constant NAME \| --from-class C) [--path P] [--rev REV] [--json]` | one bounded table: `yes` with the lines or `no` per function, then the names not found; a file line may name its own call (`function call` or `module function call`) (below) | — |
 | `context symbol NAME --history [--path P] [--rev REV]` / `context table NAME --history [--rev REV]` | the commits (at most 20 listed, 200 read) where the definition's own text (or the table's `CREATE TABLE` statement) changed, first seen and last changed (below) | no such definition or statement |
+| `context changed --base A [--head B] [--only NAME\|FILE] [--budget N] [--tests-to-run] [--json]` | a change between two commits (default head: the working tree), per definition: callers and those that no longer fit, what it does now and no longer does, new refusals and the writes before them, readers, tests, lists that name it (below) | no file differs, or `--only` names nothing that changed |
 | `context ask QUESTION [--seed NAME\|FILE]... [--budget N] [--json]` | the best matching symbols with their source, then what calls them and what they call, within the budget (below) | no candidate |
 | `context map [--rank] [--seed ...] [--budget N]` | as before; with `--rank`, files and symbols ordered by PageRank (from the seeds, else global), and Rust crates listed | — |
 
@@ -517,6 +518,48 @@ row, a table named by a parameter) or has more names than are kept, or puts its 
 together at run time (`INSERT INTO t ({cols})`, P27). A statement behind `WITH` counts by its
 own verb. `--verb create` lists the code that holds the table's `CREATE TABLE` (`creates`); without it a definition is
 neither a read nor a write and is not listed. The first line counts the rows left out.
+
+**A change read through the graph** (P28). `changed --base A [--head B]` compares two commits (without `--head`: A with
+the working tree, files git does not know yet included) from the object store; nothing is checked out. Both graphs
+come from the shared fragment cache, so a commit costs its files not parsed before. Every changed Python file is cut
+into the definitions the graph names (functions, classes without their methods, methods) and the module's own
+statements, and compared by structure: comments, layout and docstrings are counted, not listed. A definition removed
+in one place and added in another with the same body `moved`; with the same name and another body it is `changed,
+moved from …`, and uses that still name the old place are listed first. For each definition:
+
+- `signature`: before and after, with the parameters added (required or their default), removed, or changed. Each
+  resolved call at the head is held against the new signature: `DOES NOT FIT` names an argument no longer taken, one
+  too many by position, or a required one left out. `*args`/`**kwargs` at the call hide what is passed: nothing is said. A
+  decorator outside a short list may change the signature: `cannot tell`.
+- `callers`: calls and other uses the graph or the source binds to it, those in tests counted; then calls by its name
+  on an object of unknown type, marked so.
+- `now` / `no longer`: SQL tables by verb (and the words by which a statement on the same table differs), file
+  operations, exceptions raised and caught, calls (import aliases followed; builtins and container methods left out),
+  attributes assigned with the new values, constants, attributes read, dict keys given other values, conditions.
+- `new refusals and returns`: each `raise`, `assert` and early `return` not there before (or under another
+  condition), with the writes that may have happened before it **on some path**: SQL writes, file operations of the
+  closed table and writes into an open file, `commit()`, and calls that lead to a write (followed 3 calls deep; the
+  way is shown). A branch that has left the function does not count; a loop's body counts for its next turn; a handler
+  counts everything in its `try`. `no write before it` is said, with the calls whose effect is not known (`cannot
+  tell: x.put()`): an object of unknown type with no method of that name in the project, a parameter that is called,
+  another package. `CREATE TABLE` is not counted, nor is opening a transaction: `inside with …` names the block. A
+  refusal that was there before and now comes after a write is listed as `(not new) now comes after`.
+- `readers of what it changed`: who reads an attribute given other values (the class's own first), a dict key (by
+  name; only counted past 12 places) or a table it now writes differently; for a module's names, who uses each one
+  whose value changed, with the entries added and gone.
+- `tests`: test functions that reach it (as `context tests`, depth 2), those new or changed here first and marked;
+  definitions no test reaches are listed at the top and come first.
+- `named in lists`: lists, tuples, sets and dict keys, in source or tests, that hold its name (also after `.` or `:`);
+  for a new function, lists naming at least two of its module's functions but not it; for a new or removed module, the
+  lists that name the module.
+
+Blocks come with the findings first (does not fit, still used, a refusal after a write), then no test, then removed,
+changed, added; what does not fit the budget has one line each, then a count with the `--only` command. Files in other
+languages, and files that do not parse, are named under `cannot tell`. A base that is not an ancestor of the head is
+said, with the fork to use instead. `--tests-to-run` prints the test files that reach the change (through users for a
+changed constant) and the test files changed, one per line. The last line gives the tokens of the answer and of the
+text diff of the same Python files. Limits: attribute and key readers are matched by name; a write reached only
+through a callback or a fourth call is not seen; nested functions count as part of the function that holds them.
 
 **Literal roles at question time.** A plain string the facts index does not hold is labelled from its parent node:
 `conditional expression`, `compares`, `subscript key`, `default value`, `return value`, `match`, `set member`, `list

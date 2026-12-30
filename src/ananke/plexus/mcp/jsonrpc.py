@@ -156,6 +156,21 @@ TOOL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
         "overrides, who overrides it, where its super() goes per class; .METHOD: every class defining it.",
         _obj({"name": _S, "path": _S, "rev": _S}, ["name"]),
     ),
+    "ananke.context.changed": (
+        "A change between two commits (head: the working tree when left out), instead of its text diff: per "
+        "definition what it does now and no longer does, callers and those that no longer fit, new refusals with "
+        "the writes before them, readers of what it changed, tests reaching it. only: one definition or file.",
+        _obj(
+            {
+                "base": _S,
+                "head": _S,
+                "only": _S,
+                "budget": {"type": "integer", "minimum": 300, "maximum": 50000},
+                "tests_to_run": {"type": "boolean"},
+            },
+            ["base"],
+        ),
+    ),
     "ananke.context.flow": (
         "One hop of value flow at each resolved call site: FUNCTION.PARAM, what is passed in; FUNCTION with "
         "returns, what is done with the result; FUNCTION.PARAM with forward, the functions the value is passed "

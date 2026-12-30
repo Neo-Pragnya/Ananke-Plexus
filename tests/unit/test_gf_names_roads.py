@@ -51,6 +51,7 @@ BUILDS: dict[str, list[str]] = {
     "inherits": ["Store"],
     "flow": ["price_order", "--returns"],
     "calls": ["--from", "price_order", "--to", "round"],
+    "changed": ["--base", "HEAD"],
 }
 # ``ananke context CMD`` that answers without keeping a graph, and why: not held to leave names.txt.
 WITHOUT_GRAPH: dict[str, str] = {
@@ -96,6 +97,7 @@ TOOLS: dict[str, dict[str, object] | None] = {
     "params": None,
     "flow": {"name": "price_order", "returns": True},
     "calls": {"from": ["price_order"], "to": "round"},
+    "changed": {"base": "HEAD"},
     "ask": {"question": "which code prices an order"},
     "miss": None,
     "usage": None,

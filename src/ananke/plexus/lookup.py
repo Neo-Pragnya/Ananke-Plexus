@@ -12,6 +12,7 @@ import ast
 import re
 import warnings
 from collections.abc import Collection
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -53,7 +54,20 @@ def _hits(listed: str) -> list[tuple[str, int, str]]:
     return found
 
 
+# (set by a question that reads the same files many times) file → its tree, in place of parsing it each time
+KEPT_TREES: ContextVar[dict[str, ast.Module | None] | None] = ContextVar("kept_trees", default=None)
+
+
 def _tree(root: Path, rel: str) -> ast.Module | None:
+    kept = KEPT_TREES.get()
+    if kept is None:
+        return _parsed(root, rel)
+    if rel not in kept:
+        kept[rel] = _parsed(root, rel)
+    return kept[rel]
+
+
+def _parsed(root: Path, rel: str) -> ast.Module | None:
     try:
         from ananke.plexus.context import source_text
 

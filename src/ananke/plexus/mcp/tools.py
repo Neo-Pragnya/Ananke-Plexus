@@ -23,6 +23,7 @@ GRAPH_FIRST_READ_ONLY_TOOLS = frozenset(
         "ananke.context.params",
         "ananke.context.flow",
         "ananke.context.calls",
+        "ananke.context.changed",
         "ananke.context.ask",
         "ananke.context.miss",
         "ananke.context.usage",
@@ -111,6 +112,20 @@ def _working_tree_tool(
         elif name in ("literal", "constant", "table", "config", "tests", "attribute", "handlers",
                       "fileops", "inherits", "params", "flow", "calls"):  # fmt: skip
             return _question_tool(root, name, args, path)
+        elif name == "changed":
+            from ananke.plexus.changed import changed
+
+            size = args.get("budget")
+            text = str(
+                changed(
+                    root,
+                    str(args.get("base", "")),
+                    _opt(args, "head"),
+                    only=_opt(args, "only"),
+                    budget=size if isinstance(size, int) else None,
+                    tests_to_run=bool(args.get("tests_to_run")),
+                )["text"]
+            )
         elif name == "ask":
             text = _ask_tool(root, args)
         elif name == "miss":

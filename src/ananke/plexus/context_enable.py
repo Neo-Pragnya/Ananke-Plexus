@@ -458,7 +458,7 @@ UNVERIFIED_HOOKS = {
 ENFORCE_BLOCK_TEMPLATE = """{start}
 ## Reading this repository
 
-Read code through the graph first: `ananke context outline FILE`, `symbol NAME`, `callers NAME`, and `literal TEXT`, `constant NAME`, `table NAME`, `config KEY`, `tests NAME` for string facts, lists, SQL tables, settings and tests. Start with `ananke context map` if you haven't seen this repository. They include uncommitted edits.
+Read code through the graph first: `ananke context outline FILE`, `symbol NAME`, `callers NAME`, and `literal TEXT`, `constant NAME`, `table NAME`, `config KEY`, `tests NAME` for string facts, lists, SQL tables, settings and tests; `changed --base A [--head B]` for a change, before its text diff. Start with `ananke context map` if you haven't seen this repository. They include uncommitted edits.
 
 - A whole read of a source file over {limit} lines is refused until you have run `ananke context outline` on it in this session. Reading a line range is always allowed.
 - A text search for a name the graph knows is refused with the `callers`/`symbol` command to run instead. Searching for plain text is never refused.
