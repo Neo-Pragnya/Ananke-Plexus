@@ -115,15 +115,32 @@ def module_level(root: Path, name: str, rel: str | None) -> list[Place]:
     return found
 
 
+def inner_lines(root: Path, name: str, rel: str | None) -> str:
+    """The lines that may hold a ``def`` or ``class`` of ``name``, as ``git grep -n`` lists them. Fixed text and one
+    thread: beside the loading of the graph this costs a question the least."""
+    short = _split(name)[1]
+    asked = [
+        "-F",
+        "-e",
+        f"def {short}",
+        "-e",
+        f"class {short}",
+        "--",
+        *([rel] if rel else ["*.py"]),
+    ]
+    return _git(root, "grep", "--threads=1", "-n", "-I", "--untracked", *asked)
+
+
 def nested(root: Path, name: str, rel: str | None, graph: GraphSnapshot,
-           known: Collection[tuple[str, int]] = ()) -> list[Place]:  # fmt: skip
+           known: Collection[tuple[str, int]] = (), listed: str | None = None) -> list[Place]:  # fmt: skip
     """Functions, classes and methods of classes defined inside another definition (the graph keeps them as part of
     the outer one). ``Class.method`` and ``outer.inner`` name one by what holds it. ``known``: (path, line) of the
-    definitions the graph has already; a file with no other one is not parsed."""
+    definitions the graph has already; a file with no other one is not parsed. ``listed``: :func:`inner_lines`, when
+    the caller has them."""
     module, short = _split(name)
-    pattern = f"^[[:space:]]+(async[[:space:]]+)?(def|class)[[:space:]]+{short}[^A-Za-z0-9_]"
-    scope = [rel] if rel else ["*.py"]
-    hits = _hits(_git(root, "grep", "-n", "-I", "--untracked", "-E", "-e", pattern, "--", *scope))
+    inner = re.compile(rf"\s+(async\s+)?(def|class)\s+{short}\b")
+    listed = inner_lines(root, name, rel) if listed is None else listed
+    hits = [h for h in _hits(listed) if inner.match(h[2])]
     found: list[Place] = []
     for path in sorted({p for p, line, _ in hits if p.endswith(".py") and (p, line) not in known}):
         if len(found) >= MAX_PLACES:

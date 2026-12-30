@@ -409,7 +409,7 @@ value that cannot be read (a parameter of the caller, a call result) is `cannot 
 named by anything other than a parameter is `cannot tell, not a parameter`. `table NAME` lists such a writer as
 `writes  table named by parameter P`, and says so when the statement fixes a part of the name (P26):
 `; name partly fixed: stock{suffix}`. When a value of the run-time part cannot be read, the writer is listed for every
-NAME that fits the fixed part, marked `(cannot tell: the rest of the name is set at run time)`. Only files where a SQL
+NAME that fits the fixed part (three characters or more), marked `(cannot tell: the rest of the name is set at run time)`. Only files where a SQL
 write is followed by a run-time part, or by a name that ends in one, on the same line are parsed, and
 its callers are the graph's call edges; the rows of every table are kept in `param-tables.json` until any source
 file changes (P25, see the limits); `--check C` adds `calls C: yes
@@ -1213,7 +1213,7 @@ alone: 88 of 26,058 (the 1.5 s wall cap). With the CPU budget and no checkpoint 
 - Not found is said, never shown as zero: `symbol` and `callers` find module constants (as `constant` does),
   module-level values and nested functions (`outer.<locals>` source and uses inside the outer function); `symbol`
   lists definitions inside functions beside the graph's own, a method of a class written in a function as
-  `nested method Class.method (inside outer)` (P26); `outline`
+  `nested method Class.method (inside outer)` (P26; not at `--rev`, nor calls of it through an object); `outline`
   lists module constants; a name that is a table, a string, an attribute or from outside the repository gets the
   reason, the command that answers it and the count of unresolved mentions with the `git grep` that lists them.
   `callers` with no resolved caller says `no caller resolved by the code graph (not proof of none)`.

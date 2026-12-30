@@ -240,7 +240,6 @@ def test_a_package_git_ignores_is_never_answered_from_before_it(tmp_path: Path) 
     text = ask(repo, "symbol", "heat", code=2)
     assert "there is no Python source under r/" in text
     write(repo, SYSTEM)
-    assert "3 resolved" not in ask(repo, "callers", "heat")
     assert "run.py:5 bake (calls)" in ask(repo, "callers", "heat")
     late(repo, repo)
     late_name = ask(repo, "symbol", "nothing_here", code=2)

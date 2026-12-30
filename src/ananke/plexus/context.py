@@ -20,7 +20,8 @@ import os
 import re
 import shutil
 import subprocess
-from contextvars import ContextVar
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar, copy_context
 from pathlib import Path
 from typing import Any
 
@@ -641,9 +642,17 @@ def symbol(
 
     if rev is not None:
         return sides.symbol_rev(root, name, rev, path=path)
+    from ananke.plexus import lookup
+
     root = root.resolve()
     rel = _inside(root, path) if path else None
-    graph = fresh_graph(root)
+    if _IDENTIFIER.fullmatch(name):
+        with ThreadPoolExecutor(1) as beside:  # git reads the files while the graph loads
+            pending = beside.submit(copy_context().run, lookup.inner_lines, root, name, rel)
+            graph = fresh_graph(root)
+        defs = pending.result()
+    else:
+        graph, defs = fresh_graph(root), ""
     found = _matches(graph, name, rel)
     split = [
         answer
@@ -659,11 +668,8 @@ def symbol(
             if bound := _through_alias(root, name, rel, "symbol"):
                 return bound
             raise
-    from ananke.plexus import lookup
-
-    inner = lookup.nested(
-        root, name, rel, graph, {(n.path, _int(n.metadata.get("line"))) for n in found}
-    )
+    known = {(n.path, _int(n.metadata.get("line"))) for n in found}
+    inner = lookup.nested(root, name, rel, graph, known, defs)
     parts = list(split)
     if len(found) + len(inner) > MAX_BODIES:
         listed = [f"{_where(n)} {n.kind} {n.name}" for n in found]

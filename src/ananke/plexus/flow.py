@@ -1334,8 +1334,9 @@ def param_writers(root: Path, index: Any, wanted: set[str]) -> list[tuple[str, s
 
 
 def _fits(partly: str, wanted: set[str]) -> bool:
+    """Whether a wanted name has the fixed part of ``stock{...}`` (three characters at least: less fits too much)."""
     head, _, tail = partly.lower().partition("{...}")
-    return any(
+    return len(head + tail) > 2 and any(
         len(w) >= len(head + tail) and w.startswith(head) and w.endswith(tail) for w in wanted
     )
 
