@@ -65,6 +65,7 @@ Files in each worktree, all under `<worktree>/.ananke/context/`:
 | `names.txt` | One name per line: every symbol's short name and every upper-case name assigned at module level. The guard reads it. |
 | `build.json` | The last build: `mode` (`shared` or `fallback`), `reason`, `cache`, `files`, `loaded`, `parsed`, `damaged`, `written`, `packed`, `pack`, `seconds` |
 | `facts.json` | The facts index the question commands read, keyed per file like the fragments |
+| `param-tables.json` | The writers `table` finds through a parameter (path, function, line, table, parameter), for every table, under the source state and a digest of the code that reads them (P25) |
 | `tables.json` | The data-model answer `table` falls back to, once per source state |
 | `lexicon-v4.json` | The word index `ask` ranks with, per snapshot |
 | `map-rank-v1-<budget>-<seed hash>.json` | A ranked map |
@@ -373,8 +374,30 @@ it hands the value to, indented, as for a parameter (`n = self.tray` is followed
 when a reader does nothing the walk follows with it; `not read by another method of Oven` when none reads it. Any
 other assignment to `self.tray` in the class's methods is named: `; also set at line 35 (Oven.swap), so a reader may
 get that value`. One stored hop: a value a reader stores again is not followed. Only methods whose first parameter
-is `self` are read; subclasses and code outside the class are not followed, and the row
-`(subclasses and code outside Oven are not followed: ananke context attribute tray --class Oven)` says so.
+is `self` are read.
+**Through the class hierarchy** (P25): the readers are looked for in every class that shares an instance with the
+storing method: its own class, its subclasses at every level, the bases they inherit from, and a class beside it
+among the bases of a subclass. The header counts them (`read by 1 other method of Oven and 3 methods of its
+subclasses or bases:`), and each row says how its class is related: `bakery/kinds.py:8 GasOven.clean  reads self.tray
+(subclass of Oven)`, `(base of Oven)`, `(beside Oven among the bases of ShowOven)`. The classes come from the graph's
+resolved bases and the method resolution order (C3, as `inherits` shows it): a method that a class earlier in the
+order replaces counts only when that class calls it (`super().light()`, `super(C, self).light()` or
+`Unit.light(self)`), and the value is stored on a subclass's instances only when the storing method runs there. `also
+set at` names assignments in these classes too, with the path when it is another file. What cannot be followed is
+said, at most three names a row and then a count:
+- `(cannot tell: not a class in the graph, so what it reads, sets or replaces is not followed: outside.kit.Timer, a
+  base of ShowOven (bakery/kinds.py:38))` for a base outside the project, made at run time or otherwise not resolved;
+- `(cannot tell: a base written Oven that the graph does not resolve, so the class is not followed: ...)` for a class
+  nested in a function or class;
+- `(cannot tell: the bases of C (path:line) give no consistent method order: its instances are not followed)`;
+- `(not stored on instances of a subclass whose method replaces Oven.__init__ without calling it: ToyOven.__init__
+  (bakery/kinds.py:26))`;
+- `(N more subclasses of Oven are not read)` past 50 subclasses, nearest first.
+
+The last row, `(code outside Oven and these classes is not followed: ananke context attribute tray --class Oven)`,
+adds `; record a miss for one that cannot be told` when a row above is `cannot tell`. A useful miss names both
+classes: `ananke context miss "flow Oven.__init__.tray --forward: Timer, a base of ShowOven, is not resolved"`.
+
 `--tables` adds `writes T` (or `writes no table`) from the same facts as `table`; a writer whose SQL builds its
 table name from a parameter (an f-string or `+` over it, or a lookup in a literal list or dict) gets `writes (table
 named by parameter kind: loaves, rolls — from 2 call sites; 1 call site cannot tell: pantry/store.py:25)` (P23):
@@ -383,12 +406,11 @@ or the variable of a loop over a literal collection (`for k in D`, `D.items()`, 
 `sorted(...)`); at most 8 names, then a count and, when they come from one constant, `context constant NAME`. A
 value that cannot be read (a parameter of the caller, a call result) is `cannot tell` with the call site; a table
 named by anything other than a parameter is `cannot tell, not a parameter`. `table NAME` lists such a writer as
-`writes  table named by parameter P`: only files where a SQL write is followed by a run-time part are parsed, a
-writer is followed only when some string in the project holds the part a caller would give, and its callers are
-the graph's call edges (measured: about 1 s more per `table` in a repository with 28 such writers; P24: about
-0.5 s more, see the limits); `--check C` adds `calls C: yes
+`writes  table named by parameter P`: only files where a SQL write is followed by a run-time part are parsed, and
+its callers are the graph's call edges; the rows of every table are kept in `param-tables.json` until any source
+file changes (P25, see the limits); `--check C` adds `calls C: yes
 (line N)`, `no`, or `by name (…)`, from the code of `calls`. At most 60 rows, then `... and N more`; works at
-`--rev`; nothing is stored. `calls` (and `flow`) also resolve a receiver held in an attribute, `self.attr` or
+`--rev`; `flow` stores nothing. `calls` (and `flow`) also resolve a receiver held in an attribute, `self.attr` or
 `param.attr`, when the class body binds the attribute to one project class: built by `C(...)`, annotated, or only
 ever assigned a parameter annotated with C (`None` aside); a base in the graph that binds it counts. Two project
 classes of one name keep their own methods: the class the function's file defines or imports is used; when it
@@ -1150,10 +1172,13 @@ alone: 88 of 26,058 (the 1.5 s wall cap). With the CPU budget and no checkpoint 
   the part as a string or imports a name from a file that does (the only places a value can be read from). Measured
   in one repository with 27 candidate writers: 1.45 s → 1.0 s (0.45 s before P23). What is left is parsing the
   files with run-time SQL writes and walking their functions (about 0.25 s), loading the graph for the call edges
-  (0.1-0.15 s) and following the writers whose part some caller's file holds (about 0.15 s); going back to about
-  0.5 s would take stored facts: per function, its run-time SQL writes (marker, head and tail of the name, the
-  parameter), and per call site the literal or constant each argument names.
-- `flow --forward` (P22): a value stored in an attribute, a container or a global and read back later is not followed (P24: `self.X` read by another method of the same class is, one hop); a parameter rebound to something else is still followed; calls inside a nested function or lambda of F count as F's; `--tables` names only what the facts attribute to the function itself (not to helpers it does not pass the value to). Attribute receivers: each attribute of a chain is resolved the same way, from what the class's own methods or class body bind (code outside the class that sets it is not read).
+  (0.1-0.15 s) and following the writers whose part some caller's file holds (about 0.15 s).
+- `table NAME` with such writers (P25): the rows of every table are read once and kept (`param-tables.json`) under the
+  same source state as the graph and the facts index, so an edit, a new, renamed or deleted file, or another commit
+  means they are read again; rows read while a file changed are not kept. Measured in the same repository: @@. The
+  first call after a change costs as much as before; at `--rev` they are read from the commit's blobs each time and
+  kept nowhere.
+- `flow --forward` (P22): a value stored in an attribute, a container or a global and read back later is not followed (P24: `self.X` read by another method of the same class is, one hop; P25: of its subclasses and bases too, never past a base the graph does not resolve); a parameter rebound to something else is still followed; calls inside a nested function or lambda of F count as F's; `--tables` names only what the facts attribute to the function itself (not to helpers it does not pass the value to). Attribute receivers: each attribute of a chain is resolved the same way, from what the class's own methods or class body bind (code outside the class that sets it is not read).
 - P21: `calls` binds receivers inside the asked function only (an attribute such as `self.store` or a value returned by another call is not followed); classes are matched by their last name, so two project classes of one name share their methods; `.sql` files are read only when tracked (`git grep`).
 - P20 questions: `flow` is one hop per call and never a whole-program analysis; calls through `getattr`, a dict of functions, `functools.partial` or an object of unknown type are not sites (`callers` lists them as possible calls); `nonlocal`/`global` rebinding, attribute values (use `attribute`) and values passed inside `*args` are not followed. `calls` matches by name, not by callee (a method of another class with the same name is a `yes`). Constructed-instance methods: only the three receiver forms above, one file at a time. `--history` does not follow renamed files, reads at most 200 commits of the file, and does not see a `CREATE TABLE` built at run time. Not built in P20 (bound reached): outline's base side as a third column at a merge conflict, `.sql` files in a docs-like folder indexed as SQL, guard lines naming `flow`/`calls`, and the tool-server tools for `flow`, `calls` and the two `--history` forms.
 - Module imports by path: `importlib`, `__import__`, star imports and `sys.path` edits are not followed; a bare name

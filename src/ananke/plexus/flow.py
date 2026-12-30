@@ -1,8 +1,8 @@
 """``ananke context flow`` and ``ananke context calls``: one hop of value flow at a function's resolved call sites,
 and a bounded yes/no table of which functions call a name.
 
-Read from the source at question time (like ``params``), never stored, so it is always current and works at
-``--rev``. A call site is resolved when the graph links it to the function (a call edge) or the source binds the
+Read from the source at question time (like ``params``), so it is always current and works at ``--rev``; only the
+writers ``context table`` finds through a parameter are kept, under the state of the sources (:func:`param_writers`). A call site is resolved when the graph links it to the function (a call edge) or the source binds the
 callee to it (its own module, an import, an import alias, ``self``/the class for a method); a nested function's
 sites are the calls by its name inside the function that defines it. Anything dynamic (``*args``, ``**kwargs``,
 a name the scope does not bind) is listed as "cannot tell", never guessed. One hop per call; ``--depth`` (at most
@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import ast
 import builtins
+import hashlib
 import re
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -617,6 +619,94 @@ def _on_self(fn: _Def) -> bool:
     return bool(first) and first[0].arg == "self"
 
 
+def _self_sets(fn: _Def) -> list[tuple[int, ast.expr, ast.expr | None]]:
+    """(line, ``self.X``, value) of each assignment to an attribute of ``self``, in line order (the value of an
+    augmented or unpacked one is None: it is set there, to something this does not follow)."""
+    out: list[tuple[int, ast.expr, ast.expr | None]] = []
+    for a in ast.walk(fn):
+        if isinstance(a, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and a.value is not None:
+            for target in a.targets if isinstance(a, ast.Assign) else [a.target]:
+                for el in target.elts if isinstance(target, ast.Tuple) else [target]:
+                    if _self_attr(el):
+                        whole = el is target and not isinstance(a, ast.AugAssign)
+                        out.append((a.lineno, el, a.value if whole else None))
+    return sorted(out, key=lambda x: x[0])
+
+
+@dataclass
+class _Kin:
+    """The classes that share an instance with a storing method. ``methods``: (path, class, how the class is related,
+    definition, whether it runs on an instance the value is stored on)."""
+
+    methods: list[tuple[str, str, str, _Def, bool]]
+    related: bool
+    limits: list[str]
+
+
+MAX_SUBCLASSES = 50  # the most subclasses one stored value is followed into, nearest first
+
+
+def _kin(root: Path, family: Any, t: _Target, owner: str, body: list[_Def]) -> _Kin:
+    """The class ``owner`` of the storing method ``t``, then every class on the method order of it and of each subclass
+    on whose instances ``t`` runs (``inheritance._Family``: the graph's resolved bases, C3 order)."""
+    from ananke.plexus.inheritance import _EXT, _by_name
+
+    mine = f"class:{t.path}:{owner}"
+    own = [(t.path, owner, "", m, True) for m in body]
+    if mine not in family.classes:
+        return _Kin(own, False, [f"{owner} is not a class of its own in the graph (nested, or made in a function): its "
+                                 "subclasses and bases are not followed"])  # fmt: skip
+    below = [k for k, _ in family.descendants(mine)]
+    limits: list[str] = []
+    open_bases: dict[str, None] = {}
+    replaced: dict[str, None] = {}
+    orders: list[list[str]] = []
+    for key in [mine, *below[:MAX_SUBCLASSES]]:
+        order = family.mro(key)
+        if order is None:
+            limits.append(f"cannot tell: the bases of {family.name(key)} ({family.where(key)}) give no consistent "
+                          "method order: its instances are not followed")  # fmt: skip
+            continue
+        for k in order:
+            open_bases.update({f"{family.name(b)}, a base of {family.name(k)} ({family.where(k)})": None
+                               for b, _ in (family.bases(k) if not k.startswith(_EXT) else ())
+                               if b.startswith(_EXT) and b != f"{_EXT}object"})  # fmt: skip
+        ran = family.runs(order, t.fn.name)
+        if key == mine or mine in ran:
+            orders.append(order)
+        elif ran:
+            replaced.setdefault(family.at(ran[0], t.fn.name))
+    rows: dict[tuple[str, int], tuple[str, str, str, _Def, bool]] = {}
+    bases = set(family.mro(mine) or ())
+    for order in orders:
+        for k in (k for k in order if k != mine and not k.startswith(_EXT)):
+            how = (f"base of {owner}" if k in bases else f"subclass of {owner}" if k in below
+                   else f"beside {owner} among the bases of {family.name(order[0])}")  # fmt: skip
+            for m in family.defs(k):
+                at = (family.classes[k].path, m.lineno)
+                if at not in rows or not rows[at][4]:
+                    rows[at] = (
+                        at[0],
+                        family.name(k),
+                        f" ({how})",
+                        m,
+                        k in family.runs(order, m.name),
+                    )
+    namesakes = [k for k, n in family.classes.items() if n.name == owner]
+    loose = _by_name(root, family, owner, {s for k in namesakes for s in family.subs.get(k, ())})
+    groups: list[tuple[str, list[str]]] = [
+        ("cannot tell: not a class in the graph, so what it reads, sets or replaces is not followed: ", [*open_bases]),
+        (f"not stored on instances of a subclass whose method replaces {t.name} without calling it: ", [*replaced]),
+        (f"cannot tell: a base written {owner} that the graph does not resolve, so the class is not followed: ",
+         [f"{qual} ({rel}:{line})" for qual, rel, line, _ in loose]),
+    ]  # fmt: skip
+    limits += [text + "; ".join(items[:3]) + (f" (+{len(items) - 3} more)" if len(items) > 3 else "")
+               for text, items in groups if items]  # fmt: skip
+    if len(below) > MAX_SUBCLASSES:
+        limits.append(f"{len(below) - MAX_SUBCLASSES} more subclasses of {owner} are not read")
+    return _Kin(own + list(rows.values()), bool(below) or len(bases) > 1, limits)
+
+
 def _followed(fn: _Def, start: dict[str, str]) -> dict[str, str]:
     """The parameters reached and the local names bound from their value (``n = p.strip()``, ``for x in p``)."""
     names = dict(start)
@@ -657,6 +747,23 @@ class _Walk:
         self.chains: dict[str, dict[int, set[str]]] = {}
         self.stored: set[tuple[str, str]] = set()
         self.memo: list[Any] = []  # the facts index, loaded once for the walk when a value needs it
+
+    def order(self, key: _Key) -> list[_Key]:
+        """The class and the classes it inherits from, in method resolution order where the graph gives one."""
+        every = self.classes.above(key)
+        cid = f"class:{key[0]}:{key[1]}"
+        if len(every) < 2 or cid not in self.family.classes:
+            return sorted(every, key=lambda k: (k != key, k))
+        order = [
+            self.family.classes[k] for k in self.family.mro(cid) or () if k in self.family.classes
+        ]
+        return [(n.path, n.name) for n in order] or sorted(every, key=lambda k: (k != key, k))
+
+    @cached_property
+    def family(self) -> Any:
+        from ananke.plexus.inheritance import _Family
+
+        return _Family(self.root, self.graph)
 
     def target(self, n: Any) -> _Target | None:
         fn = _def_at(lookup._tree(self.root, n.path), n.name.rsplit(".", 1)[-1], _line(n))
@@ -723,7 +830,7 @@ class _Walk:
             )
             if isinstance(got, list) and len(got) > 1:
                 return None, "", f"{written}(...): {_two(got[0][1], len(got))}"
-            for key in self.classes.above(got[0]) if isinstance(got, list) else ():
+            for key in self.order(got[0]) if isinstance(got, list) else ():
                 n = self.named.get((key[0], f"{key[1]}.{short}"))
                 if n is not None:
                     hits, via = [n], f" on {shapes._one(call.func.value)}: {got[0][1]}"  # type: ignore[index]
@@ -760,64 +867,65 @@ class _Walk:
         )
 
     def stores(self, t: _Target, names: dict[str, str], depth: int, indent: str) -> list[str]:
-        """Where a value method ``t`` stores on ``self`` is read: the class's other methods that read ``self.X`` and
-        the calls they hand it to (one stored hop; subclasses and code outside the class are not followed)."""
+        """Where a value method ``t`` stores on ``self`` is read: the other methods that read ``self.X`` of its class,
+        its subclasses and the bases they share an instance with, and the calls they hand it to (one stored hop; code
+        outside these classes is not followed, and a base the graph does not resolve is named)."""
         owner = t.name.rsplit(".", 1)[0]
-        stores = sorted((n for n in ast.walk(t.fn) if isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value),
-                        key=lambda n: n.lineno)  # fmt: skip
-        found = [(node.lineno, node.value, key, how) for node in stores
-                 for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
-                 if node.value and (key := _self_attr(target)) and (t.path, f"{owner}.{key}") not in self.stored
-                 and (how := _passes(node.value, names))]  # fmt: skip
+        found = [(ln, value, key, how) for ln, target, value in _self_sets(t.fn)
+                 if value and (key := _self_attr(target)) and (t.path, f"{owner}.{key}") not in self.stored
+                 and (how := _passes(value, names))]  # fmt: skip
         tree = lookup._tree(self.root, t.path) if found and _on_self(t.fn) else None
         cls = next((c for c in ast.walk(tree) if isinstance(c, ast.ClassDef) and any(
             isinstance(m, _DEFS) and (m.name, m.lineno) == (t.fn.name, t.fn.lineno) for m in c.body)),
             None) if tree else None  # fmt: skip
         if cls is None:
             return []
-        methods = [m for m in cls.body if isinstance(m, _DEFS)]
-        sets: dict[
-            str, list[tuple[int, str]]
-        ] = {}  # every assignment to self.X in the class's methods
-        for m in methods:
-            for a in ast.walk(m):
-                if not isinstance(a, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-                    continue
-                for target in a.targets if isinstance(a, ast.Assign) else [a.target]:
-                    for el in target.elts if isinstance(target, ast.Tuple) else [target]:
-                        if k := _self_attr(el):
-                            sets.setdefault(k, []).append((a.lineno, f"{owner}.{m.name}"))
+        kin = _kin(self.root, self.family, t, owner, [m for m in cls.body if isinstance(m, _DEFS)])
         out: list[str] = []
         for line, value, key, how in found:
             self.stored.add((t.path, f"{owner}.{key}"))
-            also = [f"line {ln} ({where})" for ln, where in sets.get(key, []) if ln != line]
+            sets = [(path, ln, f"{name}.{m.name}") for path, name, _, m, runs in kin.methods if runs
+                    for ln, target, _ in _self_sets(m) if _self_attr(target) == key]  # fmt: skip
+            also = [f"{'line ' if path == t.path else path + ':'}{ln} ({where})" for path, ln, where in sets
+                    if (path, ln) != (t.path, line)]  # fmt: skip
             head = f"{indent}stored as {key} (line {line}" + (
                 f", derived: {shapes._one(value)})" if how != "as is" else ")"
             )
             head += (f"; also set at {', '.join(also[:3])}" + (" (+more)" if len(also) > 3 else "")
                      + ", so a reader may get that value") if also else ""  # fmt: skip
-            readers = [m for m in methods if m is not t.fn and _on_self(m) and any(
-                isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Load) and _self_attr(n) == key
-                for n in ast.walk(m))]  # fmt: skip
-            if not readers:
-                out.append(f"{head}; not read by another method of {cls.name}")
+            readers = [r for r in kin.methods if (r[0], r[3].lineno) != (t.path, t.fn.lineno) and r[4] and _on_self(r[3])
+                       and any(isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Load) and _self_attr(n) == key
+                               for n in ast.walk(r[3]))]  # fmt: skip
+            own = sum(not r[2] for r in readers)
+            by = [f"{shapes._s(own, 'other method')} of {cls.name}"] if own else []
+            if len(readers) > own:
+                by.append(f"{shapes._s(len(readers) - own, 'method')} of its subclasses or bases")
+            if not by:
+                related = " or of its subclasses or bases" if kin.related else ""
+                out.append(f"{head}; not read by another method of {cls.name}{related}")
                 continue
-            out.append(f"{head}; read by {shapes._s(len(readers), 'other method')} of {cls.name}:")
-            for m in readers[:MAX_USES]:
-                n = self.named.get((t.path, f"{owner}.{m.name}"))
+            out.append(f"{head}; read by {' and '.join(by)}:")
+            for path, name, how_related, m, _ in readers[:MAX_USES]:
+                n = self.named.get((path, f"{name}.{m.name}"))
                 reader = self.target(n) if n is not None else None
                 sub = (
                     self.rows(reader, {key: "as is"}, depth, indent + "    ", store=False)
                     if reader
                     else []
                 )
-                out.append(f"{indent}  {t.path}:{m.lineno} {owner}.{m.name}  reads {key}"
+                out.append(f"{indent}  {path}:{m.lineno} {name}.{m.name}  reads {key}{how_related}"
                            + ("" if sub else "; not passed to any call" if reader else " (not in the graph)"))  # fmt: skip
                 out += sub
             if len(readers) > MAX_USES:
                 out.append(f"{indent}  ... and {len(readers) - MAX_USES} more methods read {key}")
-        out.append(f"{indent}(subclasses and code outside {cls.name} are not followed: ananke context attribute "
-                   f"{found[0][2].removeprefix('self.')} --class {cls.name})")  # fmt: skip
+        out += [f"{indent}({limit})" for limit in kin.limits]
+        miss = (
+            "; record a miss for one that cannot be told"
+            if any("cannot tell" in x for x in kin.limits)
+            else ""
+        )
+        out.append(f"{indent}(code outside {cls.name}{' and these classes' if kin.related else ''} is not followed: "
+                   f"ananke context attribute {found[0][2].removeprefix('self.')} --class {cls.name}{miss})")  # fmt: skip
         return out
 
     def rows(
@@ -1182,76 +1290,71 @@ def _param_tables(root: Path, graph: Any, t: _Target, into: dict[str, str] | Non
     return out
 
 
+PARAM_TABLES_FILE = "param-tables.json"
+
+
+def _code_stamp() -> str:
+    """Changes with the code that reads the writers (``source_state`` covers the graph package's own)."""
+    here = Path(__file__).parent
+    names = ("flow.py", "lookup.py", "questions.py", "intel/data_model.py")
+    return hashlib.sha256(b"".join((here / n).read_bytes() for n in names)).hexdigest()[:16]
+
+
 def param_writers(root: Path, index: Any, wanted: set[str]) -> list[tuple[str, str, int, str, str]]:
     """(path, symbol, line, table, parameter) of each function whose SQL names its table through a parameter that a
-    caller fills with one of the wanted names. Only files where a SQL write is followed by a run-time part
+    caller fills with one of the wanted names. The rows of every table are kept in ``.ananke/context`` under the
+    source state the facts index was read at, so any changed file means they are read again; at a revision they are
+    read from its blobs and kept nowhere."""
+    from ananke.plexus import context
+
+    kept_here = context.REV_TREE.get() is None
+    code = _code_stamp()
+    saved = context._read_cache(root, PARAM_TABLES_FILE) if kept_here else None
+    rows = None
+    if saved and (saved.get("source_state"), saved.get("code")) == (index.state, code):
+        rows = _kept_rows(saved.get("rows"))
+    if rows is None:
+        rows = _all_param_writers(root, index)
+        # an edit made while they were read must not be kept under the state before it
+        if kept_here and context.source_state(root) == index.state:
+            body = {"source_state": index.state, "code": code, "rows": rows}
+            context._write_cache(root, PARAM_TABLES_FILE, body)
+    return [r for r in rows if r[3].lower() in wanted]
+
+
+def _kept_rows(raw: Any) -> list[tuple[str, str, int, str, str]] | None:
+    """The kept rows, or None when the file does not hold such rows (then they are read again)."""
+    kinds = [str, str, int, str, str]
+    if not isinstance(raw, list) or any(
+        not isinstance(r, list) or [type(x) for x in r] != kinds for r in raw
+    ):
+        return None
+    return [(r[0], r[1], r[2], r[3], r[4]) for r in raw]
+
+
+def _all_param_writers(root: Path, index: Any) -> list[tuple[str, str, int, str, str]]:
+    """The rows of :func:`param_writers` for every table. Only files where a SQL write is followed by a run-time part
     (``DELETE FROM {t}``, ``INTO " + t``) are parsed, each once; the graph is read only when one has such a write."""
     verbs = r"(into|update|delete[[:space:]]+from)[[:space:]]+"
     pattern = verbs + r"""(["`[]?\{|["'][[:space:]]*\+)"""
     listed = lookup._git(root, "grep", "-l", "-i", "-E", "-e", pattern, "--untracked", "--", "*.py")
-    writers: list[
-        tuple[str, _Def, set[str]]
-    ] = []  # (path, function, the parts its callers would have to give)
-    for rel in sorted(set(listed.splitlines()))[:MAX_FROM]:
-        tree = lookup._tree(root, rel)
-        for fn in (d for d in ast.walk(tree) if isinstance(d, _DEFS)) if tree else ():
-            values = {w[len(h) : len(w) - len(t)] for name, _ in _run_time_writes(fn)
-                      for h, _, t in [_MARK.split(name, maxsplit=1)] for w in wanted
-                      if w.startswith(h.lower()) and w.endswith(t.lower()) and len(w) > len(h) + len(t)}  # fmt: skip
-            writers += [(rel, fn, values)] if values else []
-    quoted = [
-        x
-        for v in sorted({v for *_, vs in writers for v in vs})
-        for x in ("-e", f'"{v}"', "-e", f"'{v}'")
-    ]
-    held = (
-        lookup._git(root, "grep", "-o", "-i", "-F", *quoted, "--untracked", "--", "*.py")
-        if quoted
-        else ""
-    )
-    held_in: dict[str, set[str]] = {}  # part -> the files that hold it as a string
-    for x in held.splitlines():
-        path, _, text = x.rpartition(":")
-        held_in.setdefault(text.strip("\"'").lower(), set()).add(path)
-    graph = None
-    callers: dict[str, set[str]] = {}
+    writers = [(rel, fn) for rel in sorted(set(listed.splitlines()))[:MAX_FROM]
+               if (tree := lookup._tree(root, rel)) for fn in ast.walk(tree)
+               if isinstance(fn, _DEFS) and _run_time_writes(fn)]  # fmt: skip
+    if not writers:
+        return []
+    graph = index.graph()
+    nodes = {(n.path, n.name.rsplit(".", 1)[-1], _line(n)): n for n in reversed(graph.nodes)
+             if n.kind in ("function", "method")}  # fmt: skip
     out = []
-    for rel, fn, values in writers:
-        holders = set().union(*(held_in.get(v, set()) for v in values))
-        if not holders:
-            continue  # no string in the project holds a part a caller would hand it
-        if graph is None:
-            graph = index.graph()
-            for e in graph.edges:
-                if e.kind == "calls" and "#cell=" not in e.source_location:
-                    callers.setdefault(e.target, set()).add(e.source_location.rpartition(":")[0])
-        n = next((n for n in graph.nodes if n.path == rel and n.kind in ("function", "method")
-                  and n.name.rsplit(".", 1)[-1] == fn.name and _line(n) == fn.lineno), None)  # fmt: skip
-        named: dict[str, str] = {}
-        # a value is read from the caller's file or a constant it imports (the table from the writer's file or one it
-        # imports): skip a writer when none of those files holds the part
-        if n is not None and any(
-            _reaches(index, f, holders) for f in {rel} | callers.get(n.node_id, set())
-        ):
-            _param_tables(
-                root,
-                graph,
-                _Target(n.name, n.path, fn, n.kind == "method", n.node_id),
-                named,
-                True,
-                [index],
-            )
-            out += [(rel, n.name, fn.lineno, t, p) for t, p in named.items() if t.lower() in wanted]
+    for rel, fn in writers:
+        n = nodes.get((rel, fn.name, fn.lineno))
+        if n is not None:
+            named: dict[str, str] = {}
+            target = _Target(n.name, n.path, fn, n.kind == "method", n.node_id)
+            _param_tables(root, graph, target, named, True, [index])
+            out += [(rel, n.name, fn.lineno, t, p) for t, p in named.items()]
     return out
-
-
-def _reaches(index: Any, rel: str, holders: set[str]) -> bool:
-    """Whether file ``rel`` is one of ``holders`` or imports a name from one of them (through the facts' imports)."""
-    from ananke.plexus import questions as q
-
-    facts = index.files.get(rel)
-    mods = set().union(*q._imported_from(facts, rel).values()) if facts else set()
-    return rel in holders or any(q._names_module(m, q._module_of(h)) for m in mods for h in holders)
 
 
 # ── calls --from A,B --to X ─────────────────────────────────────────────────────────────────────────────────────

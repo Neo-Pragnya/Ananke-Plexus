@@ -183,8 +183,14 @@ def source_state(root: Path) -> str:
         dirty = []
         for line in changed.splitlines():
             path = line[3:].strip().strip('"')
+            if path.startswith(".ananke/"):
+                continue
             target = root / path
-            if path.startswith(".ananke/") or not target.is_file():
+            if not target.is_file() and " -> " in path:  # a staged rename: "old -> new"
+                dirty.append(line)
+                target = root / path.rpartition(" -> ")[2].strip('"')
+            if not target.is_file():  # deleted: the commit alone would still show it
+                dirty.append(line)
                 continue
             info = target.stat()
             if info.st_size > 1_000_000:  # a big data file is only worth a stat on every question

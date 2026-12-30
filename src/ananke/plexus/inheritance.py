@@ -33,11 +33,11 @@ def _error(message: str) -> Exception:
 class _Family:
     """The classes of the graph with their resolved bases, subclasses and methods; class statements read lazily."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, graph: Any = None) -> None:
         from ananke.plexus.context import fresh_graph
 
         self.root = root
-        graph = fresh_graph(root)
+        graph = fresh_graph(root) if graph is None else graph
         self.classes = {n.node_id: n for n in graph.nodes if n.kind == "class"}
         self.methods: dict[str, dict[str, Any]] = {}
         for n in graph.nodes:
@@ -52,6 +52,8 @@ class _Family:
                 self.subs.setdefault(e.target, []).append(e.source)
         self._bases: dict[str, list[tuple[str, str]]] = {}
         self._mro: dict[str, list[str] | None] = {}
+        self._defs: dict[str, list[Any]] = {}
+        self._ups: dict[str, list[tuple[str, str, str]]] = {}
 
     def line(self, cid: str) -> int:
         line = self.classes[cid].metadata.get("line") if cid in self.classes else 0
@@ -179,6 +181,51 @@ class _Family:
         """``Class.method (path:line)`` of the method a class defines."""
         node = self.defining(key, method)
         return f"{self.name(key)}.{method} ({node.path}:{node.metadata.get('line', 0)})"
+
+    def defs(self, key: str) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+        """The method definitions in the class's own statement (none for a base outside the graph)."""
+        if key not in self._defs:
+            statement = None if key.startswith(_EXT) else self.statement(key)[0]
+            self._defs[key] = [m for m in (statement.body if statement else ())
+                               if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))]  # fmt: skip
+        return self._defs[key]
+
+    def _calls_up(self, key: str) -> list[tuple[str, str, str]]:
+        """(method, name called, base) of each ``super().name(...)`` (base empty) and ``Base.name(...)`` of a class."""
+        if key not in self._ups:
+            out = self._ups[key] = []
+            for fn in self.defs(key):
+                for node in ast.walk(fn):
+                    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                        continue
+                    on = node.func.value
+                    if isinstance(on, ast.Call) and lookup._chain(on.func) == "super":
+                        out.append((fn.name, node.func.attr, ""))
+                    elif (chain := lookup._chain(on)) and chain.split(".")[0] not in (
+                        "self",
+                        "cls",
+                    ):
+                        out.append((fn.name, node.func.attr, chain.rsplit(".", 1)[-1]))
+        return self._ups[key]
+
+    def runs(self, order: list[str], method: str) -> list[str]:
+        """Of the classes in one method order, those whose ``method`` can run on an instance: the first that defines
+        it, then the ones a class of the order reaches by ``super().method(...)`` or ``Base.method(...)``."""
+
+        def first(keys: list[str]) -> list[str]:
+            return [k for k in keys if any(m.name == method for m in self.defs(k))][:1]
+
+        out = first(order)
+        for at, key in enumerate(order):
+            for caller, called, base in self._calls_up(key) if not key.startswith(_EXT) else ():
+                if called != method or (caller == method and key not in out):
+                    continue  # another method's call, or the call of a definition that is itself replaced
+                past = next((i for i, k in enumerate(order) if base and self.name(k) == base), None)
+                if not base or past is not None:
+                    out += [
+                        k for k in first(order[at + 1 if past is None else past :]) if k not in out
+                    ]
+        return out
 
 
 def _bindings(tree: ast.Module) -> dict[str, str]:

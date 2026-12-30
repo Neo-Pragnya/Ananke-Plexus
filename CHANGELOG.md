@@ -221,6 +221,14 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
     value`), one stored hop; a later call written the same way as a resolved call in the same function is resolved
     too (it was `cannot tell, not resolved`). `table NAME` with writers named through a parameter: about 1.45 s →
     1.0 s in one measured repository (facts index loaded once; writers no caller's file can name are not followed).
+  - P25: `flow F.P --forward` follows a value stored on `self` into the subclasses and bases that share an instance
+    with the storing method, by the method resolution order (`bakery/kinds.py:8 GasOven.clean  reads self.tray
+    (subclass of Oven)`): a replaced method counts only when it is called (`super()` or `Base.m(self)`), a base the
+    graph does not resolve and a subclass that never stores the value are named, at most 50 subclasses. The storing
+    method is no longer counted as another method that reads the value. `table NAME` keeps the writers named through a
+    parameter (`.ananke/context/param-tables.json`) until a source file changes: @@.
+  - P25: a deleted or renamed file counts as a change for every kept answer (`graph.json`, `facts.json`, the map): an
+    uncommitted deletion used to leave the answers of the commit in place.
   - `literal` labels strings used as code that the facts index does not hold (conditional expression, subscript
     key, default value, return value, set/list member, dict key/value, …; anything else `string`); for words, or
     when nothing is found, it names the document search the guard allows (comments and documents are not indexed).
