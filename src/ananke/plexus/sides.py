@@ -493,9 +493,26 @@ def outline_rev(root: Path, path: str, rev: str, *, signatures: bool = False) ->
     }
 
 
+def _inner(text: str, rel: str, name: str, listed: list[Sym]) -> list[Any]:
+    """The definitions of ``name`` inside functions of one file's text (:func:`ananke.plexus.lookup.nested_in`)."""
+    from ananke.plexus.lookup import _split, nested_in
+
+    if not re.search(rf"^\s+(async\s+)?(def|class)\s+{re.escape(_split(name)[1])}\b", text, re.M):
+        return []  # not worth a parse
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            return []
+    kinds = ("function", "method", "class")
+    return nested_in(tree, rel, name, [(s.start, s.end, s.name) for s in listed if s.kind in kinds],
+                     {(rel, s.start) for s in listed})  # fmt: skip
+
+
 def symbol_rev(root: Path, name: str, rev: str, *, path: str | None = None) -> dict[str, Any]:
     """One function, method, class or module constant as it is at commit ``rev``."""
-    from ananke.plexus.lookup import _split, in_module
+    from ananke.plexus.lookup import _split, heading, in_module
 
     root = root.resolve()
     if _IDENTIFIER.fullmatch(name) is None:
@@ -526,11 +543,20 @@ def symbol_rev(root: Path, name: str, rev: str, *, path: str | None = None) -> d
                 matches += 1
                 parts.append(answer)
             continue
-        for s in [s for s in symbols(root, each, data) or [] if _named(s, name, each)]:
+        there = symbols(root, each, data) or []
+        for s in [s for s in there if _named(s, name, each)]:
             matches += 1
             if matches <= MAX_BODIES:
                 parts.append(
                     f"{each}:{s.start}-{s.end} {s.kind} {s.name} (at {rev}, {sha[:12]})\n{_cut(s.source)}"
+                )
+        lines = text.splitlines()
+        for place in _inner(text, each, name, there):
+            matches += 1
+            if matches <= MAX_BODIES:
+                parts.append(
+                    f"{heading(place)} (at {rev}, {sha[:12]})\n"
+                    + _cut("\n".join(lines[place.start - 1 : place.end]))
                 )
     if not matches:
         where = f" in {rel}" if rel else ""

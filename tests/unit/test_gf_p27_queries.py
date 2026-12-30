@@ -94,3 +94,125 @@ def test_calls_reads_rows_from_standard_input(tmp_path: Path) -> None:
     root = a_repo(tmp_path / "r", SHED)
     rows = "('tools', 'hang', 'os.replace'),\ntools sweep os.unlink\n"
     assert "1 yes, 1 no, 0 not found" in ask(root, "calls", "--from-file", "-", given=rows)
+
+
+# ── super(X, self) ────────────────────────────────────────────────────────────────────────────────
+
+BOATS = {
+    "boats/__init__.py": "",
+    "boats/kinds.py": (
+        "class Hull:\n"
+        "    def __init__(self, sail):\n"
+        "        self.sail = sail\n\n"
+        "    def trim(self):\n"
+        "        return self.sail\n\n\n"
+        "class Raft(Hull):\n"
+        "    def trim(self):\n"
+        "        return self.sail + 1\n\n\n"
+        "class Sloop(Raft):\n"
+        "    def trim(self):\n"
+        "        return super(Raft, self).trim()\n\n\n"
+        "class Ketch(Raft):\n"
+        "    def trim(self):\n"
+        "        return super(Ketch, self).trim()\n"
+    ),
+}
+
+
+def test_callers_follow_the_class_super_names(tmp_path: Path) -> None:
+    root = a_repo(tmp_path / "r", BOATS)
+    hull = ask(root, "callers", "Hull.trim")
+    assert "Sloop.trim (calls)" in hull and "Ketch.trim (calls)" not in hull
+    raft = ask(root, "callers", "Raft.trim")
+    assert "Ketch.trim (calls)" in raft and "Sloop.trim (calls)" not in raft
+
+
+def test_inherits_starts_after_the_class_super_names(tmp_path: Path) -> None:
+    root = a_repo(tmp_path / "r", BOATS)
+    text = ask(root, "inherits", "Sloop.trim")
+    assert (
+        "super(Raft, self).trim() in Sloop.trim reaches: Hull.trim (boats/kinds.py:5) for Sloop"
+        in text
+    )
+    text = ask(root, "inherits", "Ketch.trim")
+    assert "super().trim() in Ketch.trim reaches: Raft.trim (boats/kinds.py:10) for Ketch" in text
+
+
+def test_a_reader_skipped_by_super_x_is_not_a_reader(tmp_path: Path) -> None:
+    files = dict(BOATS)
+    files["boats/small.py"] = (
+        "from boats.kinds import Raft\n\n\n"
+        "class Dinghy(Raft):\n"
+        "    def __init__(self, sail):\n"
+        "        self.sail = sail\n\n"
+        "    def trim(self):\n"
+        "        return super(Raft, self).trim()\n"
+    )
+    text = ask(a_repo(tmp_path / "r", files), "flow", "Dinghy.__init__.sail", "--forward")
+    assert "Hull.trim reads self.sail" in text
+    assert "Raft.trim reads self.sail" not in text  # replaced, and passed over by super(Raft, self)
+
+
+# ── symbol --rev: definitions inside functions ────────────────────────────────────────────────────
+
+
+def test_symbol_at_a_revision_lists_definitions_inside_functions(tmp_path: Path) -> None:
+    source = (
+        "def pour(cup):\n    return cup\n\n\n"
+        "def serve():\n"
+        "    class Tray:\n"
+        "        def pour(self):\n"
+        "            return 1\n\n"
+        "    def pour():\n"
+        "        return 2\n\n"
+        "    return Tray, pour\n"
+    )
+    root = a_repo(tmp_path / "r", {"bar/__init__.py": "", "bar/till.py": source})
+    (root / "bar/till.py").write_text("def pour(cup):\n    return cup\n", encoding="utf-8")
+    git(root, "commit", "-q", "-am", "less")
+    text = ask(root, "symbol", "pour", "--rev", "HEAD~1")
+    assert "bar/till.py:1-2 function pour (at HEAD~1" in text
+    assert "bar/till.py:7-8 nested method Tray.pour (inside serve) (at HEAD~1" in text
+    assert "bar/till.py:10-11 nested function pour (inside serve) (at HEAD~1" in text
+    assert text.count("def pour") == 3
+    assert "return 1" in ask(root, "symbol", "Tray.pour", "--rev", "HEAD~1")
+    assert "nested" not in ask(root, "symbol", "pour", "--rev", "HEAD")
+
+
+# ── functions whose SQL names its table at run time: a fact of their file ─────────────────────────
+
+SHOP = {
+    "shop/__init__.py": "",
+    "shop/clear.py": (
+        "def wipe(db, name):\n    db.execute(f'DELETE FROM {name}')\n\n\n"
+        "def count(db):\n    return db.execute('SELECT 1')\n"
+    ),
+    "shop/night.py": "from shop.clear import wipe\n\n\ndef close(db):\n    wipe(db, 'jars')\n",
+}
+
+
+def test_the_facts_of_a_file_name_its_run_time_writers() -> None:
+    import ast
+
+    from ananke.plexus.graph.facts import FileFacts, extract
+
+    facts = extract(ast.parse(SHOP["shop/clear.py"]), "shop/clear.py")
+    assert facts.writers == (("wipe", 1),)
+    assert FileFacts.from_json(facts.to_json()) == facts
+    assert extract(ast.parse(SHOP["shop/night.py"]), "shop/night.py").writers == ()
+
+
+def test_only_files_with_a_run_time_writer_are_read_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ananke.plexus import lookup
+
+    root = a_repo(tmp_path / "r", SHOP)
+    assert "shop/clear.py:1 wipe" in ask(root, "table", "jars", "--writes")
+    with (root / "shop" / "night.py").open("a") as out:
+        out.write("\n\ndef dawn(db):\n    wipe(db, 'lids')\n")
+    asked: list[tuple[str, ...]] = []
+    whole = lookup._git
+    monkeypatch.setattr(lookup, "_git", lambda r, *a: (asked.append(a), whole(r, *a))[1])
+    assert "shop/clear.py:1 wipe" in ask(root, "table", "lids", "--writes")
+    assert not [a for a in asked if a[0] == "grep" and any("delete[[:space:]]" in x for x in a)]

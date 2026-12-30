@@ -137,7 +137,7 @@ def nested(root: Path, name: str, rel: str | None, graph: GraphSnapshot,
     the outer one). ``Class.method`` and ``outer.inner`` name one by what holds it. ``known``: (path, line) of the
     definitions the graph has already; a file with no other one is not parsed. ``listed``: :func:`inner_lines`, when
     the caller has them."""
-    module, short = _split(name)
+    short = _split(name)[1]
     inner = re.compile(rf"\s+(async\s+)?(def|class)\s+{short}\b")
     listed = inner_lines(root, name, rel) if listed is None else listed
     hits = [h for h in _hits(listed) if inner.match(h[2])]
@@ -148,42 +148,53 @@ def nested(root: Path, name: str, rel: str | None, graph: GraphSnapshot,
         tree = _tree(root, path)
         if tree is None:
             continue
-        holder = {id(m): item for item in ast.walk(tree) if isinstance(item, (*_DEFS, ast.ClassDef))
-                  for m in item.body}  # fmt: skip
-        symbols = [
-            n for n in graph.nodes if n.path == path and n.kind in ("function", "method", "class")
+        spans = [
+            (n.metadata.get("line"), n.metadata.get("end_line"), n.name)
+            for n in graph.nodes
+            if n.path == path and n.kind in ("function", "method", "class")
         ]
-        top = {id(item) for item in tree.body}
-        top |= {id(m) for item in tree.body if isinstance(item, ast.ClassDef) for m in item.body}
-        for node in ast.walk(tree):
-            if (
-                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-                and node.name == short
-                and id(node) not in top
-                and (path, node.lineno) not in known
-            ):
-                held = holder.get(id(node))
-                if not (in_module(path, module) or (held is not None and [held.name] == module)):
-                    continue
-                outer = _enclosing(symbols, node.lineno)
-                kind, label = (
-                    "nested class" if isinstance(node, ast.ClassDef) else "nested function",
-                    short,
-                )
-                if isinstance(held, ast.ClassDef) and isinstance(node, _DEFS):
-                    kind, label = "nested method", f"{held.name}.{short}"
-                end = getattr(node, "end_lineno", None) or node.lineno
-                found.append(Place(path, node.lineno, end, kind, label, outer))
+        found += nested_in(tree, path, name, spans, known)
     return found
 
 
-def _enclosing(symbols: list[Any], line: int) -> str:
+def nested_in(tree: ast.Module, path: str, name: str, spans: list[tuple[Any, Any, str]],
+              known: Collection[tuple[str, int]] = ()) -> list[Place]:  # fmt: skip
+    """:func:`nested` for one parsed file; ``spans``: (first line, last line, name) of the definitions listed
+    already, the last of which that holds a line names what the definition is inside of."""
+    module, short = _split(name)
+    found: list[Place] = []
+    holder = {id(m): item for item in ast.walk(tree) if isinstance(item, (*_DEFS, ast.ClassDef))
+              for m in item.body}  # fmt: skip
+    top = {id(item) for item in tree.body}
+    top |= {id(m) for item in tree.body if isinstance(item, ast.ClassDef) for m in item.body}
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            and node.name == short
+            and id(node) not in top
+            and (path, node.lineno) not in known
+        ):
+            held = holder.get(id(node))
+            if not (in_module(path, module) or (held is not None and [held.name] == module)):
+                continue
+            outer = _enclosing(spans, node.lineno)
+            kind, label = (
+                "nested class" if isinstance(node, ast.ClassDef) else "nested function",
+                short,
+            )
+            if isinstance(held, ast.ClassDef) and isinstance(node, _DEFS):
+                kind, label = "nested method", f"{held.name}.{short}"
+            end = getattr(node, "end_lineno", None) or node.lineno
+            found.append(Place(path, node.lineno, end, kind, label, outer))
+    return found
+
+
+def _enclosing(spans: list[tuple[Any, Any, str]], line: int) -> str:
     best: tuple[int, str] | None = None
-    for n in symbols:
-        start, end = n.metadata.get("line"), n.metadata.get("end_line")
+    for start, end, name in spans:
         inside = isinstance(start, int) and isinstance(end, int) and start <= line <= end
         if inside and (best is None or start > best[0]):
-            best = (start, n.name)
+            best = (start, name)
     return best[1] if best else ""
 
 

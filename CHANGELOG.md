@@ -245,6 +245,9 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
     leaves behind, loads fewer modules, and reads long quoted scripts in linear time.
   - P27: the guard no longer takes a write through a shell variable for an edit of the repository when every value the
     line gives the variable is outside it.
+  - P27: `super(X, self).m()` is followed from the class after X in `callers`, `inherits` and `flow --forward`; `symbol
+    NAME --rev REV` also lists definitions inside functions; which functions write a table named at run time is kept per
+    file, so the first `table` after an edit reads less.
   - `literal` labels strings used as code that the facts index does not hold (conditional expression, subscript
     key, default value, return value, set/list member, dict key/value, …; anything else `string`); for words, or
     when nothing is found, it names the document search the guard allows (comments and documents are not indexed).

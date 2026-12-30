@@ -452,6 +452,10 @@ class Symbols:
             return None
         if receiver == ["super"]:
             return self.method_in(here, chain[-1], own=False) if here and len(chain) == 2 else None
+        if receiver[0] == "super":  # super(X, self): what X's bases give
+            named = self._instance_of(["ann", *receiver[1:]], rel, cls)
+            known = named is not None and named.startswith("class:")
+            return self.method_in(named, chain[-1], own=False) if known and named else None
         owner = self._instance_of(receiver, rel, cls)
         if owner is None:
             return None

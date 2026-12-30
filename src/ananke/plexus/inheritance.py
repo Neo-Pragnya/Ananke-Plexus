@@ -191,7 +191,8 @@ class _Family:
         return self._defs[key]
 
     def _calls_up(self, key: str) -> list[tuple[str, str, str]]:
-        """(method, name called, base) of each ``super().name(...)`` (base empty) and ``Base.name(...)`` of a class."""
+        """(method, name called, base) of each ``super().name(...)`` (base empty), ``super(X, self).name(...)`` (base
+        ``super X``) and ``Base.name(...)`` of a class."""
         if key not in self._ups:
             out = self._ups[key] = []
             path = self.classes[key].path
@@ -203,7 +204,8 @@ class _Family:
                         continue
                     on = node.func.value
                     if isinstance(on, ast.Call) and lookup._chain(on.func) == "super":
-                        out.append((fn.name, node.func.attr, ""))
+                        after = _super_after(on, self.name(key), aliases)
+                        out.append((fn.name, node.func.attr, f"super {after}" if after else ""))
                     elif (chain := lookup._chain(on)) and chain.split(".")[0] not in (
                         "self",
                         "cls",
@@ -225,10 +227,21 @@ class _Family:
             for caller, called, base in self._calls_up(key) if not key.startswith(_EXT) else ():
                 if called != method or (caller == method and key not in out):
                     continue  # another method's call, or the call of a definition that is itself replaced
-                named = next((k for k in order[at:] if base and self.name(k) == base), None)
-                above = (self.mro(named) or []) if named else [] if base else order[at + 1 :]
+                if base.startswith("super "):  # the rest of this very order, after the class named
+                    after = next((i for i, k in enumerate(order) if self.name(k) == base[6:]), None)
+                    above = order[after + 1 :] if after is not None else []
+                else:
+                    named = next((k for k in order[at:] if base and self.name(k) == base), None)
+                    above = (self.mro(named) or []) if named else [] if base else order[at + 1 :]
                 out += [k for k in first(above) if k not in out]
         return out
+
+
+def _super_after(call: ast.Call, own: str, aliases: dict[str, str]) -> str:
+    """The class ``super(X, self)`` starts after, by its last name; "" for ``super()`` and for X the class itself."""
+    chain = lookup._chain(call.args[0]) if call.args else None
+    name = aliases.get(chain, chain).rsplit(".", 1)[-1] if chain else ""
+    return "" if name == own else name
 
 
 def _bindings(tree: ast.Module) -> dict[str, str]:
@@ -358,13 +371,22 @@ def _super_targets(family: _Family, cid: str, method: str) -> list[str]:
     ] if body is not None else []  # fmt: skip
     if not calls:
         return []
+    tree = lookup._tree(family.root, family.classes[cid].path)
+    aliases = lookup._aliases(tree, family.classes[cid].path) if tree is not None else {}
+    after = _super_after(calls[0].func.value, family.name(cid), aliases)  # type: ignore[attr-defined]
     out: dict[str, list[str]] = {}
     for user in [cid, *(s for s, _ in family.descendants(cid))][:MAX_CLASSES]:
         order = family.mro(user)
         if order is None or cid not in order:
             continue
         target = "not known (C3 fails)"
-        for k in order[order.index(cid) + 1 :]:
+        start = next((k for k in order if family.name(k) == after), None) if after else cid
+        if start is None:
+            out.setdefault(f"not known ({after} is not among its bases)", []).append(
+                family.name(user)
+            )
+            continue
+        for k in order[order.index(start) + 1 :]:
             if k.startswith(_EXT):
                 target = f"{family.name(k)}.{method}? (external base first: not known)"
                 break
@@ -374,7 +396,8 @@ def _super_targets(family: _Family, cid: str, method: str) -> list[str]:
         else:
             target = "nothing in the repository (object, or a library base)"
         out.setdefault(target, []).append(family.name(user))
-    lines = [f"super().{calls[0].func.attr}() in {family.name(cid)}.{method} reaches:"]  # type: ignore[attr-defined]
+    written = f"super({after}, self)" if after else "super()"
+    lines = [f"{written}.{calls[0].func.attr}() in {family.name(cid)}.{method} reaches:"]  # type: ignore[attr-defined]
     rows = [
         f"  {target}  for {', '.join(users[:10])}"
         + (f" and {len(users) - 10} more" if len(users) > 10 else "")

@@ -3,7 +3,7 @@
 A call ``bag.add(x)`` names a method of whatever ``bag`` holds. The resolver joins it only when the file states the
 type: ``bag = Basket(...)`` bound once in the function, a parameter annotated ``bag: Basket``, an attribute built
 in the class (``self.bag = Basket(...)`` or annotated), ``super()``. The receiver is recorded as written
-(``["new", "Basket"]``, ``["ann", "mod", "Basket"]``, ``["super"]``) and resolved later, across files, by
+(``["new", "Basket"]``, ``["ann", "mod", "Basket"]``, ``["super"]``, ``["super", "X"]`` for ``super(X, self)``) and resolved later, across files, by
 :meth:`ananke.plexus.graph.python_imports.Symbols.resolve_call`. Anything else gives no receiver, and no edge.
 
 Two module-level facts help the same resolution: a name assigned from another name (``read = mod.read``, a
@@ -167,7 +167,9 @@ def calls(
                 and isinstance(func.value.func, ast.Name)
                 and func.value.func.id == "super"
             ):
-                yield ["super", func.attr], line, ["super"]
+                named = attribute_chain(func.value.args[0]) if func.value.args else []
+                # ``super(X, self)`` starts after X, which need not be the class it is written in
+                yield ["super", func.attr], line, ["super", *(named if named != [cls] else [])]
             elif isinstance(func, ast.Attribute) and (made := _value_receiver(func.value)):
                 yield (
                     ["()", func.attr],

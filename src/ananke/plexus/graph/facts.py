@@ -23,7 +23,8 @@ _SPEC = "docs/reference/graph-first.md"
 # Bump when ``extract`` changes what it produces; it is part of the fragment cache's extractor stamp (§1.1).
 # "3": a constant carries its entries (key, value text) and a note when it is not a literal.
 # "4": every SQL statement of a symbol is kept (it was its first per table and mode), with its verb; CREATE TABLE too.
-FACTS_VERSION = "4"
+# "5": the functions whose SQL write names its table at run time.
+FACTS_VERSION = "5"
 
 # ``LiteralUse.role``: "raises" | "compares" | "keyword:<name>" | "dict:<key>" | "decorator" | "match" | "argument"
 LITERAL_ROLES = ("raises", "compares", "keyword", "dict", "decorator", "match", "argument")
@@ -137,6 +138,8 @@ class FileFacts:
     # ``from M import NAME`` of an upper-case name, as ``ConstantUse("M.NAME", ...)`` (relative dots kept): which
     # module a bare ``NAME`` in this file comes from
     imports: tuple[ConstantUse, ...] = ()
+    # (name, line) of each function with a SQL write whose table is named at run time (:mod:`.sqlwrites`)
+    writers: tuple[tuple[str, int], ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         """A JSON-ready dict (tuples become lists)."""
@@ -165,6 +168,7 @@ class FileFacts:
             registrations=rows("registrations", Registration),
             version=str(data.get("version", FACTS_VERSION)),
             imports=rows("imports", ConstantUse),
+            writers=tuple((str(n), int(line)) for n, line in data.get("writers", ())),
         )
 
 
@@ -189,6 +193,10 @@ def extract(tree: ast.Module, rel: str) -> FileFacts:
     reader = _Reader()
     with contextlib.suppress(Exception):  # hostile input: keep what was found before it failed
         reader.run(tree)
+    with contextlib.suppress(Exception):  # apart: a failure here loses these rows only
+        from ananke.plexus.graph.sqlwrites import writers
+
+        reader.writers = writers(tree)[:MAX_FACTS]
     return reader.facts(rel)
 
 
@@ -381,6 +389,7 @@ class _Reader:
         self.class_strings: dict[str, dict[str, str]] = {}  # class -> attribute -> text
         self.done: set[int] = set()  # string nodes given a literal role already
         self.sql_done: set[int] = set()  # string nodes read as SQL already
+        self.writers: tuple[tuple[str, int], ...] = ()
         self.registry_of: dict[int, str] = {}  # id(dict node) -> the name it is assigned to
 
     # ── results ──
@@ -398,6 +407,7 @@ class _Reader:
             tables=by_line(self.tables.values()),
             registrations=by_line(self.registrations),
             imports=by_line(self.imports.values()),
+            writers=self.writers,
         )
 
     def _keep(self, table: dict[Any, Any], key: Any, item: Any) -> None:

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from ananke.plexus import lookup, shapes
+from ananke.plexus.graph.sqlwrites import MARK, run_time_writes
 from ananke.plexus.params import _arguments
 
 MAX_DEPTH = 3
@@ -1077,60 +1078,6 @@ def _forward(root: Path, graph: Any, name: str, rel: str | None, depth: int, tab
 # ── tables named through a parameter (--tables) ───────────────────────────────────────────────────────────────
 
 MAX_VALUES = 8
-_MARK = re.compile(r"__dyn(\d+)__")
-
-
-def _marked(node: ast.expr, parts: list[ast.expr]) -> str | None:
-    """The text of a string, f-string or ``+`` chain with each run-time part as a numbered marker (kept in parts)."""
-    if isinstance(node, ast.Constant):
-        return node.value if isinstance(node.value, str) else None
-    if isinstance(node, ast.JoinedStr):
-        text = ""
-        for v in node.values:
-            if isinstance(v, ast.Constant) and isinstance(v.value, str):
-                text += v.value
-            else:
-                parts.append(v.value if isinstance(v, ast.FormattedValue) else v)
-                text += f"__dyn{len(parts) - 1}__"
-        return text
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        sides = []
-        for side in (node.left, node.right):
-            got = _marked(side, parts)
-            if got is None:
-                parts.append(side)
-                got = f"__dyn{len(parts) - 1}__"
-            sides.append(got)
-        return "".join(sides)
-    return None
-
-
-def _run_time_writes(fn: _Def) -> list[tuple[str, ast.expr]]:
-    """(table name with a marker, the run-time part that names it) for each SQL write whose table is built at run
-    time; a table name that the string spells out is in the facts already and is not repeated here."""
-    from ananke.plexus.intel import data_model
-
-    out: list[tuple[str, ast.expr]] = []
-    done: set[int] = set()
-    for node in ast.walk(fn):
-        if id(node) in done or not isinstance(node, (ast.JoinedStr, ast.BinOp)):
-            continue
-        parts: list[ast.expr] = []
-        text = _marked(node, parts)
-        if not text or not parts or len(text) > 4096:
-            continue
-        if data_model._head_of(text) not in data_model.SQL_HEADS:
-            continue
-        done.update(id(n) for n in ast.walk(node))
-        try:
-            refs = data_model._read_sql(text, trusted=False).refs
-        except Exception:  # noqa: S112 - the SQL reader failing loses this string only
-            continue
-        for ref in refs:
-            marks = _MARK.findall(ref.name)
-            if ref.access == "write" and len(marks) == 1:
-                out.append((ref.name, parts[int(marks[0])]))
-    return out
 
 
 def _bound(root: Path, rel: str, tree: ast.Module | None, scope: ast.AST | None, name: str,
@@ -1237,9 +1184,9 @@ def _param_tables(root: Path, graph: Any, t: _Target, into: dict[str, str] | Non
     params = {a.arg for a in (*t.fn.args.posonlyargs, *t.fn.args.args, *t.fn.args.kwonlyargs)}
     memo = [] if memo is None else memo
     out: list[str] = []
-    for name, part in _run_time_writes(t.fn):
+    for name, part in run_time_writes(t.fn):
         expr, table = part, None
-        head, _, tail = _MARK.split(name, maxsplit=1)
+        head, _, tail = MARK.split(name, maxsplit=1)
         fixed = f"{head}{{{shapes._one(part)}}}{tail}" if re.search("[A-Za-z]", head + tail) else ""
         partly = f"name partly fixed: {fixed}"
         if isinstance(expr, ast.Name) and expr.id not in params:
@@ -1352,14 +1299,15 @@ def _kept_rows(raw: Any) -> list[tuple[str, str, int, str, str]] | None:
 
 
 def _all_param_writers(root: Path, index: Any) -> list[tuple[str, str, int, str, str]]:
-    """The rows of :func:`param_writers` for every table. Only files where a SQL write is followed by a run-time part
-    (``DELETE FROM {t}``, ``INTO " + t``), or by a name that ends in one (``stock{t}``), are parsed, each once; the graph is read only when one has such a write."""
-    verbs = r"(into|update|delete[[:space:]]+from)[[:space:]]+"
-    pattern = verbs + r"""["`[]?[[:alnum:]_.]*(\{|["'][[:space:]]*\+)"""
-    listed = lookup._git(root, "grep", "-l", "-i", "-E", "-e", pattern, "--untracked", "--", "*.py")
-    writers = [(rel, fn) for rel in sorted(set(listed.splitlines()))[:MAX_FROM]
+    """The rows of :func:`param_writers` for every table. The facts of each file name its functions with a SQL write
+    whose table is put together at run time (``DELETE FROM {t}``, ``INTO " + t``, ``stock{t}``): only those files are
+    parsed again, each once, and the graph is read only when there is one."""
+    listed = [
+        (rel, set(facts.writers)) for rel, facts in sorted(index.files.items()) if facts.writers
+    ]
+    writers = [(rel, fn) for rel, names in listed[:MAX_FROM]
                if (tree := lookup._tree(root, rel)) for fn in ast.walk(tree)
-               if isinstance(fn, _DEFS) and _run_time_writes(fn)]  # fmt: skip
+               if isinstance(fn, _DEFS) and (fn.name, fn.lineno) in names]  # fmt: skip
     if not writers:
         return []
     graph = index.graph()
