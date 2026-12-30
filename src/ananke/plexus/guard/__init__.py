@@ -18,7 +18,10 @@ import json  # noqa: E402
 import sys  # noqa: E402
 from collections.abc import Mapping, Sequence  # noqa: E402
 from contextlib import suppress  # noqa: E402
-from typing import Any  # noqa: E402
+
+TYPE_CHECKING = False  # true for a type checker; typing itself is one more file at every start
+if TYPE_CHECKING:
+    from typing import Any
 
 _SPEC = "docs/reference/graph-first.md"
 MAX_INPUT_BYTES = 16 * 1024 * 1024

@@ -238,6 +238,13 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
   - P26: kept answers follow edits in folders git ignores, in repositories inside the repository, in files with names
     outside ASCII, and when asked from a folder of the repository (they could be from before the edit); an answer that
     found no Python source at all says so, with what was looked at.
+  - P27: `context calls --from-constant NAME` checks the rows of a table kept in the code (`("module", "function",
+    "call")`): does each function still exist, and does it still make that call; `--from-file -` reads rows from
+    standard input.
+  - P27: the guard waits less on a busy machine: it opens the board without touching the shared-memory file SQLite
+    leaves behind, loads fewer modules, and reads long quoted scripts in linear time.
+  - P27: the guard no longer takes a write through a shell variable for an edit of the repository when every value the
+    line gives the variable is outside it.
   - `literal` labels strings used as code that the facts index does not hold (conditional expression, subscript
     key, default value, return value, set/list member, dict key/value, …; anything else `string`); for words, or
     when nothing is found, it names the document search the guard allows (comments and documents are not indexed).

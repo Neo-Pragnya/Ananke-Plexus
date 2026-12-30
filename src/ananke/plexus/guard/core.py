@@ -34,9 +34,13 @@ import shlex
 import time
 from collections.abc import Mapping
 from contextlib import suppress
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+
+from ananke.plexus.records import fresh, record
+
+TYPE_CHECKING = False  # true for a type checker (see ananke.plexus.records)
+if TYPE_CHECKING:
+    from typing import Any
 
 _SPEC = "docs/reference/graph-first.md"
 
@@ -91,7 +95,7 @@ class GuardTimeout(RuntimeError):
     """The guard passed its own time budget; the caller allows."""
 
 
-@dataclass(frozen=True)
+@record
 class GuardEvent:
     """One hook call, normalised across clients."""
 
@@ -109,7 +113,7 @@ class GuardEvent:
     span: int | None = (
         None  # lines a shell range asks for (``head -n N``), when known; wider than the limit = whole
     )
-    raw: Mapping[str, Any] = field(default_factory=dict)  # the client's payload, never stored
+    raw: Mapping[str, Any] = fresh(dict)  # the client's payload, never stored
     more_paths: tuple[str, ...] = ()  # a shell search's other folders or files, after ``path``
     filters: tuple[str, ...] = ()  # a search's include filters: globs, or ``type:NAME``
     piped_read: bool = (
@@ -117,7 +121,7 @@ class GuardEvent:
     )
 
 
-@dataclass(frozen=True)
+@record
 class Decision:
     """What the guard answers. ``message`` is the exact refusal text of §3.1, or a hint on an allow."""
 
@@ -233,7 +237,7 @@ def _builtin_lines(name: str, suffix: str) -> str:
     """One line each when a refused name is also a Python builtin or a callable of the file-operation table
     (graph-first.md §3.1); "" otherwise, or when the table cannot be read (the refusal stays as it was)."""
     try:
-        from ananke.plexus.fileops import BUILTIN_NAMES, FILE_WORDS
+        from ananke.plexus.filewords import BUILTIN_NAMES, FILE_WORDS
     except Exception:  # fails open: the refusal keeps its other lines
         return ""
     lines = ""
@@ -384,6 +388,11 @@ def decide(event: GuardEvent) -> Decision:
     """Apply the decision order of §3.1. Never raises to the caller's harm: the caller allows on any exception."""
     cwd = Path(os.path.abspath(event.cwd or os.getcwd()))
     path = _absolute(cwd, event.path)
+    if event.action == "edit" and event.more_paths:
+        # a write through a shell variable: the first file it may be that lies in the repository of the session
+        here = find_root(cwd)
+        given = [p for p in (path, *(_absolute(cwd, m) for m in event.more_paths)) if p is not None]
+        path = next((p for p in given if here is not None and find_root(p) == here), path)
     target_path: Path | None = None
     if event.action == "miss" and event.target and _looks_like_path(event.target, path or cwd):
         target_path = _absolute(path or cwd, event.target)
@@ -400,6 +409,17 @@ def decide(event: GuardEvent) -> Decision:
         return ALLOW
     check_budget()
     run = _Run(event, root, cwd, settings)
+    try:
+        return _decide(run, rel, path, target_path)
+    except BaseException:
+        # a board left open would keep the next connection (the one that counts this failure) waiting
+        with suppress(Exception):
+            run.close()
+        raise
+
+
+def _decide(run: _Run, rel: str | None, path: Path | None, target_path: Path | None) -> Decision:
+    event, root, settings = run.event, run.root, run.settings
     if event.action == "graph":
         return run.graph(rel)
     if event.action == "miss":
@@ -533,7 +553,8 @@ class _Run:
                     path=path,
                 )
         self._renew()
-        self.close()
+        with suppress(Exception):  # the decision is made: a wait while closing does not undo it
+            self.close()
         return decision
 
     def _renew(self) -> None:

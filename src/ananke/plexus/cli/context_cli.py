@@ -587,7 +587,14 @@ def calls(
     ),
     names: str | None = typer.Option(None, "--from", help="Comma-separated functions to check"),
     from_file: str | None = typer.Option(
-        None, "--from-file", help="One function per line, optionally followed by its own call"
+        None,
+        "--from-file",
+        help="One function per line, optionally followed by its own call; - reads standard input",
+    ),
+    from_constant: str | None = typer.Option(
+        None,
+        "--from-constant",
+        help='The rows of a constant: ("module", "function", "call") keys or members',
     ),
     from_class: str | None = typer.Option(None, "--from-class", help="Every method of this class"),
     project: Path = _PROJECT,
@@ -600,10 +607,13 @@ def calls(
     from ananke.plexus.flow import calls as run
 
     listed = names.split(",") if names else None
+    text = None
+    if from_file == "-":
+        from_file, text = None, typer.get_text_stream("stdin").read()
     try:
         result = _at(project, "calls", f"calls --to {to or '(per line)'}", rev, None,
                      lambda _w: run(project, to, names=listed, from_file=from_file, from_class=from_class,
-                                    path=path))  # fmt: skip
+                                    path=path, from_constant=from_constant, text=text))  # fmt: skip
     except ContextError as exc:
         raise _fail(exc) from exc
     _answer(result, as_json)

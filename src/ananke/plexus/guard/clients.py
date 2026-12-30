@@ -30,11 +30,14 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import Any
 
 from ananke.plexus.guard.core import Decision, GuardEvent
 from ananke.plexus.guard.shell import MAX_QUESTION_CHARS, classify, patch_paths
+from ananke.plexus.records import record
+
+TYPE_CHECKING = False  # true for a type checker (see ananke.plexus.records)
+if TYPE_CHECKING:
+    from typing import Any
 
 _SPEC = "docs/reference/graph-first.md"
 
@@ -63,7 +66,7 @@ _FILTER_KEYS = ("glob", "include", "includePattern")  # a search tool's include 
 _GRAPH_TOOL = re.compile(r"context[._\-/]?([a-z]+)$")
 
 
-@dataclass(frozen=True)
+@record
 class Answer:
     exit_code: int
     stdout: str = ""

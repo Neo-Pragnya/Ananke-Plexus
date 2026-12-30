@@ -1696,9 +1696,10 @@ def _mark(seen: dict[int, tuple[str, str]]) -> str:
 
 
 def _asked(root: Path, graph: Any, to: str | None, names: list[str] | None, from_file: str | None,
-           from_class: str | None, rel: str | None) -> list[tuple[str, str]]:  # fmt: skip
+           from_class: str | None, rel: str | None, text: str | None = None) -> list[tuple[str, str]]:  # fmt: skip
     """(function, call) pairs: a file line ``function``, ``function call`` or ``module function call`` (quotes,
-    commas and brackets ignored, so a pasted tuple works); ``--to`` is the call where a line names none."""
+    commas and brackets ignored, so a pasted tuple works); ``--to`` is the call where a line names none. ``text``
+    holds the lines when they do not come from a file of the repository; a constant's rows are read alike."""
     import re
 
     from ananke.plexus.context import _inside, _int
@@ -1711,6 +1712,7 @@ def _asked(root: Path, graph: Any, to: str | None, names: list[str] | None, from
             raise shapes._error(
                 "INVALID_REQUEST", f"--from-file {from_file}: {exc.strerror}"
             ) from exc
+    if text:
         for raw in text.splitlines():
             words = re.findall(r"[A-Za-z_.][\w.]*", raw.split("#", 1)[0])
             if len(words) == 1:
@@ -1729,7 +1731,8 @@ def _asked(root: Path, graph: Any, to: str | None, names: list[str] | None, from
         pairs += [(n.name, to or "") for n in members]
     if not pairs:
         raise shapes._error(
-            "INVALID_REQUEST", "give --from A,B,C, --from-file FILE or --from-class CLASS"
+            "INVALID_REQUEST",
+            "give --from A,B,C, --from-file FILE (- for standard input), --from-constant NAME or --from-class CLASS",
         )
     if any(not want for _, want in pairs):
         raise shapes._error(
@@ -1743,8 +1746,52 @@ def _asked(root: Path, graph: Any, to: str | None, names: list[str] | None, from
     return list(dict.fromkeys(pairs))
 
 
+def _constant_rows(root: Path, name: str) -> tuple[list[str], int]:
+    """The rows of a table kept in the code: the keys of the dict ``name``, or the members of the list, tuple or
+    set, each a string or a tuple of strings; and how many rows are not written so."""
+    from ananke.plexus import questions
+
+    found = questions._find_defs(questions._index(root), name, None)
+    if not found:
+        raise shapes._error("INVALID_REQUEST", f"--from-constant {name}: no constant of that name")
+    if len(found) > 1:
+        places = ", ".join(f"{d.path}:{d.constant.line}" for d in found[:4])
+        raise shapes._error(
+            "INVALID_REQUEST", f"--from-constant {name}: {len(found)} constants ({places})"
+        )
+    at = found[0]
+    tree = lookup._tree(root, at.path)
+    value = next((n.value for n in ast.walk(tree) if isinstance(n, ast.Assign | ast.AnnAssign)
+                  and n.lineno == at.constant.line), None) if tree is not None else None  # fmt: skip
+    if (
+        isinstance(value, ast.Call) and len(value.args) == 1
+    ):  # frozenset({...}), MappingProxyType({...})
+        value = value.args[0]
+    if isinstance(value, ast.Dict):
+        items = [k for k in value.keys if k is not None]
+    elif isinstance(value, ast.List | ast.Tuple | ast.Set):
+        items = [e for e in value.elts if not isinstance(e, ast.Starred)]
+    else:
+        items = []
+    rows = []
+    for item in items:
+        parts = item.elts if isinstance(item, ast.Tuple | ast.List) else [item]
+        words = [p.value for p in parts if isinstance(p, ast.Constant) and isinstance(p.value, str)]
+        if words and len(words) == len(parts):
+            rows.append(" ".join(words))
+    if not rows:
+        raise shapes._error(
+            "INVALID_REQUEST",
+            f"--from-constant {name} ({at.path}:{at.constant.line}): no row written as strings, such as "
+            '("module", "function", "call")',
+        )
+    held = len(value.keys) if isinstance(value, ast.Dict) else len(getattr(value, "elts", []))
+    return rows, held - len(rows)
+
+
 def calls(root: Path, to: str | None = None, *, names: list[str] | None = None, from_file: str | None = None,
-          from_class: str | None = None, path: str | None = None) -> dict[str, Any]:  # fmt: skip
+          from_class: str | None = None, path: str | None = None, from_constant: str | None = None,
+          text: str | None = None) -> dict[str, Any]:  # fmt: skip
     """``context calls --from A,B --to X`` (or ``--from-file F``, ``--from-class C``): for each function, whether its
     body calls X (a call on some paths only, in a lambda, a comprehension or a nested def still counts), with the
     lines; bounded. A file may pair each function with its own call."""
@@ -1753,7 +1800,11 @@ def calls(root: Path, to: str | None = None, *, names: list[str] | None = None, 
     root = root.resolve()
     rel = _inside(root, path) if path else None
     graph = fresh_graph(root)
-    pairs = _asked(root, graph, to, names, from_file, from_class, rel)
+    unread = 0
+    if from_constant:
+        rows, unread = _constant_rows(root, from_constant)
+        text = "\n".join([text or "", *rows])
+    pairs = _asked(root, graph, to, names, from_file, from_class, rel, text)
     classes = _Classes(root, graph)
     one = len({w for _, w in pairs}) == 1
     yes: list[str] = []
@@ -1798,6 +1849,10 @@ def calls(root: Path, to: str | None = None, *, names: list[str] | None = None, 
     if len(pairs) > MAX_FROM:
         lines.append(
             f"... and {len(pairs) - MAX_FROM} more asked, not checked (at most {MAX_FROM})"
+        )
+    if unread:
+        lines.append(
+            f"{shapes._s(unread, 'row')} of {from_constant} not written as strings: not checked"
         )
     if missing:
         lines += [f"not found in the graph ({len(missing)}):", *shapes._rows(missing)]

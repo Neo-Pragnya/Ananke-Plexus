@@ -125,7 +125,12 @@ One SQLite database: `<common-git-dir>/ananke/board.sqlite`, WAL mode, every wri
 timeout 2 s (a hook opens it with 100 ms: a busy board loses one count, never the answer). A hook's connection does
 not checkpoint when it closes: the last connection to close otherwise checkpoints and deletes the WAL under an
 exclusive lock, and every hook opening the board meanwhile waits (measured: waits of 0.2–1.8 s with 4–16 hooks at
-once). Commits still checkpoint passively, and other commands' connections checkpoint on close. This needs Python
+once). Other commands' connections checkpoint on close, and so does a hook that finds the WAL past 2 MB (P27: with
+hooks alone it was never reset, and past 1,000 pages each commit wrote the whole of it to the disk again). When no
+other connection is open, a hook takes the board for itself (`PRAGMA locking_mode = EXCLUSIVE`) for the milliseconds
+it needs: SQLite then keeps the WAL's index in memory, where the first connection otherwise truncates the `-shm` file
+the last one left, which on macOS waits for the disk (P27: 5 ms at rest, up to 2.3 s on a busy machine, past the
+guard's wall cap). When another connection is open it opens the board as any other. This needs Python
 3.12 or later (`sqlite3.Connection.setconfig`); on Python 3.11 a hook's connection checkpoints on close as before,
 so many agents at once wait longer there. Schema version in `PRAGMA user_version` (1).
 
@@ -221,7 +226,7 @@ statuses: **0** done, **1** an outcome a script must detect (named per command),
 | `context literal TEXT --history [--path P] [--rev REV] [--json]` | the commits (newest first, at most 20) where the number of lines holding TEXT in tracked files changed, before and after, first seen and last removed (below) | no such commit |
 | `context flow F.P [--depth N] [--path P] [--rev REV] [--json]` | where the value passed as parameter P of F comes from at each resolved call site: literal, name bound in the caller (with the binding line), attribute, call result (callee named), conditional (its branches), parameter of the caller (with the `flow` command that follows it); `*args`/`**kwargs` and lambda parameters are `cannot tell`; a site that does not pass P shows the default (below) | no such function, or P is not its parameter |
 | `context flow F --returns [--depth N] [--path P] [--rev REV] [--json]` | what each resolved caller does with F's result: bound to a name (then its next uses in the caller), passed as which argument of which callee, returned (with the `flow` command that follows it), compared, used as a condition, discarded (below) | no such function |
-| `context calls --to X (--from A,B \| --from-file F \| --from-class C) [--path P] [--rev REV] [--json]` | one bounded table: `yes` with the lines or `no` per function, then the names not found; a file line may name its own call (`function call` or `module function call`) (below) | — |
+| `context calls --to X (--from A,B \| --from-file F\|- \| --from-constant NAME \| --from-class C) [--path P] [--rev REV] [--json]` | one bounded table: `yes` with the lines or `no` per function, then the names not found; a file line may name its own call (`function call` or `module function call`) (below) | — |
 | `context symbol NAME --history [--path P] [--rev REV]` / `context table NAME --history [--rev REV]` | the commits (at most 20 listed, 200 read) where the definition's own text (or the table's `CREATE TABLE` statement) changed, first seen and last changed (below) | no such definition or statement |
 | `context ask QUESTION [--seed NAME\|FILE]... [--budget N] [--json]` | the best matching symbols with their source, then what calls them and what they call, within the budget (below) | no candidate |
 | `context map [--rank] [--seed ...] [--budget N]` | as before; with `--rank`, files and symbols ordered by PageRank (from the seeds, else global), and Rust crates listed | — |
@@ -334,7 +339,7 @@ ananke context attribute .NAME`).
 
 **Value flow, one hop** (0.4.0, P20). `flow` reads the source at question time (nothing is stored, so an edit is seen at once and `--rev` works). The call sites of F are the resolved ones: a call edge of the graph, every call by F's local name inside a caller the graph resolved (so a second call through a re-export or an import alias counts), the calls the source binds to F (its own module, `module.F`, `from … import F as G`, `self.F`/`Class.F` for a method), and, for `outer.inner`, the calls by name inside `outer`. A method and a function of the same name keep their own sites; `Class.m(obj, x)` counts the explicit receiver. `F.P` takes P by keyword or by position (after `self`/`cls`), says `cannot tell` when a `*args` comes at or before its position or a `**kwargs` is passed, and shows the default where P is not passed. A name is looked up in the enclosing lambda or comprehension first, then the caller's parameters, then the caller's bindings (the last one before the call, with a count of the others), then the module's; a name bound nowhere in the file is `cannot tell`. `--returns` reads the parent of each call: bound (then up to five later uses of that name in the caller), argument or keyword of another call, returned, compared, condition, attribute or method on it, indexed, iterated, context manager, yielded, collected by a comprehension, put in a literal, formatted, or discarded. `--depth N` (at most 3) follows a parameter of the caller (for `F.P`) or a return (for `--returns`) as a tree indented under its row, each function once, at most 60 call sites in all.
 
-**Bulk call check** (0.4.0, P20). `calls` answers, for each asked function (its definitions in the graph, at most 3 per name), whether its body calls X, with up to three lines and a "more" count; a call on some paths only, in a lambda, a comprehension or a nested function counts. X is matched as written: `name` by the callee's last name or what an import alias stands for (receivers not checked), `module.name` through the file's imports (`from os import replace as swap` is `os.replace`), `.name` as a method call on any object. `--from-file` reads one function per line, optionally followed by its own call (`keep os.replace`, or `module function call`; quotes, commas and brackets are ignored, so a pasted tuple works); `--from-class C` takes every method of C. At most 200 asked, 60 rows shown.
+**Bulk call check** (0.4.0, P20). `calls` answers, for each asked function (its definitions in the graph, at most 3 per name), whether its body calls X, with up to three lines and a "more" count; a call on some paths only, in a lambda, a comprehension or a nested function counts. X is matched as written: `name` by the callee's last name or what an import alias stands for (receivers not checked), `module.name` through the file's imports (`from os import replace as swap` is `os.replace`), `.name` as a method call on any object. `--from-file` reads one function per line, optionally followed by its own call (`keep os.replace`, or `module function call`; quotes, commas and brackets are ignored, so a pasted tuple works), and `--from-file -` reads them from standard input; `--from-constant NAME` (P27) takes the rows of a table kept in the code, the keys of a dict or the members of a list, tuple or set written as strings (`("module", "function", "call")`), and counts the rows written otherwise as not checked; `--from-class C` takes every method of C. At most 200 asked, 60 rows shown.
 
 **A library class that is constructed** (0.4.0, P20). `callers` of a class from outside the project (`argparse.ArgumentParser`, or the name it is imported as) adds `methods called on the instances`: a method called on a local name the construction is bound to (in the same function), on `self.attr` bound in the same class, or straight on the construction; other receivers are not followed. `inherits NAME` for such a class answers with the same rows instead of "no class". A standard-library name that files mention but none uses gets `0 uses of NAME in the repository` (a mention in a string or comment is not a use).
 
@@ -1151,6 +1156,12 @@ board, behind the exclusive lock a closing connection takes to checkpoint and de
 alone: 88 of 26,058 (the 1.5 s wall cap). With the CPU budget and no checkpoint when a hook's connection closes:
 0 of 39,020 (0 of 19,532 at 16 at once); wall P95 44–124 ms, P99 at most 823 ms, the longest call 1.42 s.
 
+**The guard on a machine with a busy disk** (P27). The waits left were the opening of the board (§1.2) and the reading
+of module files at start-up. The guard no longer loads `dataclasses` (with it `inspect`, `ast`, `dis` and others),
+`typing` or the reader behind `fileops`; `ananke.plexus.records.record` gives its few classes the same behaviour. A
+long quoted text is set aside while a command line is split (a quoted script of 130 kB took 0.27 s of CPU time, past
+the budget). A refusal that is decided stands when only the closing of the board is late.
+
 ## 5. Limits and known gaps
 
 - Python is extracted fully. JavaScript, TypeScript and Rust get symbols and calls as before; **facts (literals,
@@ -1244,7 +1255,11 @@ alone: 88 of 26,058 (the 1.5 s wall cap). With the CPU budget and no checkpoint 
   check` before merge is the backstop.
 - The guard recognises common shell read and search forms; a determined script (`python -c "open(...)"`) is not
   parsed. The goal is the default path, not a sandbox.
-- Shell variables are resolved only when the same command line assigns them (one level, nothing evaluated; §3.1,
+- A write through a shell variable (`S=/scratch; D=$S/run; … > $D/log`) is judged by every value the line may give the
+  name (P27): names within names, the branches of an `if`, the words of a `for`, `HOME`, `TMPDIR` and `$(mktemp)`,
+  `$(mktemp -d)`. When all of them are outside the repository it is no edit of it. A name the line does not set, or
+  sets from another command (`$(pwd)`, `${X:-/tmp}`), counts as a file of the repository, as before.
+- For reads and searches, shell variables are resolved only when the same command line assigns them (one level, nothing evaluated; §3.1,
   "Shell forms"). `$A context <graph command> …` with `A` set elsewhere counts by its shape, which can only add a
   count or a mark; `cat $F` and `$C FILE` with the variable set elsewhere stay unrecognised and allowed, as before.
   Prefixes other than `env`, `command`, `nice`, `time`, `nohup`, `exec` and `builtin` (`sudo`, `timeout`, `xargs`,

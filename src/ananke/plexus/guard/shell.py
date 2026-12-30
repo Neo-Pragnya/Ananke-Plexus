@@ -15,10 +15,16 @@ count or a mark, never make a read, search or edit harmless.
 
 from __future__ import annotations
 
+import os
 import posixpath
 import re
 import shlex
-from dataclasses import dataclass, replace
+
+from ananke.plexus.records import record
+
+TYPE_CHECKING = False  # true for a type checker (see ananke.plexus.records)
+if TYPE_CHECKING:
+    from typing import Any
 
 _SPEC = "docs/reference/graph-first.md"
 
@@ -116,7 +122,7 @@ _NR = re.compile(r"\bF?NR\b")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
 
 
-@dataclass(frozen=True)
+@record
 class ShellAction:
     """What a shell command line does, as far as the guard cares."""
 
@@ -127,7 +133,9 @@ class ShellAction:
     pattern: str | None = None  # search pattern, when exactly one is given
     graph_command: str | None = None  # "outline", "symbol", ... for ``ananke context ...``
     target: str | None = None  # ``--target`` of ``ananke context miss``
-    more_paths: tuple[str, ...] = ()  # a search's other folders or files, after ``path``
+    # a search's other folders or files, after ``path``; for a write through a shell variable, the other files the
+    # line may write (each value the variable may hold, then the later writes)
+    more_paths: tuple[str, ...] = ()
     span: int | None = None  # for a ranged read: how many lines it asks for, when the command says
     # a search's include filters (``--include``, ``-g``: globs; ``-t``: ``type:T``)
     filters: tuple[str, ...] = ()
@@ -136,6 +144,12 @@ class ShellAction:
 
 
 _OTHER = ShellAction("other")
+
+
+def _with(found: ShellAction, **changed: Any) -> ShellAction:
+    return ShellAction(
+        **{name: getattr(found, name) for name in ShellAction.__match_args__} | changed
+    )
 
 
 def patch_paths(command: str) -> list[str]:
@@ -155,17 +169,20 @@ def classify(command: str) -> ShellAction:
         paths = patch_paths(command)
         return ShellAction("edit", path=paths[0]) if paths else _OTHER
     try:
-        text = _drop_heredoc_bodies(command)
+        text = _MKTEMP.sub(_temporary, _drop_heredoc_bodies(command))
         tokens = _tokens(_protect_literal_dollars(text) if "$" in text else text)
     except ValueError:
         return _OTHER  # unbalanced quotes: not a command this can read
     base: str | None = None
     names: dict[str, str | None] = {}  # assignments made earlier in the line; None = unknown value
+    places = _Places()  # every value a name may hold, for the files a line writes
+    writes: list[str] = []  # files written, once one was named through a variable of ``places``
     segments = _segments(tokens)
     feeding: list[list[str]] = []  # the earlier commands of the pipeline the current one reads from
     for index, (raw_words, piped_into, settles) in enumerate(segments):
         if not (index and segments[index - 1][1]):
             feeding = []
+        places.record(raw_words, settles)
         if _record(raw_words, names, settles):
             continue
         words = _restore(_graph_shape(_strip_prefix(_substitute(raw_words, names))))
@@ -187,9 +204,21 @@ def classify(command: str) -> ShellAction:
             else None
         )
         found = _classify_words(words, base, nxt, prev, feeding)
-        if found.action != "other":
+        if found.action == "edit":
+            forms = places.forms(_substitute(raw_words, names))
+            if not forms and not writes:
+                return found
+            for form in forms or [raw_words]:
+                file = _classify_words(
+                    _restore(_strip_prefix(_substitute(form, names))), base, nxt, prev, feeding
+                )
+                if file.action == "edit" and file.path and file.path not in writes:
+                    writes.append(file.path)
+        elif found.action != "other" and not writes:
             return found
         feeding.append(words)
+    if writes:
+        return ShellAction("edit", path=writes[0], more_paths=tuple(writes[1:]))
     return _OTHER
 
 
@@ -212,12 +241,33 @@ def _drop_heredoc_bodies(command: str) -> str:
     return "\n".join(out)
 
 
+_LONG_QUOTED = re.compile(r"\\.|'[^']*'|\"(?:[^\"\\]|\\.)*\"", re.DOTALL)
+_HELD = re.compile("\ue000(\\d+)\ue001")
+_HOLD_OVER = 256  # a quoted text longer than this is set aside while the line is split
+
+
 def _tokens(command: str) -> list[str]:
+    """The words and operators of a line. ``shlex`` adds one character at a time to a word, which costs the square
+    of its length (a quoted script of 130 kB took 0.27 s, past the guard's budget): long quoted texts are set
+    aside first and put back in the words."""
+    held: list[str] = []
+
+    def hold(found: re.Match[str]) -> str:
+        text = found.group(0)
+        if len(text) <= _HOLD_OVER:
+            return text
+        body = text[1:-1]
+        held.append(re.sub(r'\\(["\\])', r"\1", body) if text[0] == '"' else body)
+        return f"\ue000{len(held) - 1}\ue001"
+
+    if len(command) > _HOLD_OVER and "\ue000" not in command:
+        command = _LONG_QUOTED.sub(hold, command)
     lexer = shlex.shlex(command, posix=True, punctuation_chars=_PUNCTUATION)
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
     lexer.commenters = ""
-    return list(lexer)
+    words = list(lexer)
+    return [_HELD.sub(lambda m: held[int(m.group(1))], w) for w in words] if held else words
 
 
 def _segments(tokens: list[str]) -> list[tuple[list[str], bool, bool]]:
@@ -325,6 +375,108 @@ def _graph_shape(words: list[str]) -> list[str]:
     ):
         return ["ananke", *words[1:]]
     return words
+
+
+_KEYWORDS = frozenset({"do", "then", "else", "elif", "if", "while", "until", "{", "!"})
+_OPENERS = frozenset({"if", "for", "while", "until", "case", "select"})
+_CLOSERS = frozenset({"fi", "done", "esac"})
+# ``$(mktemp)``, ``$(mktemp -d)``, with ``-t PREFIX``: a new file or folder in the system's temporary folder.
+_MKTEMP = re.compile(r"\$\(\s*mktemp(?:\s+-d)?(?:\s+-t\s+[\w.-]+)?\s*\)")
+_MAX_FORMS = 16
+
+
+def _temporary(_found: re.Match[str]) -> str:
+    return posixpath.join(os.environ.get("TMPDIR") or "/tmp", "mktemp")  # noqa: S108 - a name, not a file
+
+
+class _Places:
+    """Every value a name may hold where a line writes a file through it (``D=$S/run; ... > $D/log``).
+
+    ``names`` (above) resolves one level and only what is certain, because it also decides which reads and searches
+    are refused. A write needs less: the file is outside the repository when it is outside for every value the name
+    may hold. So values are kept with their own names resolved, each branch and each loop word adds one, and a value
+    this cannot read leaves the name as it is, which counts as a file of the repository. ``HOME`` and ``TMPDIR``
+    come from the environment. A part that is not known after a known folder (``/scratch/$i``) is left as written.
+    """
+
+    def __init__(self) -> None:
+        self._values: dict[str, list[str | None]] = {}
+        self._depth = 0  # of if, for, while and case blocks
+
+    def record(self, words: list[str], settles: bool) -> None:
+        while words and words[0] in _KEYWORDS | _CLOSERS:
+            self._depth += words[0] in _OPENERS
+            self._depth = max(0, self._depth - (words[0] in _CLOSERS))
+            words = words[1:]
+        if not words:
+            return
+        head = words[0]
+        if head in _OPENERS:
+            self._depth += 1
+            if head == "for" and len(words) > 2 and words[2] == "in":
+                plain = all(_plain(w.replace("$", "")) for w in words[3:])
+                self._values[words[1]] = [*words[3:]] if plain and len(words) > 3 else [None]
+                self._values[words[1]] = [
+                    v for w in self._values[words[1]] for v in (self._read(w) if w else [None])
+                ]
+                return
+        if head in ("export", "readonly", "declare", "typeset", "local"):
+            body = [w for w in words[1:] if not w.startswith("-")]
+        elif head in _SETTERS:
+            for word in words[1:]:
+                if _NAME.fullmatch(word):
+                    self._values[word] = [None]
+            return
+        elif all(_ASSIGNMENT.fullmatch(w) for w in words):
+            body = words
+        else:
+            return
+        for word in body:
+            name, eq, value = word.partition("=")
+            if not eq:
+                continue
+            found = self._read(value)
+            if not (
+                settles and self._depth == 0
+            ):  # it may not have run: what the name held before stays possible
+                found = [*self._values.get(name, []), *found]
+            self._values[name] = found[:_MAX_FORMS] if len(found) <= _MAX_FORMS else [None]
+
+    def _read(self, value: str) -> list[str | None]:
+        """The values of an assignment's right side; ``None`` for one whose folder is not known."""
+        return [
+            None if not v or v.startswith("$") or "`" in v or ".." in v else v
+            for v in self._expand(value)
+        ]
+
+    def _expand(self, text: str) -> list[str]:
+        """``text`` with each name replaced, once for every value it may hold; a name not known is left."""
+        done = [text]
+        for found in _VAR.finditer(text):
+            values = self._of(found.group(1) or found.group(2))
+            done = [d.replace(found.group(0), v or found.group(0), 1) for d in done for v in values]
+            if len(done) > _MAX_FORMS:
+                return [text]
+        return done
+
+    def _of(self, name: str) -> list[str | None]:
+        if name in self._values:
+            return self._values[name]
+        if name in ("HOME", "TMPDIR"):
+            return [os.environ.get(name) or None]
+        return [None]
+
+    def forms(self, words: list[str]) -> list[list[str]]:
+        """The command once per value of the names at the head of a word; [] when none of them is known."""
+        done = [words]
+        for at, word in enumerate(words):
+            if not word.startswith("$") or not _VAR.match(word):
+                continue
+            values = self._expand(word)
+            done = [[*d[:at], v, *d[at + 1 :]] for d in done for v in values]
+            if len(done) > _MAX_FORMS:
+                return []
+        return done if done != [words] else []
 
 
 def _restore(words: list[str]) -> list[str]:
@@ -866,19 +1018,19 @@ def _fed(feeding: list[list[str]], base: str | None, found: ShellAction) -> Shel
         head = posixpath.basename(words[0])
         if head in _PASSERS and (files := _passer_files(head, words[1:])):
             # a whole read through the pipe: the read rule of that file decides for a code name (core.search)
-            return replace(found, path=_join(base, _expand(files[0])), piped_read=True)
+            return _with(found, path=_join(base, _expand(files[0])), piped_read=True)
         if head in _PRODUCERS and (files := _producer_files(head, words[1:])):
-            return replace(found, path=_join(base, _expand(files[0])), piped_read=True)
+            return _with(found, path=_join(base, _expand(files[0])), piped_read=True)
         if head == "git" and (sub := _git_sub(words, base)) is not None:
             where, command, rest = sub
             shown = [a.partition(":")[2] for a in rest if ":" in a and not a.startswith("-")]
             if command in ("show", "cat-file") and shown and shown[0]:
-                return replace(
+                return _with(
                     found, path=_join(where, shown[0])
                 )  # git show REV:path: a search of that path
             blamed = [a for a in rest if not a.startswith("-")]
             if command in ("blame", "annotate") and blamed:
-                return replace(found, path=_join(where, blamed[-1]))
+                return _with(found, path=_join(where, blamed[-1]))
             if (
                 any(_PATCH.fullmatch(a) for a in rest)
                 or (
@@ -887,7 +1039,7 @@ def _fed(feeding: list[list[str]], base: str | None, found: ShellAction) -> Shel
                 )
                 or (command == "format-patch" and "--stdout" in rest)
             ):
-                return replace(found, path=where)  # patch text: a search of the project, as before
+                return _with(found, path=where)  # patch text: a search of the project, as before
         run, scope = None, None
         if head == "find":
             for flag in ("-exec", "-execdir"):

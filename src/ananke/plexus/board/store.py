@@ -19,13 +19,19 @@ import sqlite3
 import time
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
-from typing import Any
+
+from ananke.plexus.records import record
+
+TYPE_CHECKING = False  # true for a type checker (see ananke.plexus.records)
+if TYPE_CHECKING:
+    from typing import Any
 
 SCHEMA_VERSION = 1
 BUSY_TIMEOUT_MS = 2000
+# Hooks leave the WAL to grow (about 9 kB a call); the one that finds it past this size checkpoints as it closes.
+WAL_LIMIT_BYTES = 2 * 1024 * 1024
 DEFAULT_LEASE_SECONDS = 4 * 3600
 UNLOCK_SECONDS = 30 * 60
 TASK_STATES = ("planned", "claimed", "released", "handed_over")
@@ -123,7 +129,7 @@ class BoardError(Exception):
         self.message = message
 
 
-@dataclass(frozen=True)
+@record
 class Claim:
     path: str
     task_id: str
@@ -133,7 +139,7 @@ class Claim:
     worktree: str | None  # from the task the claim belongs to
 
 
-@dataclass(frozen=True)
+@record
 class ClaimResult:
     ok: bool
     claimed: tuple[str, ...]  # what this call holds now (empty when refused)
@@ -216,9 +222,10 @@ def _create_file(path: Path) -> None:
 class Board:
     """An open board. Use as a context manager, or call :meth:`close`."""
 
-    def __init__(self, path: Path, conn: sqlite3.Connection) -> None:
+    def __init__(self, path: Path, conn: sqlite3.Connection, *, brief: bool = False) -> None:
         self.path = path
         self._conn = conn
+        self._brief = brief  # a hook's connection: closing it does not checkpoint (see close)
 
     # ── opening ─────────────────────────────────────────────────────────────────────────────────
 
@@ -258,24 +265,24 @@ class Board:
         resolved = path.resolve()
         # not Path.as_uri(): on current Pythons it imports urllib.request (about 16 ms of a hook's start)
         uri_path = str(resolved).replace("%", "%25").replace("?", "%3f").replace("#", "%23")
-        conn = sqlite3.connect(
-            "file:" + uri_path + "?mode=rw",
-            uri=True,
-            timeout=BUSY_TIMEOUT_MS / 1000,
-            isolation_level=None,
-        )
+        uri = "file:" + uri_path + "?mode=rw"
+        brief = busy_timeout_ms < BUSY_TIMEOUT_MS and hasattr(sqlite3.Connection, "setconfig")
+        conn = _connect_alone(uri) if brief else None
+        if conn is None:
+            conn = sqlite3.connect(
+                uri, uri=True, timeout=BUSY_TIMEOUT_MS / 1000, isolation_level=None
+            )
         try:
-            if busy_timeout_ms < BUSY_TIMEOUT_MS and hasattr(conn, "setconfig"):
+            if brief:
                 # a hook's short-lived connection: closing it does not checkpoint and delete the WAL, which takes
                 # an exclusive lock that every hook opening the board then waits on (P16: up to seconds when many
-                # agents run at once). Commits still checkpoint passively; a longer-lived connection checkpoints.
-                with suppress(AttributeError, sqlite3.Error):
-                    conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+                # agents run at once). A longer-lived connection checkpoints, and so does close() past WAL_LIMIT.
+                _checkpoint_on_close(conn, False)
             conn.row_factory = sqlite3.Row
             conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
             _enable_wal(conn)
             conn.execute("PRAGMA synchronous = NORMAL")
-            board = cls(resolved, conn)
+            board = cls(resolved, conn, brief=brief)
             if board.user_version() != SCHEMA_VERSION or not board._session_tables_current():
                 board._migrate()  # no write lock on every open once the schema is current
             if busy_timeout_ms != BUSY_TIMEOUT_MS:
@@ -316,6 +323,11 @@ class Board:
         return "agent" in columns and has_refusals is not None
 
     def close(self) -> None:
+        if self._brief:
+            with suppress(OSError):
+                # hooks alone never reset the WAL: past the limit one of them checkpoints as it closes
+                if os.stat(f"{self.path}-wal").st_size > WAL_LIMIT_BYTES:
+                    _checkpoint_on_close(self._conn, True)
         self._conn.close()
 
     def __enter__(self) -> Board:
@@ -696,6 +708,39 @@ class Board:
             "SELECT target FROM refusals WHERE session = ? AND agent = ?", (session, agent)
         ).fetchone()
         return str(row[0]) if row else None
+
+
+def _checkpoint_on_close(conn: sqlite3.Connection, wanted: bool) -> None:
+    with suppress(AttributeError, sqlite3.Error):  # Python 3.11: SQLite's own way, always
+        conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, not wanted)  # type: ignore[attr-defined,unused-ignore]
+
+
+def _connect_alone(uri: str) -> sqlite3.Connection | None:
+    """A connection that has the board to itself for a hook's few milliseconds, or ``None`` when another connection
+    is open, or the database is new.
+
+    SQLite keeps the index of the WAL in a shared file, ``-shm``, and the first connection to a database truncates
+    the one left behind. On macOS that waits until the old pages are on the disk: 5 ms at rest, and on a busy
+    machine up to 2 s, past the guard's wall cap. In exclusive locking mode the index is in memory and the file is
+    not touched. When another connection is open this one cannot be alone, and need not be: the first has already
+    paid. A connection that arrives meanwhile waits on its busy timeout, which every opening sets to 2 s."""
+    conn = sqlite3.connect(uri, uri=True, timeout=0, isolation_level=None)
+    try:
+        _checkpoint_on_close(conn, False)
+        conn.execute("PRAGMA locking_mode = EXCLUSIVE")
+        if str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower() == "wal":
+            conn.execute("PRAGMA user_version").fetchone()  # takes the lock
+            conn.execute(
+                "PRAGMA wal_autocheckpoint = 0"
+            )  # no disk flush in a commit; see Board.close
+            return conn
+    except sqlite3.OperationalError:
+        pass
+    except BaseException:
+        conn.close()
+        raise
+    conn.close()
+    return None
 
 
 def _enable_wal(conn: sqlite3.Connection) -> None:

@@ -245,7 +245,8 @@ def _question_tool(
         listed = args.get("from")
         names = [str(n) for n in listed] if isinstance(listed, list) else None
         result = calls(root, _opt(args, "to"), names=names, from_file=_opt(args, "from_file"),
-                       from_class=_opt(args, "from_class"), path=path)  # fmt: skip
+                       from_class=_opt(args, "from_class"), path=path,
+                       from_constant=_opt(args, "from_constant"))  # fmt: skip
     else:
         depth = args.get("depth")
         result = questions.tests(

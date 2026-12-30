@@ -6,11 +6,14 @@ start in milliseconds) does not load the API layer and pydantic.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
-
 from ananke.plexus.version import __version__
 
+TYPE_CHECKING = (
+    False  # true for a type checker; typing itself is one more file at every start of the guard
+)
 if TYPE_CHECKING:
+    from typing import Any
+
     from ananke.plexus.api import Ananke
 
 __all__ = ["Ananke", "__version__"]

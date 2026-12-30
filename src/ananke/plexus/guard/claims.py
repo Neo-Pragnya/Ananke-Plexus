@@ -17,11 +17,15 @@ from __future__ import annotations
 
 import shlex
 from collections.abc import Iterable
-from dataclasses import dataclass
-from typing import Any
+
+from ananke.plexus.records import record
+
+TYPE_CHECKING = False  # true for a type checker (see ananke.plexus.records)
+if TYPE_CHECKING:
+    from typing import Any
 
 
-@dataclass(frozen=True)
+@record
 class Finding:
     """A path the asker may not change. ``holder`` is the live claim of another task, or ``None`` when the path is
     free but outside the asker's own task's claim."""
@@ -30,7 +34,7 @@ class Finding:
     holder: Any | None  # ananke.plexus.board.store.Claim
 
 
-@dataclass(frozen=True)
+@record
 class Verdict:
     task: str | None  # the asker's task, if it has one
     owned: tuple[str, ...]  # the paths that task claims (live)

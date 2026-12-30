@@ -176,12 +176,13 @@ TOOL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
     ),
     "ananke.context.calls": (
         "Yes or no per function: does its body call to (with the lines); from, from_file (one function per "
-        "line, optionally with its own call) or from_class; at most 200 functions.",
+        "line, optionally with its own call), from_constant (its rows: module, function, call) or from_class; at most 200 functions.",
         _obj(
             {
                 "to": _S,
                 "from": {"type": "array", "items": _S, "maxItems": 200},
                 "from_file": _S,
+                "from_constant": _S,
                 "from_class": _S,
                 "path": _S,
                 "rev": _S,

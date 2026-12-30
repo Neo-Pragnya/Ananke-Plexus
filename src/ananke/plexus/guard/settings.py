@@ -7,15 +7,19 @@ guard never fails because of its settings.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+
+from ananke.plexus.records import record
+
+TYPE_CHECKING = False  # true for a type checker (see ananke.plexus.records)
+if TYPE_CHECKING:
+    from typing import Any
 
 MODES = ("deny", "advise", "off")
 DEFAULT_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx", ".rs", ".go", ".java", ".sql")
 
 
-@dataclass(frozen=True)
+@record
 class Settings:
     read_limit: int = 200
     enforce: str = "deny"
