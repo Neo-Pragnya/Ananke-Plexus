@@ -402,8 +402,10 @@ def _finish(
     root: Path, lines: list[str], paths: Iterable[str], result: dict[str, Any]
 ) -> dict[str, Any]:
     """The result with its text, ending in the cost line."""
-    from ananke.plexus.context import estimate_tokens
+    from ananke.plexus.context import estimate_tokens, scope_note
 
+    if not result.get("found", True) and (note := scope_note(root)):
+        lines = [*lines, f"({note})"]
     body = "\n".join(lines) + "\n"
     for row in result.get("rows") or ():
         if (
@@ -1126,30 +1128,41 @@ _SQL_VERBS = ("SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE", "MERGE", "CREAT
 _EVIDENCE_CHARS = 120  # facts.TableUse.evidence is cut there
 
 
+def _sql_doubt(text: str, own: str, verb: str | None, column: str | None) -> str | None:
+    """ "" when a statement's evidence has the verb and names the column, None when it does not, else why it cannot
+    say (cut before the column, no verb first). ``own`` is the statement's verb when the evidence starts otherwise."""
+    first = own or text.split(" ", 1)[0].upper()
+    doubt = ""
+    if verb and first != verb:
+        if first in _SQL_VERBS:
+            return None
+        doubt = "the statement does not start with a verb"
+    if column and not re.search(rf"(?<![\w.]){re.escape(column)}(?!\w)", text, re.IGNORECASE):
+        if len(text) < _EVIDENCE_CHARS:
+            return None
+        doubt = doubt or f"the evidence is cut at {_EVIDENCE_CHARS} characters"
+    return doubt
+
+
 def _sql_filter(
-    rows: dict[tuple[str, ...], dict[str, Any]], verb: str | None, column: str | None
+    rows: dict[tuple[str, ...], dict[str, Any]],
+    uses: dict[tuple[str, ...], list[tuple[int, str, str]]],
+    verb: str | None,
+    column: str | None,
 ) -> int:
-    """Keep the rows whose SQL evidence has the verb and names the column; a row whose evidence cannot say (cut
-    before the column, no verb first) stays, marked ``cannot tell``. Returns how many were left out."""
+    """Keep the rows one of whose statements (``uses``: line, evidence, verb) passes :func:`_sql_doubt`, each shown
+    by the first that does; one that only cannot say is marked ``cannot tell``. Returns how many were left out."""
     out = 0
     for key, row in list(rows.items()):
-        text = str(row.get("evidence") or "")
-        first = text.split(" ", 1)[0].upper()
-        doubt = ""
-        if verb and first != verb:
-            if first in _SQL_VERBS:
-                rows.pop(key)
-                out += 1
-                continue
-            doubt = "the statement does not start with a verb"
-        if column and not re.search(rf"(?<![\w.]){re.escape(column)}(?!\w)", text, re.IGNORECASE):
-            if len(text) < _EVIDENCE_CHARS:
-                rows.pop(key)
-                out += 1
-                continue
-            doubt = doubt or f"the evidence is cut at {_EVIDENCE_CHARS} characters"
-        if doubt:
-            row["evidence"] = f"{text}  (cannot tell: {doubt})"
+        stated = uses.get(key) or [(row["line"], str(row.get("evidence") or ""), "")]
+        passed = [(d, line, text) for line, text, own in sorted(stated, key=lambda s: s[0])
+                  if (d := _sql_doubt(text, own, verb, column)) is not None]  # fmt: skip
+        if not passed:
+            rows.pop(key)
+            out += 1
+            continue
+        doubt, row["line"], text = min(passed, key=lambda p: bool(p[0]))
+        row["evidence"] = f"{text}  (cannot tell: {doubt})" if doubt else text
     return out
 
 
@@ -1180,15 +1193,16 @@ def _sql_file_uses(root: Path, names: list[str]) -> list[tuple[str, TableUse, st
         except Exception:  # noqa: S112 - the SQL reader failing loses this file's rows only
             continue
         lines = text.splitlines()
-        for ref in sql.refs:
+        for ref in [*sql.refs, *sql.made]:
             if ref.name.lower() in names:
                 said = (
                     " ".join(lines[ref.line].split())[:_EVIDENCE_CHARS]
                     if ref.line < len(lines)
                     else ""
                 )
-                mode = "writes" if ref.access == "write" else "reads"
-                out.append((rel, TableUse(ref.name, mode, "(SQL file)", ref.line + 1, said), ""))
+                mode = {"write": "writes", "create": "creates"}.get(ref.access, "reads")
+                use = TableUse(ref.name, mode, "(SQL file)", ref.line + 1, said, ref.verb)
+                out.append((rel, use, ""))
     return out
 
 
@@ -1211,7 +1225,9 @@ def _table_uses(index: Any, names: set[str] | None) -> list[tuple[str, TableUse,
                     if u.symbol != use.symbol
                 ]
                 for user_rel, user in users:
-                    via = TableUse(use.name, use.mode, user.symbol, user.line, use.evidence)
+                    via = TableUse(
+                        use.name, use.mode, user.symbol, user.line, use.evidence, use.verb
+                    )
                     found.append((user_rel, via, use.symbol))
                 if users:
                     continue
@@ -1267,7 +1283,7 @@ def table(
         found.append(
             (
                 rel,
-                TableUse(table_name, "writes", symbol, line, f"table named by parameter {param}"),
+                TableUse(table_name, "writes", symbol, line, f"table named by {param}"),
                 "",
             )
         )
@@ -1275,13 +1291,18 @@ def table(
         r"[A-Za-z_][\w.]*", query
     ):  # .sql files in any folder, read at question time
         found += _sql_file_uses(root, names or [query.lower()])
+    if verb != "CREATE":  # a table's definition is neither a read nor a write
+        found = [f for f in found if f[1].mode != "creates"]
     rows: dict[tuple[str, ...], dict[str, Any]] = {}
+    uses: dict[tuple[str, ...], list[tuple[int, str, str]]] = {}
     for rel, use, through in found:
         key = (
             rel,
             use.symbol,
             _side(rel, use.line),
         )  # each side of a merge conflict is its own row
+        said = use.evidence + (f" (through {through})" if through else "")
+        uses.setdefault(key, []).append((use.line, said, use.verb))
         row = rows.setdefault(
             key,
             {
@@ -1289,7 +1310,7 @@ def table(
                 "path": rel,
                 "line": use.line,
                 "modes": [],
-                "evidence": use.evidence + (f" (through {through})" if through else ""),
+                "evidence": said,
                 "test": is_test_path(rel),
             },
         )
@@ -1311,9 +1332,9 @@ def table(
             rows.setdefault(
                 (row["path"], row["symbol"]), {**row, "test": is_test_path(row["path"])}
             )
-    left_out = _sql_filter(rows, verb, column) if verb or column else 0
-    writers = sorted((r for r in rows.values() if "writes" in r["role"]), key=_row_order)
-    readers = sorted((r for r in rows.values() if "writes" not in r["role"]), key=_row_order)
+    left_out = _sql_filter(rows, uses, verb, column) if verb or column else 0
+    writers = sorted((r for r in rows.values() if r["role"] != "reads"), key=_row_order)
+    readers = sorted((r for r in rows.values() if r["role"] == "reads"), key=_row_order)
     ordered: list[dict[str, Any]] = []  # both sides early: a writer, a reader, a writer, ...
     if mode == "writes":
         ordered = list(writers)
@@ -1329,12 +1350,13 @@ def table(
     only = (
         "" if mode == "both" else f" (showing {'writers' if mode == 'writes' else 'readers'} only)"
     )
-    lines = [f"table {label}: {len(writers)} writing, {len(readers)} reading{only}"]
+    did = "creating or writing" if verb == "CREATE" else "writing"
+    lines = [f"table {label}: {len(writers)} {did}, {len(readers)} reading{only}"]
     asked = " ".join(filter(None, [verb, f"naming {column}" if column else None]))
     if verb or column:
         lines[0] += (
             f"; {asked}: {left_out} rows left out (another verb, or the column is not in the statement), "
-            f"from the SQL evidence kept per symbol (its first statement, at most {_EVIDENCE_CHARS} characters)"
+            f"from the SQL evidence kept for each statement (at most {_EVIDENCE_CHARS} characters)"
         )
     for row in shown:
         lines.append(

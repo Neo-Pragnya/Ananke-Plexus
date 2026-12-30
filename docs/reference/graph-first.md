@@ -407,7 +407,10 @@ or the variable of a loop over a literal collection (`for k in D`, `D.items()`, 
 `sorted(...)`); at most 8 names, then a count and, when they come from one constant, `context constant NAME`. A
 value that cannot be read (a parameter of the caller, a call result) is `cannot tell` with the call site; a table
 named by anything other than a parameter is `cannot tell, not a parameter`. `table NAME` lists such a writer as
-`writes  table named by parameter P`: only files where a SQL write is followed by a run-time part are parsed, and
+`writes  table named by parameter P`, and says so when the statement fixes a part of the name (P26):
+`; name partly fixed: stock{suffix}`. When a value of the run-time part cannot be read, the writer is listed for every
+NAME that fits the fixed part, marked `(cannot tell: the rest of the name is set at run time)`. Only files where a SQL
+write is followed by a run-time part, or by a name that ends in one, on the same line are parsed, and
 its callers are the graph's call edges; the rows of every table are kept in `param-tables.json` until any source
 file changes (P25, see the limits); `--check C` adds `calls C: yes
 (line N)`, `no`, or `by name (…)`, from the code of `calls`. At most 60 rows, then `... and N more`; works at
@@ -423,7 +426,9 @@ cannot be told and the classes disagree, the row stays `yes`, marked `by name (t
 that module file and the uses through them. A dotted name binds the file when its parts are the file's last path
 parts and the importing file lies under the folder left over: `import helper` and `from helper import x` from a test
 in `tests/` (the folder a test runner puts on the path), `from tests import helper`, `from . import helper`, or
-`pkg.mod` under a source folder. Another module with the same short name elsewhere is not this one. The first line
+`pkg.mod` under a source folder. Another module with the same short name elsewhere is not this one. A package at its import
+root (`src/pkg` in `system/src/pkg/mod.py`) binds `pkg.mod` in any file of the project, a test beside `src/` too (P26),
+unless a package of the same name lies at another root. The first line
 names the forms found and how many files import it. `callers NAME --path FILE`, when FILE binds NAME to a project
 module (a test helper) and a function or class of that name exists elsewhere, answers for the module and names the
 namesake (`also a function NAME in P, which FILE does not bind`); `callers NAME` ends with `NAME is also the name of
@@ -499,11 +504,14 @@ passing it, a last line says how many calls in how many files were looked at, an
 said. `--outside` applies; `--path` picks the definition.
 
 **Filtering a table by verb and column: `table T --verb VERB --column COL`.** The facts keep, per table, kind and
-symbol, the first SQL statement as evidence, cut at 120 characters; the filters read that and nothing else (no
-re-reading of the source). A row is left out when its statement starts with another verb of the closed list
-(`SELECT INSERT UPDATE DELETE REPLACE MERGE CREATE ALTER DROP`), or when the column is not in a statement shorter
-than the cut; it stays, marked `(cannot tell: …)`, when the statement starts with something else (`WITH`, an ORM
-row) or was cut before the column could appear. The first line counts the rows left out.
+symbol, every SQL statement as evidence, cut at 120 characters (P26; its first only, before); the filters read that and
+nothing else (no re-reading of the source). A row stays when one of its statements has the verb and names the column,
+and shows the first that does, with its line. It is left out when every statement has another verb of the closed list
+(`SELECT INSERT UPDATE DELETE REPLACE MERGE CREATE ALTER DROP`), or the column is not in a statement shorter
+than the cut; it stays, marked `(cannot tell: …)`, when no statement passes and one has no verb of its own (an ORM
+row, a table named by a parameter) or was cut before the column could appear. A statement behind `WITH` counts by its
+own verb. `--verb create` lists the code that holds the table's `CREATE TABLE` (`creates`); without it a definition is
+neither a read nor a write and is not listed. The first line counts the rows left out.
 
 **Literal roles at question time.** A plain string the facts index does not hold is labelled from its parent node:
 `conditional expression`, `compares`, `subscript key`, `default value`, `return value`, `match`, `set member`, `list
@@ -1203,10 +1211,21 @@ alone: 88 of 26,058 (the 1.5 s wall cap). With the CPU budget and no checkpoint 
   instances. `callers` lists calls through such a receiver as `possible call(s) through an object of unknown type
   (not resolved)` — never as edges — then other text mentions.
 - Not found is said, never shown as zero: `symbol` and `callers` find module constants (as `constant` does),
-  module-level values and nested functions (`outer.<locals>` source and uses inside the outer function); `outline`
+  module-level values and nested functions (`outer.<locals>` source and uses inside the outer function); `symbol`
+  lists definitions inside functions beside the graph's own, a method of a class written in a function as
+  `nested method Class.method (inside outer)` (P26); `outline`
   lists module constants; a name that is a table, a string, an attribute or from outside the repository gets the
   reason, the command that answers it and the count of unresolved mentions with the `git grep` that lists them.
   `callers` with no resolved caller says `no caller resolved by the code graph (not proof of none)`.
+- No Python source under the folder asked about is said too (P26), with the number of files looked at, the folders
+  they lie in and those not entered (links, hidden folders, dependencies): `there is no Python source under NAME/, so
+  this says nothing about the name`. The graph reads files git ignores and repositories inside the repository; the text
+  searches (`git grep`) do not, so an empty answer names those folders as `not searched as text`.
+- The source state that every kept answer is checked against (P26) also counts the source files of ignored folders and
+  of repositories inside this one (path, size, time), and works in a folder of the repository: before, a question asked
+  from `system/` of a repository could be answered from before the last edit of an uncommitted file. An ignored folder
+  with very many files is walked on each question, by the graph's own rules (hidden folders, `node_modules`,
+  `site-packages` and virtual environments are not entered).
 - `REG("key")(func)` is recorded as a registration (kind `call`); registrations through subscripts of a dict
   (`TABLE[key] = func` inside a function) and keys built at run time are not.
 - `literal` names constants that hold a string; strings in other places get their role at question time (§2.1)
@@ -1256,8 +1275,8 @@ alone: 88 of 26,058 (the 1.5 s wall cap). With the CPU budget and no checkpoint 
   only when the name has exactly one definition, and otherwise the filtered-out calls that pass arguments by
   position are counted in a line of their own (`N of the calls filtered out pass arguments by position, not
   matched …`).
-- `table --verb/--column` reads the evidence the facts keep: one statement per table, kind and symbol, cut at 120
-  characters; a second statement of the same kind in the same symbol is not seen.
+- `table --verb/--column` reads the evidence the facts keep, cut at 120 characters: a column named after the cut is
+  `cannot tell`.
 - An inverted pipe search is judged by its producers alone; a producer outside the guard's rules (`diff A B`) is
   allowed, as for any pipe search.
 - The guard's time budget is its own CPU time; the wall cap of 1.5 s is checked at fixed points and, on the main

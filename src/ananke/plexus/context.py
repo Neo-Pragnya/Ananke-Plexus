@@ -143,7 +143,7 @@ def _git(root: Path, *args: str) -> str | None:
         return tree.grep(args[1:])  # type: ignore[no-any-return]
     try:
         done = subprocess.run(  # noqa: S603 - fixed argv
-            ["git", "-C", str(root), *args],  # noqa: S607 - git from PATH, like the rest of the harness
+            ["git", "-C", str(root), "-c", "core.quotePath=false", *args],  # noqa: S607 - git from PATH, like the rest of the harness
             capture_output=True,
             timeout=30,
             check=False,
@@ -167,30 +167,78 @@ def _extractor_stamp() -> str:
     return _EXTRACTOR_STAMP
 
 
+def _git_status(root: Path) -> tuple[str | None, list[tuple[str, str]] | None]:
+    """The commit, and (status code, path relative to ``root``) of each file under ``root`` that differs from it.
+    ``!!`` is a folder or file git ignores, which the graph reads all the same; git names a repository inside this
+    one by its folder. A path is ``""`` when ``root`` itself lies in such a folder."""
+    base = _git(root, "rev-parse", "HEAD", "--show-prefix")
+    listed = _git(
+        root,
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--ignored=matching",
+        "--",
+        ".",
+    )
+    if base is None or listed is None:
+        return None, None
+    head, _, prefix = base.removesuffix("\n").partition("\n")
+    out, fields = [], iter(listed.split("\0"))
+    for item in fields:
+        paths = [item[3:]] if item else []
+        if item[:1] in "RC" and item:  # the name before the rename is a field of its own
+            paths.append(next(fields, ""))
+        # git counts paths from the repository's top, also when asked in a folder of it
+        out += [
+            (item[:2], "" if p.endswith("/") and prefix.startswith(p) else p.removeprefix(prefix))
+            for p in paths
+        ]
+    return head, out
+
+
+def _stamps(root: Path, base: Path) -> list[str]:
+    """Path, size and time of each source file the graph reads at or under ``base``, by the graph's own rules (no
+    hidden folder, dependencies or virtual environment)."""
+    from ananke.plexus.graph.javascript import JS_SUFFIXES
+    from ananke.plexus.graph.service import _SKIP_DIRS, _iter_project_files
+
+    if any(p.startswith(".") or p in _SKIP_DIRS for p in base.relative_to(root).parts):
+        return []
+    suffixes = (*SOURCE_SUFFIXES, *JS_SUFFIXES, ".ipynb")
+    files = _iter_project_files(base, suffixes) if base.is_dir() else [base]
+    out = []
+    for path in files:
+        if path.name.endswith(suffixes) and path.is_file():
+            info = path.stat()
+            out.append(f"{path.relative_to(root).as_posix()}:{info.st_size}:{info.st_mtime_ns}")
+    return out
+
+
 def source_state(root: Path) -> str:
-    """Changes whenever tracked or new files change: the commit, plus what's different from it, and the extractor."""
-    head = _git(root, "rev-parse", "HEAD")
-    changed = _git(root, "status", "--porcelain=v1", "--untracked-files=all")
+    """Changes whenever a file the graph reads changes: the commit, plus what's different from it (ignored folders and
+    repositories inside this one too), and the extractor."""
+    head, changed = _git_status(root)
     if head is None or changed is None:
-        stamps = sorted(
-            f"{p.relative_to(root).as_posix()}:{p.stat().st_mtime_ns}"
-            for p in root.rglob("*")
-            if p.is_file() and p.suffix in SOURCE_SUFFIXES and ".ananke" not in p.parts
-        )
-        material = "\n".join(stamps)
+        material = "\n".join(_stamps(root, root))
     else:
         # the same dirty file list can hide new edits, so dirty files count by content
         dirty = []
-        for line in changed.splitlines():
-            path = line[3:].strip().strip('"')
+        for code, path in changed:
             if path.startswith(".ananke/"):
                 continue
             target = root / path
-            if not target.is_file() and " -> " in path:  # a staged rename: "old -> new"
-                dirty.append(line)
-                target = root / path.rpartition(" -> ")[2].strip('"')
-            if not target.is_file():  # deleted: the commit alone would still show it
-                dirty.append(line)
+            if code == "!!":
+                dirty += _stamps(root, target)
+                continue
+            if (
+                target.is_dir()
+            ):  # a repository of its own: git names the folder, not what changed in it
+                dirty += [code + path, *_stamps(root, target)]
+                continue
+            if not target.is_file():  # deleted, or renamed: the commit alone would still show it
+                dirty.append(code + path)
                 continue
             info = target.stat()
             if info.st_size > 1_000_000:  # a big data file is only worth a stat on every question
@@ -611,12 +659,19 @@ def symbol(
             if bound := _through_alias(root, name, rel, "symbol"):
                 return bound
             raise
+    from ananke.plexus import lookup
+
+    inner = lookup.nested(
+        root, name, rel, graph, {(n.path, _int(n.metadata.get("line"))) for n in found}
+    )
     parts = list(split)
-    if len(found) > MAX_BODIES:
-        rows = "\n".join(f"{_where(n)} {n.kind} {n.name}" for n in found[:50])
-        more = f"\n... and {len(found) - 50} more" if len(found) > 50 else ""
-        text = f"{len(found)} symbols match {name}. Narrow it with --path, or Class.method:\n{rows}{more}\n"
-        return {"name": name, "matches": len(found), "text": text}
+    if len(found) + len(inner) > MAX_BODIES:
+        listed = [f"{_where(n)} {n.kind} {n.name}" for n in found]
+        listed += [lookup.heading(p) for p in inner]
+        rows = "\n".join(listed[:50])
+        more = f"\n... and {len(listed) - 50} more" if len(listed) > 50 else ""
+        text = f"{len(listed)} symbols match {name}. Narrow it with --path, or Class.method:\n{rows}{more}\n"
+        return {"name": name, "matches": len(listed), "text": text}
     for n in found:
         start, end = _int(n.metadata.get("line")), _int(n.metadata.get("end_line"))
         heading = f"{_where(n)}-{end} {n.kind} {n.name}"
@@ -636,7 +691,9 @@ def symbol(
             else ""
         )
         parts.append(f"{heading}\n" + "\n".join(body) + cut)
-    return {"name": name, "matches": len(found) + len(split), "text": "\n\n".join(parts) + "\n"}
+    parts += [f"{lookup.heading(p)}\n{_source_of(root, p.path, p.start, p.end)}" for p in inner]
+    matches = len(found) + len(split) + len(inner)
+    return {"name": name, "matches": matches, "text": "\n\n".join(parts) + "\n"}
 
 
 def source_text(root: Path, rel: str) -> str:
@@ -672,7 +729,37 @@ def _not_found(
     from ananke.plexus.lookup import hint
 
     where = f" in {rel}" if rel else ""
-    return ContextError("NOT_FOUND", f"no symbol named {name}{where}; {hint(root, name, graph)}")
+    said = "; ".join(filter(None, [hint(root, name, graph), scope_note(root)]))
+    return ContextError("NOT_FOUND", f"no symbol named {name}{where}; {said}")
+
+
+def scope_note(root: Path) -> str:
+    """What an empty answer has to say about where it looked: that there is no Python source under ``root`` at all
+    (with what was found instead), or that git leaves out folders whose text was not searched. "" when neither."""
+    from ananke.plexus.graph.service import _SKIP_DIRS, _iter_project_files
+
+    if REV_TREE.get() is not None:
+        return ""
+    if not _iter_project_files(root, (".py", ".ipynb")):
+        files = _iter_project_files(root, ("",))
+        top = sorted({p.relative_to(root).parts[0] for p in files})
+        away = sorted(p.name + (" (a link)" if p.is_symlink() else "") for p in root.iterdir() if p.is_dir()
+                      and (p.is_symlink() or p.name in _SKIP_DIRS or p.name.startswith(".")) and p.name != ".git")  # fmt: skip
+        return (
+            f"there is no Python source under {root.name}/, so this says nothing about the name: looked at "
+            f"{len(files)} files in {', '.join(top[:8]) or 'an empty folder'}{', ...' if len(top) > 8 else ''}"
+            + (f"; not entered: {', '.join(away[:8])}" if away else "")
+        )
+    unlisted = []
+    for code, path in _git_status(root)[1] or []:
+        if (code == "!!" or path.endswith("/")) and (stamps := _stamps(root, root / path)):
+            unlisted.append(f"{path or root.name + '/'} ({len(stamps)} source files)")
+    return (
+        f"not searched as text, because git ignores it or it is a repository of its own (its functions and calls "
+        f"are in the graph): {', '.join(unlisted[:5])}{', ...' if len(unlisted) > 5 else ''}"
+        if unlisted
+        else ""
+    )
 
 
 def _symbol_elsewhere(
@@ -800,9 +887,14 @@ def _callers_elsewhere(
             if start <= n <= end and n != place.start
         ]
         total += len(uses)
+        scope = "it is visible only there, so its uses are"
+        if place.kind == "nested method":  # an object of its class can be passed on
+            scope = (
+                "calls elsewhere through an object of its class are not resolved; its uses there:"
+            )
         rows += [
             f"{short} is a {place.kind} inside {place.outer or 'another definition'} ({place.path}:{place.start}); "
-            f"it is visible only there, so its uses are the {len(uses)} mentions inside "
+            f"{scope} the {len(uses)} mentions inside "
             f"{place.outer or 'it'} (by name, not resolved):",
             *uses[:MAX_MENTIONS],
         ]

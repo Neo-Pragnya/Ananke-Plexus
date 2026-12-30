@@ -248,6 +248,12 @@ def module_imports(root: Path, graph: GraphSnapshot, module: str, rel: str | Non
         )
     parts = module[:-3].removesuffix("/__init__").split("/")
     names = {".".join(parts[cut:]): "/".join(parts[:cut]) for cut in range(len(parts))}
+    # the package at its import root (``src/pkg``): any file of the project may import it by that name, a test beside
+    # ``src/`` too, unless a package of the same name lies at another root
+    roots = {p.removesuffix("/__init__.py") for p in paths if p.endswith("/__init__.py")}
+    roots = {p for p in roots if p.rpartition("/")[0] not in roots}
+    everywhere = {full for full, folder in names.items() if [r for r in roots if r.split("/")[-1] == full.split(".")[0]]
+                  == [f"{folder}/{full.split('.')[0]}".lstrip("/")]}  # fmt: skip
     files = (
         [rel]
         if rel
@@ -265,7 +271,7 @@ def module_imports(root: Path, graph: GraphSnapshot, module: str, rel: str | Non
         for full, group in _uses_by_group(root, files, parts[-1]).items()
         if full in names
         for site in group
-        if not names[full] or site[0].startswith(names[full] + "/")
+        if not names[full] or full in everywhere or site[0].startswith(names[full] + "/")
     ]
     bound = sorted({full for full, _ in sites})
     importers = {s[0] for _, s in sites if s[3] == "imported"}
@@ -280,7 +286,7 @@ def module_imports(root: Path, graph: GraphSnapshot, module: str, rel: str | Non
                 lines.append(f"... and {len(group) - limit} more")
     read = min(len(files), MAX_FILES)
     lines.append(f"(looked at: imports and uses in {rel or _s_files(read) + ' that mention ' + parts[-1]}, as "
-                 f"{', '.join(sorted(names))}; importlib and sys.path edits are not followed)")  # fmt: skip
+                 f"{', '.join(sorted(names))}; importlib, sys.path edits and names another module passes on are not followed)")  # fmt: skip
     return {"name": module, "resolved": 0, "source_uses": len(sites), "other_mentions": 0, "possible_calls": 0,
             "found": bool(sites), "outside_applied": True, "text": "\n".join(lines) + "\n"}  # fmt: skip
 

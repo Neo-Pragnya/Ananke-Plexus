@@ -234,6 +234,11 @@ class _Ref:
     schema: str | None
     access: str
     line: int
+    verb: str = ""  # the statement's own verb (INSERT for a table an INSERT ... SELECT reads)
+    start: int = (
+        0  # where the statement starts and ends in the text, when that holds several (a script)
+    )
+    end: int | None = None
 
 
 @dataclass
@@ -242,6 +247,7 @@ class _Sql:
 
     tables: list[_Table] = field(default_factory=list)
     refs: list[_Ref] = field(default_factory=list)
+    made: list[_Ref] = field(default_factory=list)  # the tables again, each with its statement
     columns: list[tuple[str, str, int]] = field(default_factory=list)
     joins: list[tuple[str, str, str, str, int]] = field(default_factory=list)
     computed: int = 0
@@ -395,6 +401,7 @@ class _Dml:
 
     def __init__(self, toks: list[_Tok], line_of: _LineOf, ctes: set[str], head_at: int) -> None:
         self.toks, self.line_of, self.ctes, self.head_at = toks, line_of, ctes, head_at
+        self.verb = tok.upper if (tok := _at(toks, head_at)) else ""
         self.refs: list[_Ref] = []
         self.aliases: dict[str, set[str]] = {}
         self.columns: list[tuple[str, str, int]] = []
@@ -430,7 +437,7 @@ class _Dml:
             return after, None
         real = low not in self.ctes and not _is_system_table(name, schema)
         if real:
-            self.refs.append(_Ref(name, schema, access, self.line_of(tok.pos)))
+            self.refs.append(_Ref(name, schema, access, self.line_of(tok.pos), self.verb))
             self.aliases.setdefault(low, set()).add(low)
         alias_at = after + 1 if _is(_at(toks, after), "AS") else after
         alias = _at(toks, alias_at)
@@ -869,7 +876,7 @@ def _create(toks: list[_Tok], head: int, line_of: _LineOf, sql: _Sql) -> None:
     if _is(next_tok, "AS"):  # CREATE TABLE ... AS SELECT
         if not temporary:
             sql.tables.append(table)
-            sql.refs.append(_Ref(name, schema, "write", line_of(toks[i].pos)))
+            sql.refs.append(_Ref(name, schema, "write", line_of(toks[i].pos), "CREATE"))
         rest = toks[after + 1 :]
         start = 0
         while _is(_at(rest, start), "("):
@@ -964,7 +971,15 @@ def _read_sql(text: str, *, trusted: bool) -> _Sql:
             or _is_batch_end(toks, i, line_of)
         ):
             if i > start:
+                refs, tables = len(sql.refs), len(sql.tables)
                 _statement(toks[start:i], line_of, sql, trusted)
+                made = [
+                    _Ref(t.name, t.schema, "create", t.line, "CREATE") for t in sql.tables[tables:]
+                ]
+                for ref in [*sql.refs[refs:], *made]:
+                    ref.start = toks[start].pos if start else 0
+                    ref.end = toks[i].pos if i < len(toks) - 1 else None
+                sql.made += made
             start = i + 1
     if sql.temporary:
         sql.refs = [r for r in sql.refs if r.name.lower() not in sql.temporary]

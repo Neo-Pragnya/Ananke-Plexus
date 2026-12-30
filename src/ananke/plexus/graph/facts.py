@@ -22,7 +22,8 @@ _SPEC = "docs/reference/graph-first.md"
 
 # Bump when ``extract`` changes what it produces; it is part of the fragment cache's extractor stamp (§1.1).
 # "3": a constant carries its entries (key, value text) and a note when it is not a literal.
-FACTS_VERSION = "3"
+# "4": every SQL statement of a symbol is kept (it was its first per table and mode), with its verb; CREATE TABLE too.
+FACTS_VERSION = "4"
 
 # ``LiteralUse.role``: "raises" | "compares" | "keyword:<name>" | "dict:<key>" | "decorator" | "match" | "argument"
 LITERAL_ROLES = ("raises", "compares", "keyword", "dict", "decorator", "match", "argument")
@@ -100,10 +101,13 @@ class TableUse:
     """A SQL table read or written by a symbol (from ``intel.data_model``)."""
 
     name: str
-    mode: str  # "reads" | "writes"
+    mode: str  # "reads" | "writes" | "creates" (CREATE TABLE)
     symbol: str
     line: int
     evidence: str = ""  # short text, e.g. "SELECT ... FROM items"
+    verb: str = (
+        ""  # the statement's verb, when the evidence does not start with it (WITH ..., a script)
+    )
 
 
 @dataclass(frozen=True)
@@ -371,7 +375,7 @@ class _Reader:
         self.uses: dict[tuple[str, str], ConstantUse] = {}
         self.imports: dict[tuple[str, str], ConstantUse] = {}
         self.configs: dict[tuple[str, str], ConfigRead] = {}
-        self.tables: dict[tuple[str, str, str], TableUse] = {}
+        self.tables: dict[tuple[str, ...], TableUse] = {}
         self.registrations: list[Registration] = []
         self.strings: dict[str, str] = {}  # module-level ``name = "text"``
         self.class_strings: dict[str, dict[str, str]] = {}  # class -> attribute -> text
@@ -766,15 +770,17 @@ class _Reader:
             sql = data_model._read_sql(text, trusted=trusted)
         except Exception:  # the SQL reader failing loses this string's tables only
             return
-        evidence = " ".join(text.replace(data_model.DYNAMIC, "{...}").split())[:120]
-        for ref in sql.refs:
+        for ref in [*sql.refs, *sql.made]:
+            said = text[ref.start : ref.end].replace(data_model.DYNAMIC, "{...}")
+            evidence = " ".join(said.split())[:120]
             name = ref.name
             if not 0 < len(name) <= MAX_LITERAL_CHARS:
                 continue
-            mode = "writes" if ref.access == "write" else "reads"
+            mode = {"write": "writes", "create": "creates"}.get(ref.access, "reads")
             at = line if by_name else line + ref.line
+            verb = "" if evidence.split(" ", 1)[0].upper() == ref.verb else ref.verb
             self._keep(
                 self.tables,
-                (name.lower(), mode, symbol),
-                TableUse(name, mode, symbol, at, evidence),
+                (name.lower(), mode, symbol, verb, evidence),
+                TableUse(name, mode, symbol, at, evidence, verb),
             )

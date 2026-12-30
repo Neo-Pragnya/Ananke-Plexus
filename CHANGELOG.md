@@ -230,6 +230,14 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
     call in the repository measured for P24 is about 0.6 s instead of 1.2 s, as before P23.
   - P25: a deleted or renamed file counts as a change for every kept answer (`graph.json`, `facts.json`, the map): an
     uncommitted deletion used to leave the answers of the commit in place.
+  - P26: `context table T --verb V --column C` looks at every SQL statement of a symbol, not its first, also behind `WITH`
+    and inside a script; `--verb create` names the code that holds the `CREATE TABLE`; a writer whose table name is
+    partly fixed (`DELETE FROM stock{suffix}`) is listed with the part that is fixed.
+  - P26: `context symbol NAME` also lists definitions inside functions, methods of classes written there included;
+    `callers src/pkg/mod.py` finds the importers outside `src/`, tests too.
+  - P26: kept answers follow edits in folders git ignores, in repositories inside the repository, in files with names
+    outside ASCII, and when asked from a folder of the repository (they could be from before the edit); an answer that
+    found no Python source at all says so, with what was looked at.
   - `literal` labels strings used as code that the facts index does not hold (conditional expression, subscript
     key, default value, return value, set/list member, dict key/value, …; anything else `string`); for words, or
     when nothing is found, it names the document search the guard allows (comments and documents are not indexed).

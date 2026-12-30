@@ -150,8 +150,8 @@ def test_entries_follow_an_edit_and_a_revision(tmp_path: Path) -> None:
 
 
 def test_facts_of_an_older_version_are_read_again(tmp_path: Path) -> None:
-    """The stored form changed (FACTS_VERSION 3): facts kept by an older Ananke are never served."""
-    assert FACTS_VERSION == "3"
+    """The stored form changed (FACTS_VERSION 4): facts kept by an older Ananke are never served."""
+    assert FACTS_VERSION == "4"
     repo = make_repo(tmp_path / "r", {"pkg/kinds.py": KINDS})
     questions.constant(repo, "SHELVES")
     path = repo / ".ananke" / "context" / "facts.json"

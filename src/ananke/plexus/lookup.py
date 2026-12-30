@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import re
 import warnings
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -114,19 +115,24 @@ def module_level(root: Path, name: str, rel: str | None) -> list[Place]:
     return found
 
 
-def nested(root: Path, name: str, rel: str | None, graph: GraphSnapshot) -> list[Place]:
-    """Functions and classes defined inside another definition (the graph keeps them as part of the outer one)."""
+def nested(root: Path, name: str, rel: str | None, graph: GraphSnapshot,
+           known: Collection[tuple[str, int]] = ()) -> list[Place]:  # fmt: skip
+    """Functions, classes and methods of classes defined inside another definition (the graph keeps them as part of
+    the outer one). ``Class.method`` and ``outer.inner`` name one by what holds it. ``known``: (path, line) of the
+    definitions the graph has already; a file with no other one is not parsed."""
     module, short = _split(name)
     pattern = f"^[[:space:]]+(async[[:space:]]+)?(def|class)[[:space:]]+{short}[^A-Za-z0-9_]"
     scope = [rel] if rel else ["*.py"]
     hits = _hits(_git(root, "grep", "-n", "-I", "--untracked", "-E", "-e", pattern, "--", *scope))
     found: list[Place] = []
-    for path in sorted({p for p, _, _ in hits if p.endswith(".py") and in_module(p, module)}):
+    for path in sorted({p for p, line, _ in hits if p.endswith(".py") and (p, line) not in known}):
         if len(found) >= MAX_PLACES:
             break
         tree = _tree(root, path)
         if tree is None:
             continue
+        holder = {id(m): item for item in ast.walk(tree) if isinstance(item, (*_DEFS, ast.ClassDef))
+                  for m in item.body}  # fmt: skip
         symbols = [
             n for n in graph.nodes if n.path == path and n.kind in ("function", "method", "class")
         ]
@@ -137,11 +143,20 @@ def nested(root: Path, name: str, rel: str | None, graph: GraphSnapshot) -> list
                 isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
                 and node.name == short
                 and id(node) not in top
+                and (path, node.lineno) not in known
             ):
+                held = holder.get(id(node))
+                if not (in_module(path, module) or (held is not None and [held.name] == module)):
+                    continue
                 outer = _enclosing(symbols, node.lineno)
-                kind = "nested class" if isinstance(node, ast.ClassDef) else "nested function"
+                kind, label = (
+                    "nested class" if isinstance(node, ast.ClassDef) else "nested function",
+                    short,
+                )
+                if isinstance(held, ast.ClassDef) and isinstance(node, _DEFS):
+                    kind, label = "nested method", f"{held.name}.{short}"
                 end = getattr(node, "end_lineno", None) or node.lineno
-                found.append(Place(path, node.lineno, end, kind, short, outer))
+                found.append(Place(path, node.lineno, end, kind, label, outer))
     return found
 
 

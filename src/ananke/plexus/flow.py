@@ -1232,12 +1232,16 @@ def _param_tables(root: Path, graph: Any, t: _Target, into: dict[str, str] | Non
                   memo: list[Any] | None = None) -> list[str]:  # fmt: skip
     """ "(table named by parameter P: values — from N call sites; M cannot tell: where)" for each SQL write whose
     table name is built from a parameter of ``t`` (directly, or through a lookup in a literal list or dict); ``into``
-    gets each table name read and its parameter."""
+    gets each table name read and its parameter; and, when some value cannot be read, the name as the statement
+    writes it (``stock{...}``) if part of it is fixed."""
     params = {a.arg for a in (*t.fn.args.posonlyargs, *t.fn.args.args, *t.fn.args.kwonlyargs)}
     memo = [] if memo is None else memo
     out: list[str] = []
     for name, part in _run_time_writes(t.fn):
         expr, table = part, None
+        head, _, tail = _MARK.split(name, maxsplit=1)
+        fixed = f"{head}{{{shapes._one(part)}}}{tail}" if re.search("[A-Za-z]", head + tail) else ""
+        partly = f"name partly fixed: {fixed}"
         if isinstance(expr, ast.Name) and expr.id not in params:
             bound = [n.value for n in ast.walk(t.fn) if isinstance(n, ast.Assign) and len(n.targets) == 1
                      and isinstance(n.targets[0], ast.Name) and n.targets[0].id == expr.id]  # fmt: skip
@@ -1250,6 +1254,8 @@ def _param_tables(root: Path, graph: Any, t: _Target, into: dict[str, str] | Non
         if not (isinstance(expr, ast.Name) and expr.id in params):
             why = f"(table named by {shapes._one(part)}: cannot tell, not a parameter)"
             out += [why] if why not in out else []
+            if into is not None and fixed:
+                into[f"{head}{{...}}{tail}"] = f"{shapes._one(part)}, not a parameter; {partly}"
             continue
         found: list[str] = []
         unread: list[str] = []
@@ -1264,7 +1270,6 @@ def _param_tables(root: Path, graph: Any, t: _Target, into: dict[str, str] | Non
             if got is not None and table is not None:
                 got = [table.get(v) if isinstance(table, dict) else table[v]
                        if isinstance(v, int) and -len(table) <= v < len(table) else None for v in got]  # fmt: skip
-            head, _, tail = _MARK.split(name, maxsplit=1)
             names = [head + v + tail for v in got if isinstance(v, str)] if got else []
             if got is None or len(names) != len(got):
                 unread.append(f"{s.path}:{s.line}")
@@ -1272,7 +1277,10 @@ def _param_tables(root: Path, graph: Any, t: _Target, into: dict[str, str] | Non
             found += [n for n in names if n not in found]
             source |= {origin} - {""}
         if into is not None:
-            into.update({n: expr.id for n in found if n not in into})
+            note = f"parameter {expr.id}" + (f"; {partly}" if fixed else "")
+            into.update({n: note for n in found if n not in into})
+            if fixed and (unread or not sites):
+                into[f"{head}{{...}}{tail}"] = note
         if not sites:
             out.append(f"(table named by parameter {expr.id}: no resolved call site)")
             continue
@@ -1301,8 +1309,9 @@ def _code_stamp() -> str:
 
 
 def param_writers(root: Path, index: Any, wanted: set[str]) -> list[tuple[str, str, int, str, str]]:
-    """(path, symbol, line, table, parameter) of each function whose SQL names its table through a parameter that a
-    caller fills with one of the wanted names. The rows of every table are kept in ``.ananke/context`` under the
+    """(path, symbol, line, table, what names it) of each function whose SQL names its table through a parameter that a
+    caller fills with one of the wanted names; or, where no value can be read, whose partly fixed table name
+    (``stock{...}``) one of them fits: that row cannot tell which table it is, and says so. The rows of every table are kept in ``.ananke/context`` under the
     source state the facts index was read at, so any changed file means they are read again; at a revision they are
     read from its blobs and kept nowhere."""
     from ananke.plexus import context
@@ -1319,7 +1328,16 @@ def param_writers(root: Path, index: Any, wanted: set[str]) -> list[tuple[str, s
         if kept_here and context.source_state(root) == index.state:
             body = {"source_state": index.state, "code": code, "rows": rows}
             context._write_cache(root, PARAM_TABLES_FILE, body)
-    return [r for r in rows if r[3].lower() in wanted]
+    sure = [r for r in rows if r[3].lower() in wanted]
+    doubt = "  (cannot tell: the rest of the name is set at run time)"
+    return sure + [(*r[:4], r[4] + doubt) for r in rows if "{...}" in r[3] and _fits(r[3], wanted)]
+
+
+def _fits(partly: str, wanted: set[str]) -> bool:
+    head, _, tail = partly.lower().partition("{...}")
+    return any(
+        len(w) >= len(head + tail) and w.startswith(head) and w.endswith(tail) for w in wanted
+    )
 
 
 def _kept_rows(raw: Any) -> list[tuple[str, str, int, str, str]] | None:
@@ -1334,9 +1352,9 @@ def _kept_rows(raw: Any) -> list[tuple[str, str, int, str, str]] | None:
 
 def _all_param_writers(root: Path, index: Any) -> list[tuple[str, str, int, str, str]]:
     """The rows of :func:`param_writers` for every table. Only files where a SQL write is followed by a run-time part
-    (``DELETE FROM {t}``, ``INTO " + t``) are parsed, each once; the graph is read only when one has such a write."""
+    (``DELETE FROM {t}``, ``INTO " + t``), or by a name that ends in one (``stock{t}``), are parsed, each once; the graph is read only when one has such a write."""
     verbs = r"(into|update|delete[[:space:]]+from)[[:space:]]+"
-    pattern = verbs + r"""(["`[]?\{|["'][[:space:]]*\+)"""
+    pattern = verbs + r"""["`[]?[[:alnum:]_.]*(\{|["'][[:space:]]*\+)"""
     listed = lookup._git(root, "grep", "-l", "-i", "-E", "-e", pattern, "--untracked", "--", "*.py")
     writers = [(rel, fn) for rel in sorted(set(listed.splitlines()))[:MAX_FROM]
                if (tree := lookup._tree(root, rel)) for fn in ast.walk(tree)
