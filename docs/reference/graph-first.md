@@ -385,6 +385,7 @@ order replaces counts only when that class calls it (`super().light()`, `super(C
 `Unit.light(self)`), and the value is stored on a subclass's instances only when the storing method runs there. `also
 set at` names assignments in these classes too, with the path when it is another file. What cannot be followed is
 said, at most three names a row and then a count:
+
 - `(cannot tell: not a class in the graph, so what it reads, sets or replaces is not followed: outside.kit.Timer, a
   base of ShowOven (bakery/kinds.py:38))` for a base outside the project, made at run time or otherwise not resolved;
 - `(cannot tell: a base written Oven that the graph does not resolve, so the class is not followed: ...)` for a class
