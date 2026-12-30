@@ -114,6 +114,7 @@ _ANANKE_VALUED = frozenset(
     {
         "--project", "--target", "--ran", "--wanted", "--fallback", "--expect", "--path", "--budget",
         "--seed", "--depth", "-o", "--out", "--by", "--since", "--top", "--rev", "--against", "--kind",
+        "--base", "--head", "--only",
     }
 )  # fmt: skip
 _HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
@@ -142,6 +143,14 @@ class ShellAction:
     filters: tuple[str, ...] = ()
     # a search reading the whole file ``path`` through a pipe (``cat F | grep NAME``): a code name follows the read rule
     piped_read: bool = False
+    # a ranged read's first and last line (``None``: to the end of the file), when the command says both
+    lines: tuple[int, int | None] | None = None
+    asked: tuple[str, ...] = ()  # the names or files an ``ananke context`` command asks about
+    file: str | None = None  # its ``--path``
+    commit: str = ""  # its ``--rev``
+    pair: tuple[str, str] | None = None  # ``changed``: --base and --head ("": the working tree)
+    # a text diff the line shows: (folder, "diff" or "show", lines shown when cut by head/tail or "", its arguments)
+    diff: tuple[str, ...] | None = None
 
 
 _OTHER = ShellAction("other")
@@ -163,7 +172,18 @@ def patch_paths(command: str) -> list[str]:
 
 
 def classify(command: str) -> ShellAction:
-    """Classify one shell command line (the first command of a pipeline or ``&&`` chain that matters)."""
+    """Classify one shell command line: the first command of a pipeline or ``&&`` chain that matters, and beside it
+    the first text diff (``git diff``, ``git show``) the line shows, wherever it stands."""
+    diffs: list[tuple[str, ...]] = []
+    found = _classify(command, diffs)
+    if not diffs:
+        return found
+    if found.action == "other":
+        return ShellAction("diff", path=diffs[0][0] or None, diff=diffs[0])
+    return _with(found, diff=diffs[0])
+
+
+def _classify(command: str, diffs: list[tuple[str, ...]]) -> ShellAction:
     if not command or not command.strip():
         return _OTHER
     if command.lstrip().startswith("apply_patch"):
@@ -180,6 +200,7 @@ def classify(command: str) -> ShellAction:
     writes: list[str] = []  # files written, once one was named through a variable of ``places``
     segments = _segments(tokens)
     feeding: list[list[str]] = []  # the earlier commands of the pipeline the current one reads from
+    first: ShellAction | None = None  # what the line is; the rest is then read for a text diff only
     for index, (raw_words, piped_into, settles) in enumerate(segments):
         if not (index and segments[index - 1][1]):
             feeding = []
@@ -191,7 +212,7 @@ def classify(command: str) -> ShellAction:
             continue
         if words[0] in ("cd", "pushd"):
             if len(words) < 2 or words[1] == "-" or not _plain(words[1]):
-                return _OTHER  # cd to something we would only guess at
+                return first or _OTHER  # cd to something we would only guess at
             base = _join(base, _expand(words[1]))
             continue
         nxt = (
@@ -199,6 +220,10 @@ def classify(command: str) -> ShellAction:
             if piped_into and index + 1 < len(segments)
             else None
         )
+        if posixpath.basename(words[0]) == "git" and (shown := _text_diff(words, base, nxt)):
+            diffs.append(shown)
+        if first is not None:
+            continue
         prev = (
             _restore(_strip_prefix(_substitute(segments[index - 1][0], names)))
             if index and segments[index - 1][1]
@@ -208,7 +233,8 @@ def classify(command: str) -> ShellAction:
         if found.action == "edit":
             forms = places.forms(_substitute(raw_words, names))
             if not forms and not writes:
-                return found
+                first = found
+                continue
             for form in forms or [raw_words]:
                 file = _classify_words(
                     _restore(_strip_prefix(_substitute(form, names))), base, nxt, prev, feeding
@@ -216,8 +242,11 @@ def classify(command: str) -> ShellAction:
                 if file.action == "edit" and file.path and file.path not in writes:
                     writes.append(file.path)
         elif found.action != "other" and not writes:
-            return found
+            first = found
+            continue
         feeding.append(words)
+    if first is not None:
+        return first
     if writes:
         return ShellAction("edit", path=writes[0], more_paths=tuple(writes[1:]))
     return _OTHER
@@ -620,7 +649,7 @@ def _ananke(words: list[str], base: str | None) -> ShellAction | None:
     if len(rest) < 2 or rest[0] != "context":
         return None
     command, args = rest[1], rest[2:]
-    project, positional, target, other_commit = _ananke_args(args)
+    project, positional, target, other_commit, values = _ananke_args(args)
     where = _join(base, _expand(project)) if project else base
     if command == "miss":
         question = positional[0] if positional else ""
@@ -629,14 +658,17 @@ def _ananke(words: list[str], base: str | None) -> ShellAction | None:
         return ShellAction("miss", path=where, target=target)
     if command not in GRAPH_COMMANDS:
         return _OTHER
+    pair = (values["--base"], values.get("--head", "")) if values.get("--base") else None
+    named = ShellAction("graph", path=where, graph_command=command, asked=tuple(positional),
+                        file=values.get("--path"), commit=values.get("--rev", ""), pair=pair)  # fmt: skip
     if command == "outline" and positional and not other_commit:  # --rev: not the file on disk
-        return ShellAction(
-            "graph", path=_join(where, _expand(positional[0])), graph_command=command
-        )
-    return ShellAction("graph", path=where, graph_command=command)
+        return _with(named, path=_join(where, _expand(positional[0])))
+    return named
 
 
-def _ananke_args(args: list[str]) -> tuple[str | None, list[str], str | None, bool]:
+def _ananke_args(
+    args: list[str],
+) -> tuple[str | None, list[str], str | None, bool, dict[str, str]]:
     values: dict[str, str] = {}
     positional: list[str] = []
     i = 0
@@ -655,7 +687,7 @@ def _ananke_args(args: list[str]) -> tuple[str | None, list[str], str | None, bo
             positional.append(arg)
             i += 1
     other = "--rev" in values or "--against" in values  # another commit's file, not the one on disk
-    return values.get("--project"), positional, values.get("--target"), other
+    return values.get("--project"), positional, values.get("--target"), other, values
 
 
 def _git_sub(words: list[str], base: str | None) -> tuple[str | None, str, list[str]] | None:
@@ -680,6 +712,29 @@ def _git(words: list[str], base: str | None) -> ShellAction | None:
     if found is not None and found[1] == "grep":
         return _search("git-grep", found[2], found[0])
     return None
+
+
+def _text_diff(words: list[str], base: str | None, nxt: list[str] | None) -> tuple[str, ...] | None:
+    """The text diff this ``git`` command shows (``ShellAction.diff``), or None: another subcommand, only counts or
+    names, a diff written to a file or piped into a search or a counter, or a word the shell still has to expand."""
+    kept, written = _split_redirects(words)
+    if written or (found := _git_sub(kept, base)) is None or found[1] not in ("diff", "show"):
+        return None
+    where, command, rest = found
+    if not all(_plain(w) for w in rest) or (
+        any(a.partition("=")[0] in _NO_PATCH for a in rest)
+        and not any(_PATCH.fullmatch(a) for a in rest)
+    ):
+        return None
+    shown = ""
+    if nxt:
+        head = posixpath.basename(nxt[0])
+        if head in _RANGED_AFTER:
+            span = _head_tail(head, nxt[1:], None).span
+            shown = "" if span is None else str(span)
+        elif head not in _READERS:
+            return None
+    return (where or "", command, shown, *rest)
 
 
 def _reader(
@@ -714,6 +769,9 @@ def _reader(
         if (nhead == "sed" and "-n" in nxt) or (
             nhead in ("awk", "gawk") and any(_NR.search(w) for w in nxt[1:])
         ):
+            piped = _sed([*nxt[1:], path], None) if nhead == "sed" and path else None
+            if piped is not None and piped.action == "ranged_read":
+                return ShellAction("ranged_read", path=path, lines=piped.lines)
             return ShellAction("ranged_read", path=path)
         if nhead in _SEARCHERS:
             return None  # the search after it decides (``_fed``): the read rule for a code name, else a text search
@@ -734,6 +792,8 @@ def _sed(args: list[str], base: str | None) -> ShellAction | None:
         return None
     path = _join(base, operands[-1])
     span = 0
+    starts: list[int] = []
+    ends: list[int] = []
     for match in found:
         first, last = match.group(1), match.group(3) or match.group(1)
         if first == "$":
@@ -743,10 +803,13 @@ def _sed(args: list[str], base: str | None) -> ShellAction | None:
             return (
                 ShellAction("read", path=path)
                 if int(first) <= 1
-                else ShellAction("ranged_read", path=path)
+                else ShellAction("ranged_read", path=path, lines=(int(first), None))
             )
         span += max(0, int(last) - int(first) + 1)
-    return ShellAction("ranged_read", path=path, span=span)
+        starts.append(int(first))
+        ends.append(int(last))
+    lines = (min(starts), max(ends)) if len(starts) == len(found) else None
+    return ShellAction("ranged_read", path=path, span=span, lines=lines)
 
 
 def _awk(args: list[str], base: str | None) -> ShellAction | None:
@@ -787,11 +850,14 @@ def _head_tail(head: str, args: list[str], path: str | None) -> ShellAction:
     sign, number = found.group(1), int(found.group(2))
     if head == "tail" and sign == "+":
         return (
-            ShellAction("read", path=path) if number <= 1 else ShellAction("ranged_read", path=path)
+            ShellAction("read", path=path)
+            if number <= 1
+            else ShellAction("ranged_read", path=path, lines=(number, None))
         )
     if head == "head" and sign == "-":
         return ShellAction("read", path=path)
-    return ShellAction("ranged_read", path=path, span=number)
+    lines = (1, number) if head == "head" else None  # tail: where it starts depends on the file
+    return ShellAction("ranged_read", path=path, span=number, lines=lines)
 
 
 def _last_operand(args: list[str], *, takes_value: set[str]) -> str | None:

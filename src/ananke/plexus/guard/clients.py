@@ -129,6 +129,30 @@ def _kind(tool: str) -> str:
     return "other"
 
 
+def _whole_number(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    return int(value) if isinstance(value, str) and value.strip().isdigit() else None
+
+
+def _lines(args: Mapping[str, Any]) -> tuple[int, int | None] | None:
+    """The first and last line of a read tool's range (``None``: to the end), or None for a form not known here."""
+    view = _get(args, "view_range", "viewRange", "line_range", "lineRange")
+    if isinstance(view, list) and len(view) == 2:
+        first, last = _whole_number(view[0]), _whole_number(view[1])
+        return None if first is None or last is None else (first, last if last > 0 else None)
+    first = _whole_number(_get(args, "start_line", "startLine"))
+    if first is not None:
+        return (first, _whole_number(_get(args, "end_line", "endLine")))
+    first, count = _whole_number(args.get("offset")), _whole_number(args.get("limit"))
+    if first is None and count is None:
+        return None
+    first = max(1, first or 1)
+    return (first, None if count is None else first + count - 1)
+
+
 def _event(client: str, tool: str, args: Mapping[str, Any], *, cwd: str, session: str, agent: str,
            raw: Mapping[str, Any], kind: str | None = None) -> GuardEvent:  # fmt: skip
     base: dict[str, Any] = {
@@ -143,7 +167,8 @@ def _event(client: str, tool: str, args: Mapping[str, Any], *, cwd: str, session
     path = _text(_get(args, *_PATH_KEYS)) or None
     if kind == "read":
         ranged = any(args.get(key) not in (None, "", []) for key in _RANGE_KEYS)
-        return GuardEvent(action="ranged_read" if ranged else "read", path=path, **base)
+        return GuardEvent(action="ranged_read" if ranged else "read", path=path,
+                          lines=_lines(args) if ranged else None, **base)  # fmt: skip
     if kind == "search":
         globs = [_text(args.get(key)) for key in _FILTER_KEYS]
         kind_of = _text(args.get("type"))
@@ -156,7 +181,9 @@ def _event(client: str, tool: str, args: Mapping[str, Any], *, cwd: str, session
         return GuardEvent(action=found.action, path=found.path, pattern=found.pattern, command=command,
                           graph_command=found.graph_command, target=found.target, span=found.span,
                           more_paths=found.more_paths, filters=found.filters,
-                          piped_read=found.piped_read, **base)  # fmt: skip
+                          piped_read=found.piped_read, lines=found.lines, asked=found.asked,
+                          file=found.file, commit=found.commit, pair=found.pair, diff=found.diff,
+                          **base)  # fmt: skip
     if kind == "edit":
         text = next((v for v in args.values() if isinstance(v, str) and "*** " in v), "")
         if not path and text:
@@ -174,8 +201,18 @@ def _event(client: str, tool: str, args: Mapping[str, Any], *, cwd: str, session
         from ananke.plexus.guard.shell import GRAPH_COMMANDS
 
         if command in GRAPH_COMMANDS:
-            outline_path = path if command == "outline" else None
-            return GuardEvent(action="graph", graph_command=command, path=outline_path, **base)
+            commit = _text(args.get("rev"))
+            outline_path = path if command == "outline" and not commit else None
+            asked = tuple(
+                a for a in (_text(args.get(k)) for k in ("name", "target", "symbol")) if a
+            )
+            if command == "outline" and path:
+                asked = (path,)
+            base_rev = _text(args.get("base"))
+            pair = (base_rev, _text(args.get("head"))) if base_rev else None
+            return GuardEvent(action="graph", graph_command=command, path=outline_path, asked=asked,
+                              file=path if command != "outline" else None, commit=commit, pair=pair,
+                              **base)  # fmt: skip
     return GuardEvent(action="other", **base)
 
 

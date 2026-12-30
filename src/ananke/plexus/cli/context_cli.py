@@ -805,6 +805,25 @@ def changed(
     _answer(result, as_json)
 
 
+@context_app.command("export")
+def export_(
+    rev: str = typer.Option(..., "--rev", help="The commit to write out"),
+    to: Path = typer.Option(..., "--to", help="A new or empty folder outside the work tree"),
+    project: Path = _PROJECT,
+    as_json: bool = _JSON,
+) -> None:
+    """The clean tree of one commit in a folder, with a marker naming the repository and the commit, so the guard can
+    say which graph command answers for a file there."""
+    from ananke.plexus.context import ContextError
+    from ananke.plexus.exports import export
+
+    try:
+        result = export(project, rev, to)
+    except ContextError as exc:
+        raise _fail(exc) from exc
+    _text(result, as_json)
+
+
 @context_app.command("miss")
 def miss(
     question: str,
@@ -857,12 +876,34 @@ def misses(
     ctx: typer.Context,
     project: Path = _PROJECT,
     since: str | None = typer.Option(None, "--since", help="Only from this date (YYYY-MM-DD)"),
+    unrecorded: bool = typer.Option(
+        False,
+        "--unrecorded",
+        help="Refusals worked around with a plain read, with no miss recorded",
+    ),
     as_json: bool = _JSON,
 ) -> None:
-    """List recorded misses (question text as the agent wrote it)."""
+    """List recorded misses (question text as the agent wrote it), or the refusals nobody recorded one for."""
     if ctx.invoked_subcommand is not None:
         return
     from ananke.plexus.usage import misses as run
+
+    if unrecorded:
+        from ananke.plexus.usage import unrecorded as around
+
+        found = around(project, since=_since(since))
+        if as_json:
+            typer.echo(json.dumps(found, indent=1))
+            return
+        for row in found:
+            where = f" in {row['path']}" if row["path"] and row["path"] != row["target"] else ""
+            answered = ", after a graph answer" if row["after_graph"] else ""
+            typer.echo(
+                f"{row['at']}  [{row['worktree']}] agent {row['agent'] or '-'}: {row['refused']} of {row['target']}"
+                f"{where} refused, then {row['then'].replace('_', ' ')}{answered}"
+            )
+        typer.echo(f"{len(found)} refusals worked around with no miss recorded")
+        return
 
     rows = run(project, since=_since(since))
     if as_json:

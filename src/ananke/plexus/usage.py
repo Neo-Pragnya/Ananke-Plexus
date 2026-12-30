@@ -36,6 +36,14 @@ _WHOLE = {
 TIMEOUT_NAME = (
     GuardTimeout.__name__
 )  # a ``hook_failure`` of this name: the guard passed its time budget, allowed
+_RANGE = {"range_refused": "refused", "range_advised": "advised"}
+_DIFF = {
+    "text_diff": "allowed",
+    "diff_refused": "refused",
+    "diff_after_changed": "after_changed",
+    "diff_unlocked": "after_miss",
+    "diff_advised": "advised",
+}
 _CODE = {"search_refused": "refused", "search_unlocked": "after_miss", "search_advised": "advised"}
 _EDIT = {"edit": "allowed", "edit_refused": "refused", "edit_advised": "advised"}
 
@@ -122,6 +130,32 @@ def misses(root: Path, *, since: date | None = None) -> list[dict[str, Any]]:
     return list(rows)
 
 
+def unrecorded(root: Path, *, since: date | None = None) -> list[dict[str, Any]]:
+    """``context misses --unrecorded``: refusals the same agent worked around with a plain read, search or diff of the
+    same target, without recording a miss; oldest first. ``after_graph``: a graph command had answered before."""
+    board = _open(root, create=False)
+    if board is None:
+        return []
+    with board:
+        rows = board.followups(state="around")
+    first = _since(since) or 0.0
+    return [
+        {
+            "at": datetime.fromtimestamp(row["at"]).isoformat(timespec="seconds"),
+            "session": row["session"],
+            "agent": row["agent"],
+            "worktree": row["worktree"],
+            "refused": row["kind"],
+            "target": row["target"],
+            "path": row["path"] or None,
+            "then": row["way"].partition(" ")[0],
+            "after_graph": " " in row["way"],
+        }
+        for row in rows
+        if row["at"] >= first
+    ]
+
+
 def export_misses(root: Path, out: Path, *, labelled_only: bool = False) -> int:
     """``context misses export OUT.json``: write misses as eval cases (``{"question", "expect", "class": "miss"}``);
     returns how many were written."""
@@ -141,13 +175,21 @@ def _empty_group(key: str) -> dict[str, Any]:
         "graph_calls": {"total": 0},
         "whole_reads": {"total": 0, **dict.fromkeys(_WHOLE.values(), 0)},
         "ranged_reads": 0,
+        "ranges_inside_one": {"total": 0, **dict.fromkeys(_RANGE.values(), 0)},
+        "text_diffs": {"total": 0, **dict.fromkeys(_DIFF.values(), 0)},
+        "export_reads": {"total": 0, "refused": 0},
+        "export_searches": {"total": 0, "refused": 0, "text": 0},
         "code_searches": {"total": 0, **dict.fromkeys(_CODE.values(), 0)},
         "text_searches": 0,
         "edits": {"total": 0, **dict.fromkeys(_EDIT.values(), 0)},
         "misses": 0,
+        "worked_around": 0,
         "hook_failures": 0,
         "timeouts": 0,
         "graph_share": None,
+        "graph_share_all": None,
+        "worktrees": [],
+        "days": [],
     }
 
 
@@ -165,6 +207,24 @@ def _add(group: dict[str, Any], event: str, name: str, n: int) -> None:
     elif event in _EDIT:
         group["edits"]["total"] += n
         group["edits"][_EDIT[event]] += n
+    elif event in _RANGE:
+        group["ranges_inside_one"]["total"] += n
+        group["ranges_inside_one"][_RANGE[event]] += n
+    elif event in _DIFF:
+        group["text_diffs"]["total"] += n
+        group["text_diffs"][_DIFF[event]] += n
+    elif event in (
+        "export_read",
+        "export_search",
+    ):  # ``name``: what the same call is counted as in a repository
+        field = group["export_reads" if event == "export_read" else "export_searches"]
+        field["total"] += n
+        if name.endswith("_refused"):
+            field["refused"] += n
+        elif name == "text_search":
+            field["text"] += n
+    elif event == "worked_around":
+        group["worked_around"] += n
     elif event == "ranged_read":
         group["ranged_reads"] += n
     elif event == "text_search":
@@ -177,22 +237,84 @@ def _add(group: dict[str, Any], event: str, name: str, n: int) -> None:
         group["hook_failures"] += n
 
 
+def _agent_line(group: dict[str, Any]) -> str:
+    """One agent, one line, fit for a hand-back. The worktrees and days say which agent it is: an agent does not
+    know its own id."""
+
+    def part(label: str, field: dict[str, int]) -> str:
+        return f"{label} {field['total']}" + (
+            f" ({field['refused']} refused)" if field["refused"] else ""
+        )
+
+    calls = group["graph_calls"]
+    detail = ", ".join(
+        f"{k} {v}" for k, v in sorted(calls.items(), key=lambda kv: (-kv[1], kv[0])) if k != "total"
+    )
+    ranged = {
+        "total": group["ranged_reads"] + group["ranges_inside_one"]["total"],
+        "refused": group["ranges_inside_one"]["refused"],
+    }
+    parts = [
+        f"graph calls {calls['total']}" + (f" ({detail})" if detail else ""),
+        part("whole reads", group["whole_reads"]),
+        part("ranged reads", ranged),
+        part("code-name searches", group["code_searches"]),
+        f"text searches {group['text_searches']}",
+        part("text diffs", group["text_diffs"]),
+    ]
+    if group["export_reads"]["total"] or group["export_searches"]["total"]:
+        parts += [
+            part("export reads", group["export_reads"]),
+            part("export searches", group["export_searches"]),
+        ]
+    parts.append(f"misses {group['misses']}, worked around {group['worked_around']}")
+    share, every = group["graph_share"], group["graph_share_all"]
+    parts.append(
+        "graph share "
+        + ("-" if share is None else f"{share:.2f}")
+        + ("" if every is None else f" (of all code reading {every:.2f})")
+    )
+    days = group["days"]
+    when = days[0] if len(days) == 1 else f"{days[0]} to {days[-1]}"
+    return (
+        f"agent {group['group'] or '- (main)'} [{', '.join(group['worktrees'])}; {when}]: "
+        + "; ".join(parts)
+    )
+
+
 def _line(group: dict[str, Any], by: str) -> str:
     calls = group["graph_calls"]
     detail = ", ".join(f"{k} {v}" for k, v in calls.items() if k != "total")
     reads, code, edits = group["whole_reads"], group["code_searches"], group["edits"]
-    share = group["graph_share"]
+    share, inside, diffs = group["graph_share"], group["ranges_inside_one"], group["text_diffs"]
     lines = [
         f"{by} {group['group'] or '-'}",
         f"  graph calls {calls['total']}" + (f" ({detail})" if detail else ""),
         f"  whole reads {reads['total']}: refused {reads['refused']}, allowed {reads['allowed']}, "
         f"after outline {reads['after_outline']}, after miss {reads['after_miss']}"
         + (f", advised {reads['advised']}" if reads["advised"] else ""),
-        f"  ranged reads {group['ranged_reads']}",
+        f"  ranged reads {group['ranged_reads']}"
+        + (
+            f", inside one definition: refused {inside['refused']}, advised {inside['advised']}"
+            if inside["total"]
+            else ""
+        ),
         f"  code-name searches {code['total']}: refused {code['refused']}, after miss {code['after_miss']}"
         + (f", advised {code['advised']}" if code["advised"] else ""),
         f"  text searches {group['text_searches']}",
     ]
+    if diffs["total"]:
+        lines.append(
+            f"  text diffs of code {diffs['total']}: refused {diffs['refused']}, allowed {diffs['allowed']}, "
+            f"after changed {diffs['after_changed']}, after miss {diffs['after_miss']}"
+            + (f", advised {diffs['advised']}" if diffs["advised"] else "")
+        )
+    out_reads, out_searches = group["export_reads"], group["export_searches"]
+    if out_reads["total"] or out_searches["total"]:
+        lines.append(
+            f"  in marked exports: reads {out_reads['total']} (refused {out_reads['refused']}), searches "
+            f"{out_searches['total']} (refused {out_searches['refused']}, text {out_searches['text']})"
+        )
     if edits["total"]:
         lines.append(
             f"  edits {edits['total']}: refused {edits['refused']}"
@@ -202,7 +324,16 @@ def _line(group: dict[str, Any], by: str) -> str:
         f"  misses {group['misses']}, hook failures {group['hook_failures']}, "
         f"time-outs {group['timeouts']} (allowed)"
     )
-    lines.append("  graph share " + ("-" if share is None else f"{share:.2f}"))
+    if group["worked_around"]:
+        lines.append(
+            f"  refusals worked around {group['worked_around']} (ananke context misses --unrecorded)"
+        )
+    every = group["graph_share_all"]
+    lines.append(
+        "  graph share "
+        + ("-" if share is None else f"{share:.2f}")
+        + ("" if every is None else f" (of all code reading {every:.2f})")
+    )
     return "\n".join(lines)
 
 
@@ -254,16 +385,24 @@ def report(root: Path, *, by: GroupBy = "session", since: date | None = None) ->
         key = str(row[by])
         group = groups.setdefault(key, _empty_group(key))
         _add(group, row["event"], row["name"], int(row["count"]))
+        for field, value in (("worktrees", row["worktree"]), ("days", row["day"])):
+            if value not in group[field]:
+                group[field].append(value)
     ordered = [groups[k] for k in sorted(groups)]
     for group in ordered:
         graph = group["graph_calls"]["total"]
         denominator = graph + group["whole_reads"]["total"] + group["code_searches"]["total"]
         group["graph_share"] = graph / denominator if denominator else None
+        for field in ("ranges_inside_one", "text_diffs", "export_reads", "export_searches"):
+            denominator += group[field]["total"]
+        denominator += group["ranged_reads"] - group["export_searches"]["text"]
+        group["graph_share_all"] = graph / denominator if denominator else None
+        group["worktrees"].sort()
     total = guard_totals(rows)
     if not ordered:
         text = "no usage recorded for this repository yet\n"
     else:
-        text = "\n".join(_line(g, by) for g in ordered) + "\n"
+        text = "\n".join(_agent_line(g) if by == "agent" else _line(g, by) for g in ordered) + "\n"
         text += f"total: {totals_line(total)}\n"
     text += f"misses recorded in the board: {recorded}\n"
     return {"groups": ordered, "total": total, "misses_recorded": recorded, "text": text}

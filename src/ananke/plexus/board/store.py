@@ -117,6 +117,24 @@ CREATE TABLE IF NOT EXISTS refusals (
 # so an old board gets them recreated in place (outline marks are lost, nothing else).
 _SESSION_TABLES = ("outlined", "refusals")
 
+_FOLLOWUPS = """
+CREATE TABLE IF NOT EXISTS followups (
+    session TEXT NOT NULL,
+    agent TEXT NOT NULL DEFAULT '',
+    target TEXT NOT NULL,
+    worktree TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL,
+    path TEXT NOT NULL DEFAULT '',
+    tool TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL,
+    refused_at REAL NOT NULL,
+    at REAL NOT NULL,
+    way TEXT NOT NULL DEFAULT '',
+    first INTEGER NOT NULL DEFAULT 0,
+    last INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (session, agent, target)
+)
+"""
 LEDGER_COLUMNS = ("day", "session", "agent", "worktree", "event", "name", "path", "count")
 
 
@@ -582,6 +600,52 @@ class Board:
                 "DO UPDATE SET count = count + excluded.count",
                 (day, session, agent, worktree, event, name, path or "", n),
             )
+
+    # refusals and what followed them (P28)
+
+    def open_followup(
+        self, *, session: str, agent: str, worktree: str, target: str, kind: str, path: str = "",
+        tool: str = "", span: tuple[int, int] = (0, 0), now: float | None = None,
+    ) -> None:  # fmt: skip
+        """Remember a refusal until a graph answer, a miss or a plain read of the same target settles it.
+        ``span``: the lines of a refused definition."""
+        with self._write() as db:
+            db.execute(
+                _FOLLOWUPS
+            )  # here, not in _SCHEMA: a board made by an older version keeps its number
+            db.execute(
+                "INSERT INTO followups (session, agent, target, worktree, kind, path, tool, state, refused_at, at, "
+                "way, first, last) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, 0, '', ?, ?) ON CONFLICT (session, agent, target) DO UPDATE "
+                "SET worktree = excluded.worktree, kind = excluded.kind, path = excluded.path, tool = excluded.tool, "
+                "refused_at = excluded.refused_at, first = excluded.first, last = excluded.last, way = CASE state WHEN 'around' THEN way ELSE '' END, state = CASE state WHEN 'around' THEN state ELSE 'open' END",
+                (session, agent, target, worktree, kind, path, tool, _now(now), *span),
+            )
+
+    def settle_followup(
+        self, session: str, agent: str, target: str, state: str, *, way: str = "", now: float | None = None
+    ) -> None:  # fmt: skip
+        with self._write() as db:
+            db.execute(
+                "UPDATE followups SET state = ?, way = ?, at = ? WHERE session = ? AND agent = ? AND target = ?",
+                (state, way, _now(now), session, agent, target),
+            )
+
+    def followups(self, **where: str) -> list[dict[str, Any]]:
+        """Rows filtered by equality on ``session``, ``agent`` or ``state``; none on a board without the table."""
+        if set(where) - {"session", "agent", "state"}:
+            raise BoardError("INVALID_REQUEST", f"cannot filter follow-ups on {sorted(where)}")
+        sql = "SELECT * FROM followups"
+        if where:
+            sql += " WHERE " + " AND ".join(f"{k} = ?" for k in sorted(where))
+        try:
+            rows = self._conn.execute(
+                sql + " ORDER BY refused_at, target", [where[k] for k in sorted(where)]
+            ).fetchall()
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc):
+                return []
+            raise
+        return [dict(r) for r in rows]
 
     def counters(self, **where: str) -> list[dict[str, Any]]:
         """Counter rows, filtered by equality on any of ``day``, ``session``, ``agent``, ``worktree``, ``event``,

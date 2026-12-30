@@ -52,6 +52,7 @@ ACTIONS = (
     "edit",  # Edit, Write, MultiEdit, NotebookEdit, apply_patch, create
     "graph",  # ananke context outline|symbol|callers|literal|... (shell or tool server)
     "miss",  # ananke context miss ...
+    "diff",  # git diff, git show with a patch (and nothing else on the line the guard judges)
     "other",
 )
 # Decision.mode
@@ -119,6 +120,12 @@ class GuardEvent:
     piped_read: bool = (
         False  # a shell search of the whole file ``path`` through a pipe (``cat F | grep``)
     )
+    lines: tuple[int, int | None] | None = None  # a ranged read's first and last line, when known
+    asked: tuple[str, ...] = ()  # a graph command's names or files
+    file: str | None = None  # a graph command's ``--path``
+    commit: str = ""  # a graph command's ``--rev``
+    pair: tuple[str, str] | None = None  # ``changed``: --base and --head ("": the working tree)
+    diff: tuple[str, ...] | None = None  # a text diff the line shows (``shell.ShellAction.diff``)
 
 
 @record
@@ -387,6 +394,10 @@ def check_budget() -> None:
 def decide(event: GuardEvent) -> Decision:
     """Apply the decision order of §3.1. Never raises to the caller's harm: the caller allows on any exception."""
     cwd = Path(os.path.abspath(event.cwd or os.getcwd()))
+    if event.diff is not None:
+        shown = _text_diff(event, cwd)
+        if event.action == "diff" or not shown.allow:
+            return shown  # else the rest of the line (a read, a search, an edit) is judged as without the diff
     path = _absolute(cwd, event.path)
     if event.action == "edit" and event.more_paths:
         # a write through a shell variable: the first file it may be that lies in the repository of the session
@@ -396,7 +407,12 @@ def decide(event: GuardEvent) -> Decision:
     target_path: Path | None = None
     if event.action == "miss" and event.target and _looks_like_path(event.target, path or cwd):
         target_path = _absolute(path or cwd, event.target)
-    root = find_root(target_path or path or cwd)
+    export: Any = None
+    if event.action in ("read", "ranged_read", "search"):
+        from ananke.plexus.guard.reads import find_export
+
+        export = find_export(path or cwd)
+    root = export.repository if export is not None else find_root(target_path or path or cwd)
     if root is None:
         return ALLOW
     from ananke.plexus.guard.settings import load
@@ -404,15 +420,41 @@ def decide(event: GuardEvent) -> Decision:
     settings = load(root)
     if settings.enforce == "off":
         return ALLOW
-    rel = _relative(root, path)
+    rel = _relative(root if export is None else export.folder, path)
     if rel is not None and any(fnmatch.fnmatchcase(rel, glob) for glob in settings.exempt):
         return ALLOW
     check_budget()
-    run = _Run(event, root, cwd, settings)
+    run = _Run(event, root, cwd, settings, export.commit if export is not None else "")
     try:
         return _decide(run, rel, path, target_path)
     except BaseException:
         # a board left open would keep the next connection (the one that counts this failure) waiting
+        with suppress(Exception):
+            run.close()
+        raise
+
+
+def _text_diff(event: GuardEvent, cwd: Path) -> Decision:
+    """The answer to a text diff of source (step 6 of §3.1); ``ALLOW``, not counted, when it shows no source."""
+    from ananke.plexus.guard.reads import text_diff
+    from ananke.plexus.guard.settings import load
+
+    where, command, shown, *args = event.diff or ("", "", "")
+    folder = _absolute(cwd, where) if where else cwd
+    root = find_root(folder) if folder is not None and folder.is_dir() else None
+    if folder is None or root is None:
+        return ALLOW
+    settings = load(root)
+    if settings.enforce == "off" or switched_on(root, settings) is None:
+        return ALLOW
+    found = text_diff(folder, command, tuple(args), tuple(settings.source_suffixes))
+    check_budget()
+    if found is None or not found.lines:
+        return ALLOW
+    run = _Run(event, root, cwd, settings)
+    try:
+        return run.text_diff(found, int(shown) if shown else None)
+    except BaseException:
         with suppress(Exception):
             run.close()
         raise
@@ -430,7 +472,7 @@ def _decide(run: _Run, rel: str | None, path: Path | None, target_path: Path | N
     if why is None:
         return ALLOW  # Ananke is not switched on here: nothing is refused, nothing is written
     if event.action == "ranged_read" and not whole_range(event, settings):
-        return run.count(Decision(True, "", "ranged_read", event.tool), rel)
+        return run.ranged(rel, path, graph=why == "graph")
     if event.action in ("read", "ranged_read"):
         return run.read(rel, path)
     if event.action == "search":
@@ -503,7 +545,9 @@ def _looks_like_path(target: str, base: Path) -> bool:
 class _Run:
     """One decision with its worktree, settings and (lazily) its board."""
 
-    def __init__(self, event: GuardEvent, root: Path, cwd: Path, settings: Any) -> None:
+    def __init__(
+        self, event: GuardEvent, root: Path, cwd: Path, settings: Any, export: str = ""
+    ) -> None:
         self.event = event
         self.root = root
         self.settings = settings
@@ -514,9 +558,11 @@ class _Run:
         self._opened = False
         self.board_error: str | None = None  # why a board that is there could not be opened
         here = os.path.realpath(cwd)
-        self.suffix = (
+        self.project = (
             "" if here == os.path.realpath(root) else f" --project {shlex.quote(str(root))}"
         )
+        self.export = export  # the commit of the export the path lies in, else ""
+        self.suffix = (f" --rev {export[:12]}" if export else "") + self.project
 
     # board access (fails open: no board means no state, and every check below then allows)
 
@@ -540,18 +586,30 @@ class _Run:
         if self._board is not None:
             self._board.close()
 
-    def count(self, decision: Decision, path: str | None = None) -> Decision:
-        if decision.count and self.board is not None:
+    def _add(self, event: str, name: str, path: str | None) -> None:
+        if self.board is not None:
             with suppress(Exception):  # fails open: a busy board loses one write
                 self.board.count(
                     day=time.strftime("%Y-%m-%d", time.localtime(self.now)),
                     session=self.session,
                     agent=self.agent,
                     worktree=worktree_id(self.root),
-                    event=decision.count,
-                    name=decision.count_name,
+                    event=event,
+                    name=name,
                     path=path,
                 )
+
+    def count(self, decision: Decision, path: str | None = None) -> Decision:
+        if decision.count:
+            event, name = decision.count, decision.count_name
+            if (
+                self.export
+            ):  # beside the repository's own counts: export_read or export_search, by result
+                kind = "export_search" if "search" in event else "export_read"
+                event, name = kind, event
+            self._add(event, name, path)
+            if decision.allow:
+                self._around(event if not self.export else name, path)
         self._renew()
         with suppress(Exception):  # the decision is made: a wait while closing does not undo it
             self.close()
@@ -567,7 +625,14 @@ class _Run:
                 lease = seconds(self.settings.claim_lease, 4 * 3600)
                 board.renew(task_id=task["task_id"], lease_seconds=lease, now=self.now)
 
-    def _refuse(self, message: str, event: str, target: str, path: str | None = None) -> Decision:
+    def _refuse(
+        self,
+        message: str,
+        event: str,
+        target: str,
+        path: str | None = None,
+        span: tuple[int, int] = (0, 0),
+    ) -> Decision:
         if self.settings.enforce == "advise":
             return self.count(
                 Decision(
@@ -578,6 +643,10 @@ class _Run:
         if self.board is not None:
             with suppress(Exception):  # fails open: a busy board loses one write
                 self.board.set_last_refusal(self.session, target, agent=self.agent, now=self.now)
+                self.board.open_followup(
+                    session=self.session, agent=self.agent, worktree=worktree_id(self.root), target=target,
+                    kind=event.replace("_refused", ""), path=path or "", tool=self.event.tool, span=span, now=self.now,
+                )  # fmt: skip
         return self.count(Decision(False, message, event, self.event.tool, "deny"), path)
 
     def _unlocked(self, target: str) -> bool:
@@ -586,13 +655,102 @@ class _Run:
             board.unlocked(self.session, target, agent=self.agent, now=self.now)
         )
 
+    # what followed a refusal (``context misses --unrecorded``)
+
+    def _open_refusals(self) -> list[dict[str, Any]]:
+        if self.board is None:
+            return []
+        with suppress(Exception):  # fails open: a list for a report, never the answer
+            return list(self.board.followups(session=self.session, agent=self.agent, state="open"))
+        return []
+
+    def _settle(self, target: str, state: str, way: str = "") -> None:
+        with suppress(Exception):  # fails open: a busy board loses one write
+            self.board.settle_followup(
+                self.session, self.agent, target, state, way=way, now=self.now
+            )
+
+    def _around(self, event: str, path: str | None) -> None:
+        """An allowed read, search or diff of something refused before, with no miss: the refusal was worked
+        around. A file's outline and a definition's or a change's answer settle theirs; a refused name stays open
+        after a graph answer, because searching for it again says the answer did not serve."""
+        if event not in ("ranged_read", "read_allowed", "text_search", "text_diff"):
+            return
+        here = worktree_id(self.root)
+        for row in self._open_refusals():
+            kind, target = row["kind"], row["target"]
+            if row["worktree"] != here:
+                continue
+            if event == "text_search":
+                hit = (
+                    kind == "search"
+                    and re.search(rf"(?<!\w){re.escape(target)}(?!\w)", self.event.pattern or "")
+                    and not self._outside_source()
+                )
+            elif event == "text_diff":
+                hit = kind == "diff" and path == target
+            else:
+                hit = kind in ("read", "range") and path is not None and row["path"] == path
+                if hit and kind == "range" and event == "ranged_read":  # lines of that definition
+                    first, last = self.event.lines or (0, 0)
+                    hit = first <= row["last"] and (last is None or last >= row["first"])
+            if hit:
+                self._settle(
+                    target, "around", event + (" after a graph answer" if row["way"] else "")
+                )
+                self._add("worked_around", kind, row["path"] or None)
+
     # the steps of §3.1
+
+    def _key(self, kind: str, name: str) -> str:
+        """The mark of a graph answer: an outline is its bare path, as before; the rest cannot be a path."""
+        at = "rev:" if self.export or self.event.commit else ""
+        return name if kind == "outline" and not at else f"{at}{kind}:{name}"
+
+    def _answered(self, rel: str | None) -> None:
+        """Mark what this graph command answers, and settle the refusals it answers."""
+        event, command = self.event, self.event.graph_command or ""
+        here = Path(os.path.abspath(event.cwd or os.getcwd()))
+        marks: list[str] = []
+        asked = event.asked if command != "outline" else ()  # an outline's is a file
+        names = {n for a in asked for n in (a, a.rpartition(".")[2]) if n}
+        file = rel if command == "outline" else None
+        if command == "outline" and event.commit and event.asked:
+            file = _relative(
+                self.root, _absolute(_absolute(here, event.path) or here, event.asked[0])
+            )
+        if file:
+            marks.append(self._key("outline", file))
+        if command == "symbol":
+            marks += [self._key("symbol", n) for n in names]
+            if event.file:
+                file = os.path.normpath(event.file)
+        if command == "changed" and event.pair:
+            from ananke.plexus.guard.reads import pair_key
+
+            pair = pair_key(self.root, *event.pair)
+            if pair:
+                marks.append(f"changed:{pair}")
+                names.add(pair)
+        for mark in marks:
+            with suppress(Exception):  # fails open: a busy board loses one write
+                self.board.mark_outlined(self.session, mark, agent=self.agent, now=self.now)
+        for row in self._open_refusals():
+            target, kind = row["target"], row["kind"]
+            if kind == "search":
+                if target in names and not row["way"]:
+                    self._settle(target, "open", "answered")
+            elif (
+                target in names
+                or (kind == "range" and command == "symbol" and target.rpartition(".")[2] in names)
+                or (kind == "read" and file and row["path"] == file)
+            ):
+                self._settle(target, "graph", command)
 
     def graph(self, rel: str | None) -> Decision:
         command = self.event.graph_command or ""
-        if command == "outline" and rel is not None and self.board is not None:
-            with suppress(Exception):  # fails open: a busy board loses one write
-                self.board.mark_outlined(self.session, rel, agent=self.agent, now=self.now)
+        if self.board is not None:
+            self._answered(rel)
         return self.count(Decision(True, "", "graph_call", command))
 
     def miss(self, target: str | None) -> Decision:
@@ -607,6 +765,13 @@ class _Run:
                 self.board.add_unlock(
                     session=self.session, agent=self.agent, target=target, now=self.now
                 )
+            for state in ("open", "around"):
+                with suppress(Exception):  # fails open: a list for a report
+                    for row in self.board.followups(
+                        session=self.session, agent=self.agent, state=state
+                    ):
+                        if target in (row["target"], row["path"]):
+                            self._settle(row["target"], "miss")
         return self.count(Decision(True, "", "miss", name))
 
     def _last_refusal(self) -> str | None:
@@ -615,6 +780,81 @@ class _Run:
             return None
         found = board.last_refusal(self.session, agent=self.agent)
         return None if found is None else str(found)
+
+    def ranged(self, rel: str | None, path: Path | None, *, graph: bool) -> Decision:
+        """A range of lines: refused (or nudged) when it lies inside one definition the graph knows."""
+        event, tool = self.event, self.event.tool
+        allowed = Decision(True, "", "ranged_read", tool)
+        mode = self.settings.range_reads
+        if not graph or mode == "off" or event.lines is None or rel is None or path is None:
+            return self.count(allowed, rel)
+        if not rel.endswith((".py", ".pyi")) or not rel.endswith(self.settings.source_suffixes):
+            return self.count(allowed, rel)
+        from ananke.plexus.guard.reads import inside
+
+        try:
+            if not path.is_file() or path.stat().st_size > MAX_READ_BYTES:
+                return self.count(allowed, rel)
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return self.count(allowed, rel)
+        found = inside(text, *event.lines)
+        check_budget()
+        if found is None or not self._listed({found.name.rpartition(".")[2]}) or self.board is None:
+            return self.count(allowed, rel)
+        parts = found.name.split(".")
+        if any(
+            self.board.outlined(self.session, self._key("symbol", n), agent=self.agent)
+            for n in (found.name, *parts)
+        ) or any(self._unlocked(t) for t in (found.name, parts[-1], rel)):
+            return self.count(allowed, rel)
+        message = (
+            f"ananke: these lines of {rel} lie inside {found.name} (lines {found.first}-{found.last}). Run "
+            f"`ananke context symbol {found.name} --path {rel}{self.suffix}` (its whole source, always current); a "
+            "ranged read of it is allowed after that.\n"
+            f'If that does not answer: ananke context miss "<what you need>" --target {found.name}{self.project}'
+            "   — then read it."
+        )
+        if mode == "advise":
+            return self.count(Decision(True, message, "range_advised", tool, "advise"), rel)
+        return self._refuse(message, "range_refused", found.name, rel, (found.first, found.last))
+
+    def text_diff(self, found: Any, shown: int | None) -> Decision:
+        """A text diff of source; ``shown``: the lines a ``head``/``tail`` after it lets through."""
+        from ananke.plexus.guard.reads import pair_key
+
+        limit = self.settings.diff_limit
+        tool = self.event.tool
+        small = not limit or found.known <= limit or (shown is not None and shown <= limit)
+        if small and not any(r["kind"] == "diff" for r in self._open_refusals()):
+            return self.count(Decision(True, "", "text_diff", tool))
+        key = pair_key(self.root, found.base, found.head)
+        check_budget()
+        if small or key is None or self.board is None:
+            return self.count(Decision(True, "", "text_diff", tool), key)
+        if self.board.outlined(self.session, f"changed:{key}", agent=self.agent):
+            return self.count(Decision(True, "", "diff_after_changed", tool), key)
+        if self._unlocked(key):
+            return self.count(Decision(True, "", "diff_unlocked", tool), key)
+        ends = f"--base {shlex.quote(found.base)}" + (
+            f" --head {shlex.quote(found.head)}" if found.head else ""
+        )
+        message = (
+            f"ananke: this diff has {found.lines} changed lines in {found.files} source file"
+            f"{'' if found.files == 1 else 's'}. Run `ananke context changed {ends}{self.project}` first: each changed "
+            "definition with what it does now and no longer does, its callers, new refusals and tests, in about 2,500 "
+            "tokens (one file or definition: `--only X`). The text diff is allowed after that.\n"
+            f'If that does not answer: ananke context miss "<your question>" --target {key}{self.project}   — then diff.'
+        )
+        return self._refuse(message, "diff_refused", key, key)
+
+    def _listed(self, names: set[str]) -> set[str]:
+        """Those of ``names`` the graph of this worktree knows (``names.txt``)."""
+        try:
+            with (self.root / NAMES_FILE).open(encoding="utf-8", errors="replace") as handle:
+                return {line.rstrip("\n") for line in handle} & names
+        except OSError:
+            return set()
 
     def read(self, rel: str | None, path: Path | None) -> Decision:
         tool = self.event.tool
@@ -632,7 +872,7 @@ class _Run:
             return self.count(allowed, rel)  # small, or nothing an outline could show
         if self.board is None:
             return allowed
-        if self.board.outlined(self.session, rel, agent=self.agent):
+        if self.board.outlined(self.session, self._key("outline", rel), agent=self.agent):
             return self.count(Decision(True, "", "read_after_outline", tool), rel)
         if self._unlocked(rel):
             return self.count(Decision(True, "", "read_unlocked", tool), rel)
@@ -648,7 +888,7 @@ class _Run:
             f"ananke: {rel} has {lines} lines. Run `ananke context outline {rel}{self.suffix}` first "
             f"(about {outline_tokens(rel, text)} tokens instead of {(len(text) + 3) // 4}), then read the lines you "
             f"need with a range.\n{again}"
-            f'If the outline does not help: ananke context miss "<what you need>" --target {rel}{self.suffix}'
+            f'If the outline does not help: ananke context miss "<what you need>" --target {rel}{self.project}'
             "   — then read it."
         )
         return self._refuse(message, "read_refused", rel, rel)
@@ -659,11 +899,7 @@ class _Run:
         text_search = Decision(True, "", "text_search", tool)
         if names is None:
             return self.count(text_search)
-        try:
-            with (self.root / NAMES_FILE).open(encoding="utf-8", errors="replace") as handle:
-                listed = {line.rstrip("\n") for line in handle} & set(names)
-        except OSError:
-            listed = set()
+        listed = self._listed(set(names))
         known = [n for n in names if n in listed]
         if not known or self._outside_source():
             return self.count(text_search)
@@ -676,8 +912,14 @@ class _Run:
             self.event.piped_read
         ):  # ``cat F | grep NAME`` shows no more than ``cat F``: the read rule decides
             path = _absolute(Path(os.path.abspath(self.event.cwd or os.getcwd())), self.event.path)
-            return self.read(_relative(self.root, path), path)
-        miss = f'If that does not answer: ananke context miss "<your question>" --target {name}{self.suffix}   — then search.'
+            top = self.root
+            if self.export and path is not None:
+                from ananke.plexus.guard.reads import find_export
+
+                found = find_export(path)
+                top = found.folder if found is not None else top
+            return self.read(_relative(top, path), path)
+        miss = f'If that does not answer: ananke context miss "<your question>" --target {name}{self.project}   — then search.'
         if _CONSTANT.fullmatch(name) and any(ch.isalpha() for ch in name):
             message = (
                 f"ananke: {name} is a constant here. Run `ananke context constant {name}{self.suffix}` (where it is "

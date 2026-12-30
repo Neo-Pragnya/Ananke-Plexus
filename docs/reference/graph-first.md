@@ -175,6 +175,8 @@ settings.
 | `source_suffixes` | `.py .ts .tsx .js .jsx .rs .go .java .sql` | files the read rule applies to (a string of words or a list) |
 | `claim_lease` | `"4h"` | how far a guard event renews this worktree's claims (`work claim` itself takes `--lease`, default `4h`) |
 | `exempt` | `[]` | globs never refused (for example generated files) |
+| `range_reads` | `"deny"` | a ranged read inside one definition the graph knows: `deny`, `advise` (allowed, with the command shown as a nudge) or `off` (P28) |
+| `diff_limit` | 200 | changed lines of Python above which a text diff needs a `changed` answer first; 0: no limit (P28) |
 
 `enable --enforce` names the `read_limit` in the instruction block it writes.
 
@@ -229,6 +231,7 @@ statuses: **0** done, **1** an outcome a script must detect (named per command),
 | `context calls --to X (--from A,B \| --from-file F\|- \| --from-constant NAME \| --from-class C) [--path P] [--rev REV] [--json]` | one bounded table: `yes` with the lines or `no` per function, then the names not found; a file line may name its own call (`function call` or `module function call`) (below) | — |
 | `context symbol NAME --history [--path P] [--rev REV]` / `context table NAME --history [--rev REV]` | the commits (at most 20 listed, 200 read) where the definition's own text (or the table's `CREATE TABLE` statement) changed, first seen and last changed (below) | no such definition or statement |
 | `context changed --base A [--head B] [--only NAME\|FILE] [--budget N] [--tests-to-run] [--json]` | a change between two commits (default head: the working tree), per definition: callers and those that no longer fit, what it does now and no longer does, new refusals and the writes before them, readers, tests, lists that name it (below) | no file differs, or `--only` names nothing that changed |
+| `context export --rev REV --to FOLDER [--json]` | the clean tree of a commit in a folder, with a marker that lets the guard name the `--rev` command for files there (§2.6) |
 | `context ask QUESTION [--seed NAME\|FILE]... [--budget N] [--json]` | the best matching symbols with their source, then what calls them and what they call, within the budget (below) | no candidate |
 | `context map [--rank] [--seed ...] [--budget N]` | as before; with `--rank`, files and symbols ordered by PageRank (from the seeds, else global), and Rust crates listed | — |
 
@@ -594,6 +597,13 @@ repository nothing is recorded, and it says so (exit 0: nothing is locked there 
 empty or longer than 400 characters.
 
 `ananke context misses [--since YYYY-MM-DD] [--json]` lists misses, one line each: `#id  question  [target]`.
+`ananke context misses --unrecorded [--since YYYY-MM-DD] [--json]` lists the refusals that were **worked around**
+(P28): after the refusal the same session and agent read the same target by a form the guard allows, and recorded no
+miss. For a refused file that is a ranged read without an outline; for a refused definition a read of its lines
+without `symbol`; for a refused diff a smaller diff of the same two commits without `changed`. For a refused name it
+is a search of source for a pattern that holds the name, **also after a graph answer**: the answer did not serve, and
+nobody wrote down why. One line each: when, worktree, agent, what was refused and what followed. A miss recorded
+later takes the line off the list. The search pattern itself is not kept.
 `ananke context misses export OUT.json [--labelled-only]` writes them as eval cases
 (`{"question", "expect", "class": "miss"}`); a miss recorded without `--expect` is written with an empty `expect`
 and is not scored until labelled. It prints `N cases written to OUT.json`.
@@ -605,8 +615,22 @@ calls ÷ (graph calls + whole reads + code-name searches), every whole read and 
 refused or not. A last line gives `misses recorded in the board: N` (the command-line `miss` carries no session).
 Exit 0.
 
+Also counted (P28), each line shown only when there is something in it: ranged reads refused or advised because they
+lay inside one definition; **text diffs of code** (refused / allowed / after `changed` / after miss); reads and
+searches in marked exports (§2.6); refusals worked around. The graph share keeps its definition, so older figures
+compare; beside it stands the share **of all code reading**, whose denominator also holds ranged reads, text diffs,
+and the reads and code-name searches in exports. `changed` answers are graph calls by that name.
+
+`--by agent` prints **one line per agent**, fit for a hand-back:
+`agent ID [worktrees; days]: graph calls N (by command); whole reads …; ranged reads …; …; graph share S (of all code
+reading A)`. The clients that send an agent id with each hook call (Claude Code does, for subagents) give each
+subagent its own line within one session; the main agents of all sessions share the line `- (main)`. An agent is not
+told its own id, so it finds its line by the worktree and day in the brackets.
+
 Ledger events: `graph_call` (name = the command), `read_refused`, `read_allowed`, `read_after_outline`,
-`read_unlocked`, `read_advised`, `ranged_read`, `search_refused`, `search_unlocked`, `search_advised`,
+`read_unlocked`, `read_advised`, `ranged_read`, `range_refused`, `range_advised`, `text_diff`, `diff_refused`,
+`diff_after_changed`, `diff_unlocked`, `diff_advised`, `export_read` and `export_search` (name = the event the same
+call would be in the repository), `worked_around` (name = `read`, `range`, `search` or `diff`), `search_refused`, `search_unlocked`, `search_advised`,
 `text_search`, `edit`, `edit_refused`, `edit_advised`, `miss`, `hook_failure` (name = the exception class;
 `GuardTimeout` when the guard passed its time budget, §3.1, and allowed).
 
@@ -748,6 +772,16 @@ and file time) and returns `removed`, `packs_removed`, `bytes`, `kept`. `cache c
 `<common-git-dir>/ananke/cache/` (every version); graphs are rebuilt on the next question. Outside git all three
 report `mode: fallback` and exit 0.
 
+### 2.6 Exports the graph knows: `context export` (P28)
+
+`ananke context export --rev REV --to FOLDER [--project PATH] [--json]` writes the tree of one commit to FOLDER as
+`git archive` does (`export-ignore` and the like apply), and a marker file `.ananke-export.json` naming the commit
+and the repository (the worktree it was made from, and the main one for when that is gone). The repository is only
+read: no checkout, no ref, no index change. FOLDER must be new or empty, and outside the repository's work trees
+unless git ignores it; anything else is refused with exit 2 and left as it was. A tree that could not be written
+whole has no marker. The marker lets the guard answer for files in the export (§3.1, step 6b). It is one more
+untracked file in the folder: remove it where a tool counts files.
+
 ## 3. Enforcement (D)
 
 ### 3.1 The guard
@@ -827,6 +861,40 @@ Decisions, in order:
    the shell expands (`docs/plan/*.md`): it is judged by the paths it matches, and refused when it matches none or
    more than 2,000. In a switched-on worktree with no graph yet, see "First use" below. (The first specification also asked for an `also: ananke context
    literal "TEXT"` hint on such an allowed search; it is not built in 0.4.0.)
+   **6a. A ranged read inside one definition (P28).** A range (the Read tool's `offset`/`limit`, `sed -n A,Bp`,
+   `head -n N`, `tail -n +K`, or these behind `cat FILE |`) of a Python file whose non-blank lines all lie in one
+   function, method, or class without methods, with a name in `names.txt` → **refuse**, unless this agent asked
+   `symbol` for it (or for its class) in this session or recorded a miss for it or the file:
+   ```
+   ananke: these lines of P lie inside NAME (lines A-B). Run `ananke context symbol NAME --path P` (its whole source, always current); a ranged read of it is allowed after that.
+   If that does not answer: ananke context miss "<what you need>" --target NAME   — then read it.
+   ```
+   The definition is found by the indentation of the text on disk, not from the graph, so an edited file is judged
+   as it is now. Lines at module level, in a class body with methods, or in two definitions stay allowed, and so does
+   whatever the indentation leaves in doubt. `range_reads` makes it a nudge or turns it off. A function nested in
+   another counts as the outer one.
+
+   **6b. Exports (P28).** A read or search whose path lies in a folder `context export` wrote (the nearest marker
+   upwards, unless a `.git` comes first) follows steps 5, 6 and 6a with the settings, names and board of the
+   repository the marker names, and every command in the refusal carries `--rev COMMIT --project REPOSITORY`. An
+   `outline` or `symbol` asked with `--rev` opens the file or definition there (any `--rev`; the commit is not
+   compared), not the file on disk. What the repository allows (small files, ranges over several definitions, plain
+   text) is allowed in the export too, and counted. A marker that is malformed or names no repository changes nothing.
+
+   **6c. A text diff (P28).** `git diff` or `git show` that shows a patch, with more than `diff_limit` changed lines in
+   Python files, and no `changed` answer for the same two commits for this agent → **refuse**:
+   ```
+   ananke: this diff has N changed lines in K source files. Run `ananke context changed --base A --head B` first: each changed definition with what it does now and no longer does, its callers, new refusals and tests, in about 2,500 tokens (one file or definition: `--only X`). The text diff is allowed after that.
+   If that does not answer: ananke context miss "<your question>" --target A..B   — then diff.
+   ```
+   The size comes from `git diff --numstat` (or `git show`) over the same commits and paths, run by the guard without
+   external diff or text conversion programs and given up after 0.6 s (allowed). The two commits are compared by id,
+   so any spelling matches; `git show C` is C's parent to C; a diff of the working tree or the index has the working
+   tree as its head. Only Python lines count towards the limit because `changed` reads only Python; N counts every
+   source file. Never touched: `--stat`, `--name-only` and the other options without a patch, documents, a diff under the limit,
+   one written to a file, one piped into anything but a pager, `cat`, or `head`/`tail` over the limit, `git log -p`,
+   `git show C:FILE`, `git show` of several commits, diffs with `-S`, `-G` or `--relative`, and words the shell still
+   has to expand. The diff is found anywhere on the line; the rest of the line is judged as without it.
 7. **Edit/Write** (Edit, Write, MultiEdit, NotebookEdit, apply_patch, create) of a path, by the claim rule of
    [§2.3](#23-planner-and-claims-ananke-work-c): when this worktree's task has claims, outside the claim and held by another task →
    **refuse**:
@@ -945,7 +1013,7 @@ and the `ananke.graph.*` tools were not examined for it.
 
 Stated limits, allowed as ranged reads or not recognised at all: `tail -n +K` and `sed -n 'K,$p'` with K above 1
 (the width is unknown); `head -c N` and `tail -c N` (bytes); `awk` and `bat -r` ranges of any width; the client's
-own Read tool with `offset`/`limit` (always a ranged read); and anything else: `python -c`, `perl`, `ruby`,
+own Read tool with `offset`/`limit` (always a ranged read, whatever its width: step 6a may still refuse it); and anything else: `python -c`, `perl`, `ruby`,
 `node -e`, `xargs cat`, `cp FILE /dev/stdout`, `dd`, editor scripts, `while read` loops, `git show HEAD:FILE`,
 `git cat-file`, `nl`, `od`, `strings`, `cut`, `paste`, redirection into a reader (`< FILE`), process substitution
 and commands built from variables set outside the line or from command output (those set in the line are resolved:

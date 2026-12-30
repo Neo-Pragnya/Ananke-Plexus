@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from typing import Any
 
 MODES = ("deny", "advise", "off")
+DIFF_LIMIT = 200
 DEFAULT_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx", ".rs", ".go", ".java", ".sql")
 
 
@@ -26,6 +27,10 @@ class Settings:
     source_suffixes: tuple[str, ...] = DEFAULT_SUFFIXES
     claim_lease: str = "4h"
     exempt: tuple[str, ...] = ()
+    range_reads: str = "deny"  # a ranged read inside one definition: deny, advise (a nudge) or off
+    diff_limit: int = (
+        DIFF_LIMIT  # changed lines above which a text diff needs ``changed`` first; 0: no limit
+    )
     explicit: bool = (
         False  # ``enforce`` is named (with a valid mode) in pyproject.toml or .ananke/config.toml
     )
@@ -69,6 +74,8 @@ def load(root: Path) -> Settings:
     suffixes = _words(merged.get("source_suffixes"))
     exempt = _words(merged.get("exempt"))
     lease = merged.get("claim_lease")
+    ranges = merged.get("range_reads")
+    diff = merged.get("diff_limit")
     return Settings(
         read_limit=limit
         if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0
@@ -79,5 +86,9 @@ def load(root: Path) -> Settings:
         else base.source_suffixes,
         claim_lease=lease if isinstance(lease, str) and lease else base.claim_lease,
         exempt=exempt if exempt is not None else base.exempt,
+        range_reads=ranges if ranges in MODES else base.range_reads,
+        diff_limit=diff
+        if isinstance(diff, int) and not isinstance(diff, bool) and diff >= 0
+        else base.diff_limit,
         explicit=enforce in MODES,
     )

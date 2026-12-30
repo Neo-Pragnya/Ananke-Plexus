@@ -254,6 +254,12 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
     files, calls, attributes, exceptions), new refusals with the writes that may come before them, readers of what it
     changed, tests that reach it, lists that name it or its neighbours. `--only`, `--budget`, `--tests-to-run`; also
     the tool `ananke.context.changed`.
+  - P28: the guard refuses a ranged read inside one definition the graph knows until `symbol` was asked (setting
+    `range_reads`), and a text diff of more than 200 changed lines of Python until `changed` was asked for the same two
+    commits (setting `diff_limit`). `ananke context export --rev REV --to FOLDER` writes a clean tree with a marker, and
+    the guard names the `--rev` commands for reads and searches in it. `context usage` counts text diffs, export
+    reads and refusals worked around, and `--by agent` is one line per agent; `context misses --unrecorded` lists the
+    refusals worked around with no miss recorded.
   - `literal` labels strings used as code that the facts index does not hold (conditional expression, subscript
     key, default value, return value, set/list member, dict key/value, …; anything else `string`); for words, or
     when nothing is found, it names the document search the guard allows (comments and documents are not indexed).

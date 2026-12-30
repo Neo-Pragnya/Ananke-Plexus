@@ -302,7 +302,9 @@ Hooks are read when a session starts, so start new sessions afterwards. For a te
 | The agent does | The guard |
 | --- | --- |
 | reads a whole source file over 200 lines (Read tool, `cat`, `less`, `bat`) before its outline in this session | refuses: run `ananke context outline P` first, then read a line range |
-| reads with a line range (`offset`/`limit`, `sed -n a,bp`, `head -n N`) | allows, unless a shell range is wider than the limit: then it counts as a whole read |
+| reads with a line range (`offset`/`limit`, `sed -n a,bp`, `head -n N`) | allows, unless a shell range is wider than the limit (then it counts as a whole read) or the lines lie inside one definition the graph knows: then `ananke context symbol NAME` first (`range_reads` in the settings) |
+| a text diff (`git diff`, `git show`) of more than 200 changed lines of Python | refuses until `ananke context changed` was asked for the same two commits; `--stat`, `--name-only`, small diffs and documents are allowed |
+| reads and searches in a folder `ananke context export` wrote | as in the repository, naming the command with `--rev` |
 | searches for a name the graph knows (Grep, `grep`, `rg`, `git grep`; also `a\|b`, several `-e`, `def name`, `name(`, `self.name`) | refuses: run `callers NAME` or `symbol NAME`, or `constant NAME` for an upper-case constant |
 | searches for plain text or a quoted phrase | allows, always |
 | edits a file outside its task's claim | refuses: claim it with `--add`, or ask for it to be handed over |
@@ -316,7 +318,7 @@ first week of collecting misses; `enforce = "off"` turns the guard off without r
 
 The guard is a small program that imports only the standard library: on a copy of Ananke's repository, 1,000
 replayed events took 57 ms at the median and 71 ms at the 95th percentile from process start to exit, and none of
-them refused a ranged read or a plain-text search. If anything inside it fails, it allows the action and counts the
+them refused a plain-text search (measured before the rules for ranges inside one definition and for text diffs). If anything inside it fails, it allows the action and counts the
 failure. It also allows when its own work passes 120 ms of CPU time or 1.5 s of wall time; a time-out is counted
 apart (`context usage`, `status --guard`). The budget is CPU time, not wall time, so a machine busy with many
 agents does not turn refusals into allows: waiting for a core is not the guard's work.
@@ -675,8 +677,10 @@ learns to answer stays answered.
 
 `ananke context usage` reports, per session (or `--by agent`, `worktree`, `day`): graph calls by command, whole reads
 (refused, allowed, after outline, after miss), ranged reads, code-name searches (refused, after miss), text searches,
-edits, misses, hook failures, the guard's time-outs, and the **graph share**: graph calls ÷ (graph calls + whole reads
-+ code-name searches). A `total:` line counts the guard calls of the whole board and how many ended in a time-out
+text diffs of code, edits, misses, refusals worked around, hook failures, the guard's time-outs, and the **graph share**: graph calls ÷ (graph calls + whole reads
++ code-name searches). `--by agent` prints one line per agent, ready for a
+hand-back; `ananke context misses --unrecorded` lists the refusals somebody read around without recording why.
+A `total:` line counts the guard calls of the whole board and how many ended in a time-out
 (the guard allowed them): a share above zero means some refusals were missed. `ananke context status --guard` shows
 the same line. The ledger holds counts, command names and repository-relative paths only: no file contents, prompts or
 search patterns. Sessions without hooks are invisible to it.

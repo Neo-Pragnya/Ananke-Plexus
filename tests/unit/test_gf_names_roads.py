@@ -72,6 +72,7 @@ NO_GRAPH: dict[str, str] = {
     "disable": "undoes enable",
     "status": "reports which tools are installed",
     "pack": "packs chosen files with repomix",
+    "export": "writes the clean tree of one commit and its marker (exports.py)",
     "miss": "records a miss in the board",
     "usage": "reads the board's ledger",
     "misses": "reads the board's misses (group: list, export)",

@@ -9,6 +9,12 @@ import pytest
 from ananke.plexus.guard.shell import ShellAction, classify, patch_paths
 
 
+def kind(command: str) -> ShellAction:
+    """The line's class without the details P28 added (the lines of a range, what a graph command asks): those have
+    their own tests in test_gf_p28_guard.py."""
+    return replace(classify(command), lines=None, asked=(), file=None, commit="", pair=None)
+
+
 @pytest.mark.parametrize(
     ("command", "expected"),
     [
@@ -35,7 +41,7 @@ from ananke.plexus.guard.shell import ShellAction, classify, patch_paths
     ],
 )
 def test_reads(command: str, expected: ShellAction) -> None:
-    assert classify(command) == expected
+    assert kind(command) == expected
 
 
 @pytest.mark.parametrize(
@@ -93,7 +99,7 @@ def test_search_pattern_from_file_is_not_known() -> None:
     ],
 )
 def test_leading_cd_and_git_dash_c(command: str, expected: ShellAction) -> None:
-    assert classify(command) == expected
+    assert kind(command) == expected
 
 
 def test_cd_to_a_variable_is_not_guessed() -> None:
@@ -117,7 +123,7 @@ def test_cd_to_a_variable_is_not_guessed() -> None:
     ],
 )
 def test_graph_commands(command: str, graph_command: str, path: str | None) -> None:
-    assert classify(command) == ShellAction("graph", path=path, graph_command=graph_command)
+    assert kind(command) == ShellAction("graph", path=path, graph_command=graph_command)
 
 
 def test_other_ananke_commands_are_not_graph_calls() -> None:

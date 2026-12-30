@@ -336,8 +336,9 @@ ananke context enable --enforce
 
 With `--hooks` (or `--enforce`), a small hook, `ananke-guard`, runs before each read, search and edit in the
 assistants that offer hooks. It refuses a whole read of a source file over 200 lines until the file's outline was
-fetched in that session, and a text search for a name the graph knows, and says which command to run instead. A
-read with a line range and a search for plain text are always allowed, and `ananke context miss "..." --target X`
+fetched in that session, a text search for a name the graph knows, a line range inside one definition it knows, and a
+text diff of over 200 changed lines of Python, and says which command to run instead. Other line ranges and a search
+for plain text are allowed, and `ananke context miss "..." --target X`
 unlocks anything the graph couldn't answer, recording the question so the graph can learn it.
 `ananke context usage` shows what share of reading went through the graph. The whole way of working, for one agent
 or many, is in [Parallel agents](parallel-agents.md#3-make-graph-first-reading-mandatory).

@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -112,7 +113,8 @@ REFUSED_FORMS = [
 
 @pytest.mark.parametrize(("command", "expected"), GRAPH_FORMS + NOT_GRAPH_FORMS + REFUSED_FORMS)
 def test_shell_form(command: str, expected: ShellAction) -> None:
-    assert classify(command) == expected
+    found = replace(classify(command), lines=None, asked=(), file=None, commit="", pair=None)
+    assert found == expected
 
 
 def test_transparent_prefixes_are_a_closed_list() -> None:
