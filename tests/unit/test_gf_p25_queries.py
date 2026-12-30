@@ -320,10 +320,17 @@ def test_forward_follows_a_subclass_s_attribute_into_its_base(tmp_path: Path) ->
 def test_forward_leaves_out_a_method_the_order_replaces_unless_it_is_called(tmp_path: Path) -> None:
     # Unit.light is replaced by Oven.light, which does not call it
     assert not any("Unit.light" in r for r in forward(bakery(tmp_path), "Oven.__init__.tray"))
-    for n, call in enumerate(("super().light()", "Unit.light(self)", "super(Oven, self).light()")):
+    calls = (
+        "super().light()",
+        "Unit.light(self)",
+        "super(Oven, self).light()",
+        "Plain.light(self)",
+    )
+    for n, call in enumerate(calls):
         oven = BAKERY["bakery/oven.py"].replace(
             "def light(self):\n        heat(self.tray)", f"def light(self):\n        {call}"
         )
+        oven = "from .base import Unit as Plain\n" + oven
         got = readers(forward(bakery(tmp_path / str(n), oven=oven), "Oven.__init__.tray"))
         assert "bakery/base.py:8 Unit.light  reads self.tray (base of Oven)" in got, (call, got)
 

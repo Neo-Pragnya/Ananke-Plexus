@@ -302,8 +302,10 @@ def test_forward_follows_a_value_stored_on_self_into_the_class_s_other_methods(
         "    bakery/oven.py:37 Oven.unknown  reads self.tray; not passed to any call",
     ], rows
     assert "  stored as self.unused (line 22); not read by another method of Oven" in rows
-    assert any(r.startswith("  (subclasses and code outside Oven are not followed: ananke context attribute")
-               for r in rows)  # fmt: skip
+    # P25: subclasses and bases are followed; Oven has none here
+    assert (
+        "  (code outside Oven is not followed: ananke context attribute tray --class Oven)" in rows
+    )
     fuel = forward(bakery, "Oven.__init__.fuel")
     assert (
         "  stored as self.fuel (line 20, derived: fuel.strip()); read by 1 other method of Oven:"
@@ -336,7 +338,7 @@ LARDER = {
 }
 
 
-def test_table_reads_the_facts_once_and_skips_writers_no_caller_can_name(
+def test_table_reads_the_facts_once_and_follows_each_writer_once(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     from ananke.plexus import flow as flow_mod
@@ -355,5 +357,7 @@ def test_table_reads_the_facts_once_and_skips_writers_no_caller_can_name(
         done.output.split("\n")
     )
     assert "wipe" not in done.output
-    # wipe's only caller holds no "flour" and imports nothing that does: not followed
-    assert followed == ["sweep"] and len(loads) == 1
+    # P25: every writer is followed for every table the first time, and none again while no file changes
+    assert followed == ["sweep", "wipe"] and len(loads) == 1
+    again = runner.invoke(app, ["context", "table", "flour", "--project", str(repo)])
+    assert again.output == done.output and followed == ["sweep", "wipe"]

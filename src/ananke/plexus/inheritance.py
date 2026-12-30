@@ -194,6 +194,9 @@ class _Family:
         """(method, name called, base) of each ``super().name(...)`` (base empty) and ``Base.name(...)`` of a class."""
         if key not in self._ups:
             out = self._ups[key] = []
+            path = self.classes[key].path
+            tree = lookup._tree(self.root, path)
+            aliases = lookup._aliases(tree, path) if tree is not None else {}
             for fn in self.defs(key):
                 for node in ast.walk(fn):
                     if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
@@ -205,7 +208,9 @@ class _Family:
                         "self",
                         "cls",
                     ):
-                        out.append((fn.name, node.func.attr, chain.rsplit(".", 1)[-1]))
+                        out.append(
+                            (fn.name, node.func.attr, aliases.get(chain, chain).rsplit(".", 1)[-1])
+                        )
         return self._ups[key]
 
     def runs(self, order: list[str], method: str) -> list[str]:
@@ -220,11 +225,9 @@ class _Family:
             for caller, called, base in self._calls_up(key) if not key.startswith(_EXT) else ():
                 if called != method or (caller == method and key not in out):
                     continue  # another method's call, or the call of a definition that is itself replaced
-                past = next((i for i, k in enumerate(order) if base and self.name(k) == base), None)
-                if not base or past is not None:
-                    out += [
-                        k for k in first(order[at + 1 if past is None else past :]) if k not in out
-                    ]
+                named = next((k for k in order[at:] if base and self.name(k) == base), None)
+                above = (self.mro(named) or []) if named else [] if base else order[at + 1 :]
+                out += [k for k in first(above) if k not in out]
         return out
 
 

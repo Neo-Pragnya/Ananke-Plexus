@@ -226,7 +226,8 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
     (subclass of Oven)`): a replaced method counts only when it is called (`super()` or `Base.m(self)`), a base the
     graph does not resolve and a subclass that never stores the value are named, at most 50 subclasses. The storing
     method is no longer counted as another method that reads the value. `table NAME` keeps the writers named through a
-    parameter (`.ananke/context/param-tables.json`) until a source file changes: @@.
+    parameter (`.ananke/context/param-tables.json`) until a source file changes: a warm
+    call in the repository measured for P24 is about 0.6 s instead of 1.2 s, as before P23.
   - P25: a deleted or renamed file counts as a change for every kept answer (`graph.json`, `facts.json`, the map): an
     uncommitted deletion used to leave the answers of the commit in place.
   - `literal` labels strings used as code that the facts index does not hold (conditional expression, subscript

@@ -1175,10 +1175,15 @@ alone: 88 of 26,058 (the 1.5 s wall cap). With the CPU budget and no checkpoint 
   (0.1-0.15 s) and following the writers whose part some caller's file holds (about 0.15 s).
 - `table NAME` with such writers (P25): the rows of every table are read once and kept (`param-tables.json`) under the
   same source state as the graph and the facts index, so an edit, a new, renamed or deleted file, or another commit
-  means they are read again; rows read while a file changed are not kept. Measured in the same repository: @@. The
-  first call after a change costs as much as before; at `--rev` they are read from the commit's blobs each time and
-  kept nowhere.
+  means they are read again; rows read while a file changed are not kept. Measured in the same repository on a busy
+  machine (medians of 8 warm calls, builds taking turns): 1.22 s with P24, 0.60 s now, 0.61 s before P23. The first
+  call after a change costs as much as with P24 (the graph is built again for the call edges); at `--rev` the rows
+  are read from the commit's blobs each time and kept nowhere.
 - `flow --forward` (P22): a value stored in an attribute, a container or a global and read back later is not followed (P24: `self.X` read by another method of the same class is, one hop; P25: of its subclasses and bases too, never past a base the graph does not resolve); a parameter rebound to something else is still followed; calls inside a nested function or lambda of F count as F's; `--tables` names only what the facts attribute to the function itself (not to helpers it does not pass the value to). Attribute receivers: each attribute of a chain is resolved the same way, from what the class's own methods or class body bind (code outside the class that sets it is not read).
+- `flow --forward` through the class hierarchy (P25): classes at module level only (the graph holds no nested ones); a
+  method replaced by an assignment in a class body, a decorator or `setattr` is not seen; `super(X, self)` is read as
+  `super()` of the class it is written in; a call of a replaced method from another method of a subclass counts
+  whether or not that other method runs; at most 50 subclasses, nearest first.
 - P21: `calls` binds receivers inside the asked function only (an attribute such as `self.store` or a value returned by another call is not followed); classes are matched by their last name, so two project classes of one name share their methods; `.sql` files are read only when tracked (`git grep`).
 - P20 questions: `flow` is one hop per call and never a whole-program analysis; calls through `getattr`, a dict of functions, `functools.partial` or an object of unknown type are not sites (`callers` lists them as possible calls); `nonlocal`/`global` rebinding, attribute values (use `attribute`) and values passed inside `*args` are not followed. `calls` matches by name, not by callee (a method of another class with the same name is a `yes`). Constructed-instance methods: only the three receiver forms above, one file at a time. `--history` does not follow renamed files, reads at most 200 commits of the file, and does not see a `CREATE TABLE` built at run time. Not built in P20 (bound reached): outline's base side as a third column at a merge conflict, `.sql` files in a docs-like folder indexed as SQL, guard lines naming `flow`/`calls`, and the tool-server tools for `flow`, `calls` and the two `--history` forms.
 - Module imports by path: `importlib`, `__import__`, star imports and `sys.path` edits are not followed; a bare name
