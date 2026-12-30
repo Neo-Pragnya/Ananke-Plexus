@@ -247,7 +247,8 @@ Reference: `docs/reference/graph-first.md`; guides: Parallel agents, Saving toke
     line gives the variable is outside it.
   - P27: `super(X, self).m()` is followed from the class after X in `callers`, `inherits` and `flow --forward`; `symbol
     NAME --rev REV` also lists definitions inside functions; which functions write a table named at run time is kept per
-    file, so the first `table` after an edit reads less.
+    file, so the first `table` after an edit reads less; `table --column` also knows the columns named after the first
+    120 characters of a statement.
   - `literal` labels strings used as code that the facts index does not hold (conditional expression, subscript
     key, default value, return value, set/list member, dict key/value, …; anything else `string`); for words, or
     when nothing is found, it names the document search the guard allows (comments and documents are not indexed).

@@ -1,7 +1,7 @@
 """P14 D: ``context table T --verb VERB --column COLUMN``, from the SQL evidence the facts already keep.
 
-Synthetic project in a scratch repository and HOME. A row whose evidence was cut before the column could appear is
-"cannot tell", never dropped as not matching.
+Synthetic project in a scratch repository and HOME. A column named after the 120 characters of evidence is known from the
+names kept beside it (P27; "cannot tell" before); one past those too is "cannot tell", never dropped as not matching.
 """
 
 from __future__ import annotations
@@ -73,13 +73,13 @@ def test_verb_and_column(repo: Path) -> None:
     text = str(result["text"])
     assert _symbols(result) == {"weigh", "wide"}
     assert "3 rows left out (another verb, or the column is not in the statement)" in text
-    assert "cannot tell" in next(r for r in text.splitlines() if " wide " in r)
+    assert "cannot tell" not in text  # wide names it after the cut
     assert "SQL evidence kept" in text  # what the filter looked at
 
 
 def test_verb_only_and_column_only(repo: Path) -> None:
     assert _symbols(questions.table(repo, "plots", verb="INSERT")) == {"plant"}
-    assert _symbols(questions.table(repo, "plots", column="label")) == {"tag", "plant", "wide"}
+    assert _symbols(questions.table(repo, "plots", column="label")) == {"tag", "plant"}
 
 
 def test_filter_leaving_nothing_is_said(repo: Path) -> None:

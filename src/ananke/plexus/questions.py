@@ -1128,9 +1128,18 @@ _SQL_VERBS = ("SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE", "MERGE", "CREAT
 _EVIDENCE_CHARS = 120  # facts.TableUse.evidence is cut there
 
 
-def _sql_doubt(text: str, own: str, verb: str | None, column: str | None) -> str | None:
+# ``INSERT INTO t (id, {...})``, ``SET {...}``, ``SELECT {...}``: columns the statement does not spell out.
+_OPEN_COLUMNS = re.compile(
+    r"\binto\s+\S+\s*\([^()]*\{\.\.\.\}|\b(?:set|select)\s+\{\.\.\.\}", re.IGNORECASE
+)
+
+
+def _sql_doubt(
+    text: str, own: str, verb: str | None, column: str | None, rest: str = ""
+) -> str | None:
     """ "" when a statement's evidence has the verb and names the column, None when it does not, else why it cannot
-    say (cut before the column, no verb first). ``own`` is the statement's verb when the evidence starts otherwise."""
+    say (cut before the column, no verb first). ``own`` is the statement's verb when the evidence starts otherwise,
+    ``rest`` the names past the cut."""
     first = own or text.split(" ", 1)[0].upper()
     doubt = ""
     if verb and first != verb:
@@ -1138,7 +1147,12 @@ def _sql_doubt(text: str, own: str, verb: str | None, column: str | None) -> str
             return None
         doubt = "the statement does not start with a verb"
     if column and not re.search(rf"(?<![\w.]){re.escape(column)}(?!\w)", text, re.IGNORECASE):
-        if len(text) < _EVIDENCE_CHARS:
+        named = {n.lower() for n in rest.split()}
+        if column.lower() in named:
+            return doubt
+        if _OPEN_COLUMNS.search(text):
+            return doubt or "its columns are put together at run time"
+        if len(text) < _EVIDENCE_CHARS or (rest and "..." not in named):
             return None
         doubt = doubt or f"the evidence is cut at {_EVIDENCE_CHARS} characters"
     return doubt
@@ -1146,17 +1160,17 @@ def _sql_doubt(text: str, own: str, verb: str | None, column: str | None) -> str
 
 def _sql_filter(
     rows: dict[tuple[str, ...], dict[str, Any]],
-    uses: dict[tuple[str, ...], list[tuple[int, str, str]]],
+    uses: dict[tuple[str, ...], list[tuple[int, str, str, str]]],
     verb: str | None,
     column: str | None,
 ) -> int:
-    """Keep the rows one of whose statements (``uses``: line, evidence, verb) passes :func:`_sql_doubt`, each shown
+    """Keep the rows one of whose statements (``uses``: line, evidence, verb, names past the cut) passes :func:`_sql_doubt`, each shown
     by the first that does; one that only cannot say is marked ``cannot tell``. Returns how many were left out."""
     out = 0
     for key, row in list(rows.items()):
-        stated = uses.get(key) or [(row["line"], str(row.get("evidence") or ""), "")]
-        passed = [(d, line, text) for line, text, own in sorted(stated, key=lambda s: s[0])
-                  if (d := _sql_doubt(text, own, verb, column)) is not None]  # fmt: skip
+        stated = uses.get(key) or [(row["line"], str(row.get("evidence") or ""), "", "")]
+        passed = [(d, line, text) for line, text, own, rest in sorted(stated, key=lambda s: s[0])
+                  if (d := _sql_doubt(text, own, verb, column, rest)) is not None]  # fmt: skip
         if not passed:
             rows.pop(key)
             out += 1
@@ -1226,7 +1240,7 @@ def _table_uses(index: Any, names: set[str] | None) -> list[tuple[str, TableUse,
                 ]
                 for user_rel, user in users:
                     via = TableUse(
-                        use.name, use.mode, user.symbol, user.line, use.evidence, use.verb
+                        use.name, use.mode, user.symbol, user.line, use.evidence, use.verb, use.rest
                     )
                     found.append((user_rel, via, use.symbol))
                 if users:
@@ -1294,7 +1308,7 @@ def table(
     if verb != "CREATE":  # a table's definition is neither a read nor a write
         found = [f for f in found if f[1].mode != "creates"]
     rows: dict[tuple[str, ...], dict[str, Any]] = {}
-    uses: dict[tuple[str, ...], list[tuple[int, str, str]]] = {}
+    uses: dict[tuple[str, ...], list[tuple[int, str, str, str]]] = {}
     for rel, use, through in found:
         key = (
             rel,
@@ -1302,7 +1316,7 @@ def table(
             _side(rel, use.line),
         )  # each side of a merge conflict is its own row
         said = use.evidence + (f" (through {through})" if through else "")
-        uses.setdefault(key, []).append((use.line, said, use.verb))
+        uses.setdefault(key, []).append((use.line, said, use.verb, use.rest))
         row = rows.setdefault(
             key,
             {
@@ -1356,7 +1370,7 @@ def table(
     if verb or column:
         lines[0] += (
             f"; {asked}: {left_out} rows left out (another verb, or the column is not in the statement), "
-            f"from the SQL evidence kept for each statement (at most {_EVIDENCE_CHARS} characters)"
+            f"from the SQL evidence kept for each statement (at most {_EVIDENCE_CHARS} characters, and the names after them)"
         )
     for row in shown:
         lines.append(

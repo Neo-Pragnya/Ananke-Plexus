@@ -509,12 +509,12 @@ passing it, a last line says how many calls in how many files were looked at, an
 said. `--outside` applies; `--path` picks the definition.
 
 **Filtering a table by verb and column: `table T --verb VERB --column COL`.** The facts keep, per table, kind and
-symbol, every SQL statement as evidence, cut at 120 characters (P26; its first only, before); the filters read that and
-nothing else (no re-reading of the source). A row stays when one of its statements has the verb and names the column,
+symbol, every SQL statement as evidence, cut at 120 characters (P26; its first only, before), and the names
+that follow the cut (P27; at most 2,000 characters of them); the filters read that and nothing else (no re-reading of the source). A row stays when one of its statements has the verb and names the column,
 and shows the first that does, with its line. It is left out when every statement has another verb of the closed list
-(`SELECT INSERT UPDATE DELETE REPLACE MERGE CREATE ALTER DROP`), or the column is not in a statement shorter
-than the cut; it stays, marked `(cannot tell: …)`, when no statement passes and one has no verb of its own (an ORM
-row, a table named by a parameter) or was cut before the column could appear. A statement behind `WITH` counts by its
+(`SELECT INSERT UPDATE DELETE REPLACE MERGE CREATE ALTER DROP`), or the column is in none; it stays, marked `(cannot tell: …)`, when no statement passes and one has no verb of its own (an ORM
+row, a table named by a parameter) or has more names than are kept, or puts its columns
+together at run time (`INSERT INTO t ({cols})`, P27). A statement behind `WITH` counts by its
 own verb. `--verb create` lists the code that holds the table's `CREATE TABLE` (`creates`); without it a definition is
 neither a read nor a write and is not listed. The first line counts the rows left out.
 
@@ -1291,8 +1291,9 @@ the budget). A refusal that is decided stands when only the closing of the board
   only when the name has exactly one definition, and otherwise the filtered-out calls that pass arguments by
   position are counted in a line of their own (`N of the calls filtered out pass arguments by position, not
   matched …`).
-- `table --verb/--column` reads the evidence the facts keep, cut at 120 characters: a column named after the cut is
-  `cannot tell`.
+- `table --verb/--column` reads the evidence the facts keep and the names after the cut: a column named past the
+  first 2,000 characters of those is `cannot tell`, and in a `.sql` file one named after the 120th character is. A
+  name counts wherever it stands in the statement, in a `WHERE` or a quoted value too.
 - An inverted pipe search is judged by its producers alone; a producer outside the guard's rules (`diff A B`) is
   allowed, as for any pipe search.
 - The guard's time budget is its own CPU time; the wall cap of 1.5 s is checked at fixed points and, on the main

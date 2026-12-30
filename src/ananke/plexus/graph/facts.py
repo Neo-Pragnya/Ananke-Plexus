@@ -23,7 +23,7 @@ _SPEC = "docs/reference/graph-first.md"
 # Bump when ``extract`` changes what it produces; it is part of the fragment cache's extractor stamp (§1.1).
 # "3": a constant carries its entries (key, value text) and a note when it is not a literal.
 # "4": every SQL statement of a symbol is kept (it was its first per table and mode), with its verb; CREATE TABLE too.
-# "5": the functions whose SQL write names its table at run time.
+# "5": the functions whose SQL write names its table at run time; the names of a statement past the cut evidence.
 FACTS_VERSION = "5"
 
 # ``LiteralUse.role``: "raises" | "compares" | "keyword:<name>" | "dict:<key>" | "decorator" | "match" | "argument"
@@ -33,6 +33,8 @@ MAX_MEMBERS = 500
 MAX_ENTRY_CHARS = 160  # one entry's value text, on one line
 MAX_FACTS = 20_000  # of each kind, per file
 MAX_SQL_CHARS = 200_000
+MAX_REST_CHARS = 2_000  # names of one statement kept beside its evidence
+_NAMES = re.compile(r"[A-Za-z_]\w*")
 # Keyword arguments and dict keys whose string value is a fact whatever its shape (§1.1, plus words of the same kind).
 REASON_KEYS = frozenset(
     {
@@ -109,6 +111,7 @@ class TableUse:
     verb: str = (
         ""  # the statement's verb, when the evidence does not start with it (WITH ..., a script)
     )
+    rest: str = ""  # the names of the statement the cut evidence does not show; "..." at the end when not all
 
 
 @dataclass(frozen=True)
@@ -372,6 +375,21 @@ def _walk(node: ast.AST) -> Iterator[ast.AST]:
 
 
 _Scope = tuple[str, str, str]  # (symbol, kind: module | class | nested | function, class name)
+
+
+def _rest(said: str, evidence: str) -> str:
+    """The names of a statement that its cut evidence does not show whole, in order, at most MAX_REST_CHARS."""
+    if len(said) == len(evidence):
+        return ""
+    shown = set(_NAMES.findall(evidence))
+    if (
+        said[len(evidence)].isalnum() or said[len(evidence)] == "_"
+    ):  # cut inside a name: half a name is none
+        shown.discard((_NAMES.findall(evidence) or [""])[-1])
+    names = " ".join(n for n in dict.fromkeys(_NAMES.findall(said)) if n not in shown)
+    if len(names) <= MAX_REST_CHARS:
+        return names or "."  # cut, and nothing new after it
+    return names[:MAX_REST_CHARS].rsplit(" ", 1)[0] + " ..."
 
 
 class _Reader:
@@ -782,7 +800,8 @@ class _Reader:
             return
         for ref in [*sql.refs, *sql.made]:
             said = text[ref.start : ref.end].replace(data_model.DYNAMIC, "{...}")
-            evidence = " ".join(said.split())[:120]
+            said = " ".join(said.split())
+            evidence = said[:120]
             name = ref.name
             if not 0 < len(name) <= MAX_LITERAL_CHARS:
                 continue
@@ -791,6 +810,6 @@ class _Reader:
             verb = "" if evidence.split(" ", 1)[0].upper() == ref.verb else ref.verb
             self._keep(
                 self.tables,
-                (name.lower(), mode, symbol, verb, evidence),
-                TableUse(name, mode, symbol, at, evidence, verb),
+                (name.lower(), mode, symbol, verb, said),
+                TableUse(name, mode, symbol, at, evidence, verb, _rest(said, evidence)),
             )

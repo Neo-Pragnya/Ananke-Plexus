@@ -216,3 +216,36 @@ def test_only_files_with_a_run_time_writer_are_read_again(
     monkeypatch.setattr(lookup, "_git", lambda r, *a: (asked.append(a), whole(r, *a))[1])
     assert "shop/clear.py:1 wipe" in ask(root, "table", "lids", "--writes")
     assert not [a for a in asked if a[0] == "grep" and any("delete[[:space:]]" in x for x in a)]
+
+
+# ── table --column: names after the cut of the evidence ───────────────────────────────────────────
+
+
+def test_a_column_named_after_the_cut_is_known(tmp_path: Path) -> None:
+    many = ", ".join(f"shelf_{i}" for i in range(14))
+    far = ", ".join(f"a_rather_long_name_of_a_shelf_{i}" for i in range(80))
+    root = a_repo(
+        tmp_path / "r",
+        {
+            "shop/__init__.py": "",
+            "shop/stock.py": (
+                f"def fill(db):\n    db.execute('INSERT INTO jars ({many}, colour) VALUES (1)')\n\n\n"
+                f"def plain(db):\n    db.execute('INSERT INTO jars ({many}) VALUES (1)')\n\n\n"
+                f"def vast(db):\n    db.execute('INSERT INTO jars ({far}, colour) VALUES (1)')\n"
+            ),
+        },
+    )
+    text = ask(root, "table", "jars", "--verb", "insert", "--column", "colour")
+    assert " fill " in text and " plain " not in text
+    assert text.count("cannot tell") == 1 and " vast " in text  # more names than are kept
+
+
+def test_columns_put_together_at_run_time_are_not_ruled_out(tmp_path: Path) -> None:
+    source = (
+        "def pour(db, cols):\n    db.execute(f'INSERT INTO jars ({cols}) VALUES (1)')\n\n\n"
+        "def lid(db, ids):\n    db.execute(f'UPDATE jars SET lid = 1 WHERE id IN ({ids})')\n"
+    )
+    root = a_repo(tmp_path / "r", {"shop/__init__.py": "", "shop/stock.py": source})
+    text = ask(root, "table", "jars", "--column", "colour")
+    assert " pour " in text and "cannot tell: its columns are put together at run time" in text
+    assert " lid " not in text
