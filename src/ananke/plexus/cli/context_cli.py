@@ -850,20 +850,25 @@ def doc(
     since: str | None = typer.Option(
         None, "--since", help="Only names whose definition changed since this commit"
     ),
+    classes: bool = typer.Option(
+        False, "--all-classes", help="List every class, not only those that are mostly right"
+    ),
     rev: str | None = _REV,
     budget: int | None = typer.Option(
         None, "--budget", help="About how many tokens (default 1500; 4000 with --all)"
     ),
     as_json: bool = _JSON,
 ) -> None:
-    """The code names, options and stated values a page writes, against the code: not found, found elsewhere, another
-    signature or value, unknown options, texts no source holds. It says nothing about the prose."""
+    """The code names, options and stated values a page writes, against the code: names not found, another signature
+    or value, unknown options; a count of the rest (found elsewhere, texts no source holds, cannot tell). It says
+    nothing about the prose."""
     from ananke.plexus.context import ContextError
     from ananke.plexus.docpage import doc as run
 
     try:
         result = _at(project, "doc", f"doc {page}", rev, None,
-                     lambda _w: run(project, page, every=every, since=since, head=rev, budget=budget))  # fmt: skip
+                     lambda _w: run(project, page, every=every, since=since, head=rev,
+                                    budget=budget, classes=classes))  # fmt: skip
     except ContextError as exc:
         raise _fail(exc) from exc
     _answer(result, as_json)

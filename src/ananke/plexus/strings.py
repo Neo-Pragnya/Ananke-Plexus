@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +28,29 @@ Parts = list[str]
 def _plain(text: str) -> str:
     """Whitespace as one space: a wrapped docstring reads as its sentence."""
     return re.sub(r"\s+", " ", text)
+
+
+class Phrases:
+    """Which of many phrases a text holds, without trying each: a phrase of two words or more is tried only where the
+    text has the same signs between the same two letters."""
+
+    _joint = re.compile(r"(?=(\w\W+\w))")
+
+    def __init__(self, phrases: Iterable[str]) -> None:
+        self.by_joint: dict[str, list[str]] = {}
+        self.rest: list[str] = []
+        for phrase in phrases:
+            joints = self._joint.findall(phrase)
+            if joints:
+                self.by_joint.setdefault(max(joints, key=len), []).append(phrase)
+            else:
+                self.rest.append(phrase)
+
+    def held(self, text: str) -> set[str]:
+        found = {p for p in self.rest if p in text}
+        for joint in set(self._joint.findall(text)) & self.by_joint.keys():
+            found.update(p for p in self.by_joint[joint] if p in text)
+        return found
 
 
 def _template(text: str) -> str:
@@ -131,9 +154,17 @@ def candidates(
     places: dict[str, dict[str, list[int]]] = {w: {} for w in every}
     held_by = re.compile("|".join(sorted(map(re.escape, every), key=lambda w: -len(w))))
     within = {w: [v for v in every if v in w] for w in every}  # a word may stand in another
+    tokens = re.compile(r"\w+")
+    inside: dict[str, set[str]] = {}  # a word of the source → the words looked for in it
     for rel, line, text in grep_any(root, every, "*.py", "*.pyi"):
         if _within(rel, scope):
-            for word in {v for w in held_by.findall(text) for v in within[w]}:
+            held_here: set[str] = set()
+            for token in set(tokens.findall(text)):
+                if (words_in := inside.get(token)) is None:
+                    words_in = {v for w in held_by.findall(token) for v in within[w]}
+                    inside[token] = words_in
+                held_here |= words_in
+            for word in held_here:
                 places[word].setdefault(rel, []).append(line)
     out = {}
     for query, words in wanted.items():
@@ -142,14 +173,20 @@ def candidates(
         for rel in {r for w in words for r in places[w]}:
             marks = sorted((line, w) for w in words for line in places[w].get(rel, ()))
             lines: set[int] = set()
-            most = first = 0
-            for last, (line, _) in enumerate(marks):
+            most = first = done = 0
+            near: dict[str, int] = {}  # the words from ``first`` to ``last``, how often each
+            for last, (line, word) in enumerate(marks):
+                near[word] = near.get(word, 0) + 1
                 while line - marks[first][0] > NEAR:
+                    gone = marks[first][1]
+                    near[gone] -= 1
+                    if not near[gone]:
+                        del near[gone]
                     first += 1
-                count = len({w for _, w in marks[first : last + 1]})
-                if count >= enough:
-                    lines |= {n for n, _ in marks[first : last + 1]}
-                    most = max(most, count)
+                if len(near) >= enough:
+                    lines.update(n for n, _ in marks[max(first, done) : last + 1])
+                    done = last + 1
+                    most = max(most, len(near))
             if lines:
                 held[rel] = (most, sorted(lines))
         ordered = sorted(held, key=lambda r: (-held[r][0], r))
@@ -182,6 +219,7 @@ def search_all(
         for rel in files:
             asked.setdefault(rel, []).append(query)
     finds = {q: _Find(q, match, known) for q in queries}
+    many = Phrases({f.flat for f in finds.values()}) if match == "contains" and len(finds) > 8 else None  # fmt: skip
     for rel in sorted(asked):
         lines = sorted({n for q in asked[rel] for n in chosen[q][0][rel]})
         trees = trees_near(root, rel, lines)
@@ -189,7 +227,13 @@ def search_all(
             finds[query].broken.append(rel)
         for _, tree, where in trees:
             for row in _strings(tree, None if where else lines):
-                for query in asked[rel]:
+                some = asked[rel]
+                if many and (
+                    row[2] or GAP not in row[4]
+                ):  # nothing to fill in: the text holds it or not
+                    held = many.held(_plain(row[4]))
+                    some = [q for q in some if finds[q].flat in held] if held else []
+                for query in some:
                     finds[query].look(rel, row, where)
     return {q: finds[q].result(len(chosen[q][0]), chosen[q][1]) for q in queries}
 

@@ -228,7 +228,7 @@ def test_the_ones_to_look_at_come_first_with_their_lines(shop: Path) -> None:
     (shop / "page.md").write_text(
         "`fire`\n\n`vent()`\n\nagain `vent()`\n\n`HEAT_LIMIT = 300`\n\n`reconciled`\n"
     )
-    result = doc(shop, "page.md")
+    result = doc(shop, "page.md", classes=True)
     lines = result["text"].splitlines()
     assert lines[0].startswith(
         "page.md: not found 1, value differs 1, text in no source 1, found 1"
@@ -238,7 +238,7 @@ def test_the_ones_to_look_at_come_first_with_their_lines(shop: Path) -> None:
     assert lines.index("value differs:") < lines.index("found:")
     assert "nothing here says whether the prose is true" in result["text"]
     assert result["counts"]["missing"] == 1
-    small = doc(shop, "page.md", budget=200)["text"]
+    small = doc(shop, "page.md", budget=200, classes=True)["text"]
     assert len(small) <= len(result["text"])
 
 

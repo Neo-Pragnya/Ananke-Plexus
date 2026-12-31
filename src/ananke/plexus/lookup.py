@@ -59,15 +59,19 @@ def _hits(listed: str) -> list[tuple[str, int, str]]:
 KEPT_TREES: ContextVar[dict[str, ast.Module | None] | None] = ContextVar("kept_trees", default=None)
 
 
-def grep_any(root: Path, words: list[str], *paths: str) -> list[tuple[str, int, str]]:
+def grep_any(root: Path, words: list[str], *paths: str, names: bool = False) -> list[tuple[str, int, str]]:  # fmt: skip
     """Every line holding one of ``words``, as (path, line, text). One pattern of alternatives: a list of fixed strings
-    costs git a pass each. Where git has no such patterns (or finds nothing) the list is asked."""
+    costs git a pass each. Where git has no such patterns (or finds nothing) the list is asked, and may give more.
+    ``names``: a word that is a name is looked for as a whole word."""
     found: list[tuple[str, int, str]] = []
     for start in range(0, len(words), 150):
         some = words[start : start + 150]
         tail = ("--", *(paths or (".",)), ":(exclude).ananke")
         shared = ("grep", "-n", "-I", "--untracked")
-        listed = _git(root, *shared, "-P", "-e", "|".join(map(re.escape, some)), *tail)
+        alone = [w for w in some if names and w.isidentifier()]
+        any_of = "|".join(map(re.escape, [w for w in some if w not in set(alone)]))
+        whole = rf"(?<!\w)(?:{'|'.join(alone)})(?!\w)" if alone else ""
+        listed = _git(root, *shared, "-P", "-e", "|".join(p for p in (whole, any_of) if p), *tail)
         listed = listed or _git(root, *shared, "-F", *(x for w in some for x in ("-e", w)), *tail)
         found += _hits(listed)
     return found

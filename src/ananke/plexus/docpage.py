@@ -43,6 +43,15 @@ CLASSES = {
     "other": "not a code name of this project",
 }
 LOOK = ("missing", "elsewhere", "signature", "value", "option", "no_text", "cannot")
+LISTED = (
+    "missing",
+    "signature",
+    "value",
+    "option",
+)  # what an answer lists unless asked for every class
+NO_FILE = "no such Python file"
+BARE = "not found, neither called nor dotted"  # a sample word more often than a stale name
+_DOTTED = re.compile(r"[A-Za-z_]\w*\.[A-Za-z_]")
 _IDENT = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
 _PATH = re.compile(r"^(\.{0,2}/?(?:[\w.@-]+/)*[\w.@-]*\.([A-Za-z][A-Za-z0-9]{0,8}))(?:(?:::|:)([\w.]+(?:-\d+)?)|#L(\d+)\S*)?$")  # fmt: skip
 _FILES = frozenset(["cfg", "conf", "css", "csv", "db", "env", "gif", "gz", "html", "ini", "ipynb", "jpg", "js", "json", "jsonl", "jsx", "lock", "log", "md", "mjs", "parquet", "pdf", "plist", "png", "py", "pyi", "rs", "rst", "sh", "sql", "sqlite", "sqlite3", "svg", "tar", "tgz", "toml", "ts", "tsv", "tsx", "txt", "whl", "xml", "yaml", "yml", "zip"])  # fmt: skip
@@ -67,6 +76,7 @@ class Row:
     shaped: bool = False  # written as a code name: a call, a dotted, snake-case or camel-case name
     lines: list[int] = field(default_factory=list)
     last: str = ""  # the last part of a dotted name whose owner the project doesn't define
+    command: bool = False  # a word of a command line of the project's own program
     instead: tuple[str, str, str, str] | None = (
         None  # what it is (how, at, note, name) unless it is a text
     )
@@ -420,7 +430,7 @@ class _Page:
                     continue
             else:
                 how, path = each.how, label
-            self.add(label, line, how, each.at, each.note, each.word)
+            self.add(label, line, how, each.at, each.note, each.word).command = True
 
     def path(self, text: str, line: int) -> bool:
         found = _PATH.match(text)
@@ -440,7 +450,7 @@ class _Page:
             elif same and "/" in want:
                 self.add(text, line, "elsewhere", same[0], "no file at that path")
             else:
-                self.add(text, line, "missing", note="no such Python file")
+                self.add(text, line, "missing", note=NO_FILE)
             return True
         if inner and not inner[0].isdigit() and suffix in ("py", "pyi"):
             hits = [h for f in files if (h := self.code.in_file(f, inner.split(".")))]
@@ -1003,11 +1013,12 @@ def _texts(code: _Code, pages: list[_Page]) -> dict[str, _Seen]:
     names = {w for w in words if w.isidentifier()}
     phrases = sorted(words - names)
     pattern = re.compile(r"\w+")
+    among = strings.Phrases(phrases)
     held: dict[str, dict[str, list[int]]] = {}
-    for path, line, text in lookup.grep_any(code.root, sorted(words), ".", ":(exclude)*.md", ":(exclude)*.lock"):  # fmt: skip
+    for path, line, text in lookup.grep_any(code.root, sorted(words), ".", ":(exclude)*.md", ":(exclude)*.lock", names=True):  # fmt: skip
         if path in asked:
             continue
-        on = (names & set(pattern.findall(text))) | {p for p in phrases if p in text}
+        on = (names & set(pattern.findall(text))) | among.held(text)
         for word in on:
             quoted = f'"{word}"' in text or f"'{word}'" in text
             if quoted and path.endswith(".py") and not is_test_path(path) and not text.lstrip().startswith("#"):  # fmt: skip
@@ -1217,6 +1228,26 @@ def _since(code: _Code, pages: list[_Page], since: str, head: str | None) -> str
     return f"{change.base.label} and {change.head.label}"
 
 
+def _listed(row: Row) -> bool:
+    """Whether a default answer lists the row: a class that is mostly right, and of the names not found those written
+    as a call, dotted, or as a subcommand (a bare word or a file name is a sample more often)."""
+    if row.how != "missing":
+        return row.how in LISTED
+    if row.command or "(" in row.text:
+        return True
+    return _DOTTED.search(row.text) is not None and row.note != NO_FILE
+
+
+def _left_out(rows: list[Row]) -> list[str]:
+    """One line for each class a default answer does not list."""
+    count: dict[str, int] = {}
+    for row in rows:
+        if row.how in LOOK and not _listed(row):
+            label = BARE if row.how == "missing" else CLASSES[row.how]
+            count[label] = count.get(label, 0) + 1
+    return [f"{label}: {n} (--all-classes lists them)" for label, n in count.items()]
+
+
 def _line(row: Row) -> str:
     at = f"  {row.at}" if row.at else ""
     where = ",".join(map(str, row.lines[:4])) + ("+" if len(row.lines) > 4 else "")
@@ -1228,7 +1259,7 @@ def _counts(rows: list[Row]) -> str:
     return ", ".join(f"{CLASSES[k]} {n}" for k, n in count.items() if n) or "no code names"
 
 
-def _body(page: _Page, budget: int, again: str, limit: int | None = None) -> list[str]:
+def _body(rows_: list[Row], budget: int, again: str, limit: int | None = None) -> list[str]:
     """The rows to look at, by class, then what was found, within ``budget`` tokens."""
     from ananke.plexus.context import estimate_tokens
 
@@ -1236,7 +1267,7 @@ def _body(page: _Page, budget: int, again: str, limit: int | None = None) -> lis
     spent = 0
     left: dict[str, int] = {}
     for how in (*LOOK, "text", "found"):
-        rows = [r for r in page.rows if r.how == how]
+        rows = [r for r in rows_ if r.how == how]
         if not rows or (limit is not None and how not in LOOK):
             continue
         if how in ("text", "found"):  # they agree: one line, by file
@@ -1271,9 +1302,10 @@ def _pages(code: _Code, folder: str) -> list[str]:
 
 
 def doc(root: Path, page: str, *, every: bool = False, since: str | None = None, head: str | None = None,
-        budget: int | None = None) -> dict[str, Any]:  # fmt: skip
+        budget: int | None = None, classes: bool = False) -> dict[str, Any]:  # fmt: skip
     """``context doc PAGE`` (or ``every`` page of a folder): see the module's text. ``since``: only the names whose
-    definition changed between that commit and the head (``head``: the ``--rev`` in place, None for the working tree)."""
+    definition changed between that commit and the head (``head``: the ``--rev`` in place, None for the working tree).
+    ``classes``: list the rows of every class; with ``since`` they always are."""
     from ananke.plexus.context import ContextError, _inside, estimate_tokens, source_text
     from ananke.plexus.questions import _finish
 
@@ -1305,36 +1337,48 @@ def doc(root: Path, page: str, *, every: bool = False, since: str | None = None,
         lookup.KEPT_TREES.reset(token)
     lines: list[str] = []
     flags = (f" --since {since}" if since else "") + (f" --rev {head}" if head else "")
+    flags += " --all-classes" if classes else ""
+    whole = classes or since is not None
+
+    def shown(rows: list[Row]) -> list[Row]:  # the rows an answer lists
+        return rows if whole else [r for r in rows if _listed(r)]
+
+    def head_of(rows: list[Row]) -> str:
+        return _counts(rows if whole else [r for r in rows if _listed(r) or r.how not in LOOK])
+
     for made in pages:
         made.rows = _merge(made.rows)
     total = [r for p in pages for r in p.rows]
     if every:
-        lines.append(f"{len(pages)} pages in {rel}: {_counts(total)}")
+        lines.append(f"{len(pages)} pages in {rel}: {head_of(total)}")
+        lines += [] if whole else _left_out(total)
         if len(rels) > MAX_PAGES:
             lines.append(f"cannot tell: {len(rels) - MAX_PAGES} more pages were not read")
     if since:
         lines.append(f"only names whose definition changed between {between}")
-    order = sorted(pages, key=lambda p: (-sum(r.how in LOOK[:6] for r in p.rows), p.rel)) if every else pages  # fmt: skip
+    order = sorted(pages, key=lambda p: (-sum(r.how in LOOK[:6] for r in shown(p.rows)), p.rel)) if every else pages  # fmt: skip
     spent, quiet = 0, 0
     for made in order:
-        look = any(r.how in LOOK for r in made.rows)
+        look = any(r.how in LOOK for r in shown(made.rows))
         if every and (not look or spent > size):
             quiet += 1
             continue
-        lines.append(f"{made.rel}: {_counts(made.rows)}")
+        lines.append(f"{made.rel}: {head_of(made.rows)}")
         again = f"ananke context doc {made.rel}{flags}" + ("" if every else f" --budget {min(MAX_BUDGET, size * 3)}")  # fmt: skip
-        lines += (shown := _body(made, max(100, size // 6) if every else size, again, 9 if every else None))  # fmt: skip
-        spent += estimate_tokens("\n".join([*shown, lines[-1]]))
+        lines += (body := _body(shown(made.rows), max(100, size // 6) if every else size, again, 9 if every else None))  # fmt: skip
+        spent += estimate_tokens("\n".join([*body, lines[-1]]))
+        if not every and not whole:
+            lines += _left_out(made.rows)
         if made.unread and not every:
             what = ", ".join(f"{n} {k}" for k, n in sorted(made.unread.items()))
             lines.append(f"blocks not read (no code names expected): {what}")
     if quiet:
-        lines.append(f"{quiet} pages not shown: nothing to look at, or past the budget (--json has every row)")  # fmt: skip
+        lines.append(f"{quiet} pages not shown: nothing to list, or past the budget (--json has every row)")  # fmt: skip
     if code.clis().files and len(code.clis().files) > 200:
         lines.append("cannot tell: more than 200 files write a parser; the rest were not read")
     lines.append("Code spans and code blocks only: nothing here says whether the prose is true.")
     rows = [{"page": p.rel, "line": r.line, "lines": r.lines, "text": r.text, "class": r.how, "at": r.at, "name": r.name,
-             "note": r.note} for p in pages for r in p.rows]  # fmt: skip
+             "note": r.note, "listed": _listed(r)} for p in pages for r in p.rows]  # fmt: skip
     counts = {k: sum(r.how == k for r in total) for k in CLASSES}
     return _finish(root, lines, [p.rel for p in pages],
                    {"found": bool(pages), "pages": [p.rel for p in pages], "counts": counts, "names": rows})  # fmt: skip

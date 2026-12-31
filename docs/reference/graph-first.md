@@ -226,7 +226,7 @@ statuses: **0** done, **1** an outcome a script must detect (named per command),
 | `context callers NAME` for a Python builtin (`open`, `builtins.open`, `io.open`, `exec`, `getattr`, ...) | the builtin's calls, other uses and import lines, a bare name counted by Python's scope rules; bare uses bound to something else listed, not counted; `N sites not decided:` for the rest; project definitions of the same name after it (below) | — (nothing found is said, never `0 callers`) |
 | `context fileops [PATH] [--kind K]... [--writes] [--rev REV] [--json]` | every call in PATH of the closed table of file-system callables (open/create, remove, rename/link/copy, mode/owner/time, truncate), grouped by kind; `--writes` leaves out opens a literal mode proves read-only (below) | no call found |
 | `context constant NAME --keys \| --key K \| --value V [--rev REV] [--json]` | the keys alone (at most 300, then a "more" count), what NAME maps K to, or the entries whose value holds V; the default answer has the entries, one line each (at most 40; below) | no such entry, or not a literal |
-| `context doc PAGE [--since REV] [--rev REV] [--budget N] [--json]`, `context doc FOLDER --all` | the code names, options and stated values a Markdown page writes, each against the code (below) | no such page |
+| `context doc PAGE [--all-classes] [--since REV] [--rev REV] [--budget N] [--json]`, `context doc FOLDER --all` | the code names, options and stated values a Markdown page writes, each against the code (below) | no such page |
 | `context inherits CLASS \| CLASS.METHOD \| .METHOD [--path P] [--rev REV] [--json]` | a class's bases in order (library bases named and marked external), its method order, the methods it overrides and its subclasses at every level; a method: what it overrides, who overrides it and where its `super()` call goes for each class below; `.METHOD`: every class that defines it (below) | no such class or method |
 | `context params P [--annotation A] [--default D] [--path P] [--rev REV] [--json]` | the functions and methods taking a parameter P (annotation and default as written), then the calls passing `P=` by keyword (below) | none |
 | `context literal TEXT --history [--path P] [--rev REV] [--json]` | the commits (newest first, at most 20) where the number of lines holding TEXT in tracked files changed, before and after, first seen and last removed (below) | no such commit |
@@ -381,6 +381,12 @@ every name in them one class, the ones to look at first, with the lines of the p
 | text in source | a string of the code holds it; also across a run-time value (`pot 7 is on the shelf`) |
 | found | the definition, field, parameter or module, with its place; "whose it is was not checked" for `thing.name()` on an object the page names itself |
 | not a code name of this project | Python's own names, other programs' command lines, files, numbers, names from outside |
+
+The answer lists only the classes that are mostly right (P31): signature differs, value differs, option unknown, and
+of the names not found those written as a call, with a dot, or as a subcommand of the project's program. Each other
+class to look at (a bare name or a file not found, found elsewhere, text in no source, cannot tell) is one line with its
+count; `--all-classes` lists them, and what agrees. With `--since` every class is listed. In `--json` each row says
+whether it is `listed`.
 
 Command lines of the project's own programs (`[project.scripts]`, `python -m`, a script's path) are followed through
 their subcommands, also where a helper is given the parser. Python blocks are read with their imports; `json`, `yaml`
