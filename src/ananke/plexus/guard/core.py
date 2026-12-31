@@ -138,6 +138,7 @@ class GuardEvent:
     asked: tuple[str, ...] = ()  # a graph command's names or files
     file: str | None = None  # a graph command's ``--path``
     commit: str = ""  # a graph command's ``--rev``
+    slice: str = ""  # of a long definition: ``symbol``'s ``--part N`` or ``--from LINE``
     pair: tuple[str, str] | None = None  # ``changed``: --base and --head ("": the working tree)
     diff: tuple[str, ...] | None = None  # a text diff the line shows (``shell.ShellAction.diff``)
 
@@ -769,7 +770,8 @@ class _Run:
         if file:
             marks.append(self._key("outline", file))
         if command == "symbol":
-            marks += [self._key("symbol", n) for n in names]
+            piece = f" {event.slice}" if event.slice else ""
+            marks += [self._key("symbol", n) + piece for n in names]
             if event.file:
                 file = os.path.normpath(event.file)
         if command == "changed" and event.pair:
@@ -829,7 +831,8 @@ class _Run:
         return None if found is None else str(found)
 
     def ranged(self, rel: str | None, path: Path | None, *, graph: bool) -> Decision:
-        """A range of lines: refused (or nudged) when it lies inside one definition the graph knows."""
+        """A range of lines: refused (or nudged) when it lies inside one definition the graph knows, until ``symbol``
+        was asked for the slice of it that holds them (a definition of up to 400 lines is one slice)."""
         event, tool = self.event, self.event.tool
         allowed = Decision(True, "", "ranged_read", tool)
         mode = self.settings.range_reads
@@ -837,7 +840,7 @@ class _Run:
             return self.count(allowed, rel)
         if not rel.endswith((".py", ".pyi")) or not rel.endswith(self.settings.source_suffixes):
             return self.count(allowed, rel)
-        from ananke.plexus.guard.reads import inside
+        from ananke.plexus.guard.reads import MAX_BODY_LINES, first_unseen, inside
 
         try:
             if not path.is_file() or path.stat().st_size > MAX_READ_BYTES:
@@ -849,16 +852,21 @@ class _Run:
         check_budget()
         if found is None or not self._listed({found.name.rpartition(".")[2]}) or self.board is None:
             return self.count(allowed, rel)
-        parts = found.name.split(".")
-        if any(
-            self.board.outlined(self.session, self._key("symbol", n), agent=self.agent)
-            for n in (found.name, *parts)
-        ) or any(self._unlocked(t) for t in (found.name, parts[-1], rel)):
+        board = self.board
+
+        def asked(name: str) -> list[str]:
+            return board.slices(self.session, self._key("symbol", name), agent=self.agent)  # type: ignore[no-any-return]
+
+        line = first_unseen(found, *event.lines, asked)
+        if line is None or any(self._unlocked(t) for t in (found.name, found.around[-1][0], rel)):
             return self.count(allowed, rel)
+        past = line >= found.around[-1][2] + MAX_BODY_LINES  # what its first answer shows
+        piece = f" --from {line}" if past else ""
+        what = f"at most {MAX_BODY_LINES} lines" if past else "its whole source"
         message = (
             f"ananke: these lines of {rel} lie inside {found.name} (lines {found.first}-{found.last}). Run "
-            f"`ananke context symbol {found.name} --path {shlex.quote(rel)}{self.suffix}` (its whole source, always current); a "
-            "ranged read of it is allowed after that.\n"
+            f"`ananke context symbol {found.name} --path {shlex.quote(rel)}{piece}{self.suffix}` ({what}, always current); a "
+            f"ranged read of {'those lines' if past else 'it'} is allowed after that.\n"
             f'If that does not answer: ananke context miss "<what you need>" --target {found.name}{self.project}'
             "   — then read it."
         )

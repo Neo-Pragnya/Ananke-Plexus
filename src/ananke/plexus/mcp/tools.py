@@ -103,7 +103,14 @@ def _working_tree_tool(
             text = str(outline(root, str(args.get("path", "")), rev=_opt(args, "rev"))["text"])
         elif name == "symbol":
             text = str(
-                symbol(root, str(args.get("name", "")), path=path, rev=_opt(args, "rev"))["text"]
+                symbol(
+                    root,
+                    str(args.get("name", "")),
+                    path=path,
+                    rev=_opt(args, "rev"),
+                    part=_whole(args, "part"),
+                    start=_whole(args, "from"),
+                )["text"]
             )
         elif name == "callers" and args.get("with"):
             return _question_tool(root, name, args, path)
@@ -178,6 +185,11 @@ def _history_tool(root: Path, name: str, args: dict[str, object]) -> dict[str, o
         return {"ok": False, "summary": exc.message, "details": {"code": exc.code}}
     details = {"text": str(result["text"]), "found": bool(result.get("found"))}
     return {"ok": True, "summary": "context", "details": details}
+
+
+def _whole(args: dict[str, object], key: str) -> int | None:
+    value = args.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def _opt(args: dict[str, object], key: str) -> str | None:

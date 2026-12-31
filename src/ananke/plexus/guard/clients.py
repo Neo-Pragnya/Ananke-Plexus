@@ -182,7 +182,7 @@ def _event(client: str, tool: str, args: Mapping[str, Any], *, cwd: str, session
                           graph_command=found.graph_command, target=found.target, span=found.span,
                           more_paths=found.more_paths, filters=found.filters,
                           piped_read=found.piped_read, lines=found.lines, asked=found.asked,
-                          file=found.file, commit=found.commit, pair=found.pair, diff=found.diff,
+                          file=found.file, commit=found.commit, slice=found.slice, pair=found.pair, diff=found.diff,
                           **base)  # fmt: skip
     if kind == "edit":
         text = next((v for v in args.values() if isinstance(v, str) and "*** " in v), "")
@@ -198,7 +198,7 @@ def _event(client: str, tool: str, args: Mapping[str, Any], *, cwd: str, session
             if not question.strip() or len(question) > MAX_QUESTION_CHARS:
                 return GuardEvent(action="other", **base)
             return GuardEvent(action="miss", target=_text(args.get("target")) or None, **base)
-        from ananke.plexus.guard.shell import GRAPH_COMMANDS
+        from ananke.plexus.guard.shell import GRAPH_COMMANDS, symbol_slice
 
         if command in GRAPH_COMMANDS:
             commit = _text(args.get("rev"))
@@ -212,6 +212,7 @@ def _event(client: str, tool: str, args: Mapping[str, Any], *, cwd: str, session
             pair = (base_rev, _text(args.get("head"))) if base_rev else None
             return GuardEvent(action="graph", graph_command=command, path=outline_path, asked=asked,
                               file=path if command != "outline" else None, commit=commit, pair=pair,
+                              slice=symbol_slice(command, args.get("part"), args.get("from")),
                               **base)  # fmt: skip
     return GuardEvent(action="other", **base)
 

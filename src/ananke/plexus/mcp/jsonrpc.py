@@ -78,9 +78,18 @@ TOOL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
     ),
     "ananke.context.symbol": (
         "One function, method or class with its source; rev: at a commit, against: compared with another; "
-        "history: the commits where its own text changed (named at rev when given).",
+        "history: the commits where its own text changed (named at rev when given); over 400 lines it is cut: "
+        "part (from 1) or from (a line of the file) gives the next lines.",
         _obj(
-            {"name": _S, "path": _S, "history": {"type": "boolean"}, "rev": _S, "against": _S},
+            {
+                "name": _S,
+                "path": _S,
+                "history": {"type": "boolean"},
+                "part": {"type": "integer"},
+                "from": {"type": "integer"},
+                "rev": _S,
+                "against": _S,
+            },
             ["name"],
         ),
     ),

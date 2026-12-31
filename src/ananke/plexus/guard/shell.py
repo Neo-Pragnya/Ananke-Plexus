@@ -115,7 +115,7 @@ _ANANKE_VALUED = frozenset(
     {
         "--project", "--target", "--ran", "--wanted", "--fallback", "--expect", "--path", "--budget",
         "--seed", "--depth", "-o", "--out", "--by", "--since", "--top", "--rev", "--against", "--kind",
-        "--base", "--head", "--only", "--key", "--value", "--from", "--mentions",
+        "--base", "--head", "--only", "--key", "--value", "--from", "--mentions", "--part",
     }
 )  # fmt: skip
 _HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
@@ -149,6 +149,7 @@ class ShellAction:
     asked: tuple[str, ...] = ()  # the names or files an ``ananke context`` command asks about
     file: str | None = None  # its ``--path``
     commit: str = ""  # its ``--rev``
+    slice: str = ""  # of a long definition: ``--part N`` or ``--from LINE`` of ``symbol``
     pair: tuple[str, str] | None = None  # ``changed``: --base and --head ("": the working tree)
     # a text diff the line shows: (folder, "diff" or "show", lines shown when cut by head/tail or "", its arguments)
     diff: tuple[str, ...] | None = None
@@ -661,10 +662,22 @@ def _ananke(words: list[str], base: str | None) -> ShellAction | None:
         return _OTHER
     pair = (values["--base"], values.get("--head", "")) if values.get("--base") else None
     named = ShellAction("graph", path=where, graph_command=command, asked=tuple(positional),
-                        file=values.get("--path"), commit=values.get("--rev", ""), pair=pair)  # fmt: skip
+                        file=values.get("--path"), commit=values.get("--rev", ""), pair=pair,
+                        slice=symbol_slice(command, values.get("--part"), values.get("--from")))  # fmt: skip
     if command == "outline" and positional and not other_commit:  # --rev: not the file on disk
         return _with(named, path=_join(where, _expand(positional[0])))
     return named
+
+
+def symbol_slice(command: str, part: object, start: object) -> str:
+    """``--part N`` or ``--from LINE`` as the guard's marks write it; "" for the first lines or another command."""
+    if command != "symbol":
+        return ""
+    for word, value in (("--part", part), ("--from", start)):
+        text = str(value) if value is not None else ""
+        if re.fullmatch(r"[0-9]{1,9}", text) and int(text) > 0:
+            return f"{word} {int(text)}"
+    return ""
 
 
 def _ananke_args(

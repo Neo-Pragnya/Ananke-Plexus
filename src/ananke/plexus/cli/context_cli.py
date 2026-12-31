@@ -106,24 +106,34 @@ def symbol(
         "--history",
         help="The commits where its own text changed (from git, at most 20 listed)",
     ),
+    part: int | None = typer.Option(
+        None, "--part", help="Of a definition cut at 400 lines: its Nth 400 lines"
+    ),
+    start: int | None = typer.Option(
+        None, "--from", help="Of a long definition: from this line of the file on, 400 lines"
+    ),
     rev: str | None = _REV,
     against: str | None = _AGAINST,
     as_json: bool = _JSON,
 ) -> None:
     """One function, method or class with its source. Always current.
 
-    In a file holding merge conflict markers, the source of each side."""
+    In a file holding merge conflict markers, the source of each side. A definition over 400 lines is cut, with the
+    command for its next lines."""
     from ananke.plexus.context import ContextError
     from ananke.plexus.context import symbol as run
 
     try:
         if history:
+            if part is not None or start is not None:
+                raise ContextError("INVALID_REQUEST", "--history takes neither --part nor --from")
             from ananke.plexus.defhistory import symbol_history
 
             _answer(symbol_history(project, name, path=path, rev=rev), as_json)
             return
         result = _at(project, "symbol", f"symbol {name}", rev, against,
-                     lambda w: run(project, name, path=path, rev=w), own_rev=True)  # fmt: skip
+                     lambda w: run(project, name, path=path, rev=w, part=part, start=start),
+                     own_rev=True)  # fmt: skip
         _text(result, as_json)
     except ContextError as exc:
         raise _fail(exc) from exc

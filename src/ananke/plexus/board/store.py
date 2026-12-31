@@ -860,6 +860,15 @@ class Board:
             is not None
         )
 
+    def slices(self, session: str, path: str, *, agent: str = "") -> list[str]:
+        """What was asked under this mark: "" for the mark itself, and what follows a blank after it."""
+        rows = self._conn.execute(
+            "SELECT path FROM outlined WHERE session = ? AND agent = ? "
+            "AND (path = ? OR (path > ? AND path < ?))",
+            (session, agent, path, f"{path} ", f"{path}!"),
+        )
+        return [str(row[0])[len(path) + 1 :] for row in rows]
+
     def set_last_refusal(
         self, session: str, target: str, *, agent: str = "", now: float | None = None
     ) -> None:

@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from ananke.plexus.graph.models import GraphNode, GraphSnapshot
+from ananke.plexus.slices import asking, sliced
 from ananke.plexus.version import __version__
 
 SERENA_SPEC = "serena-agent==2.1.0"
@@ -116,7 +117,6 @@ CLIENTS = {
 }
 SESSION_HOOK = 'ananke context map --project "$CLAUDE_PROJECT_DIR" 2>/dev/null || true'
 SYMBOL_KINDS = ("function", "method", "class")
-MAX_BODY_LINES = 400
 MAX_BODIES = 3
 MAX_MENTIONS = 12
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
@@ -632,14 +632,26 @@ def module_matches(nodes: Any, name: str) -> list[GraphNode]:
     return []
 
 
-def symbol(
-    root: Path, name: str, *, path: str | None = None, rev: str | None = None
-) -> dict[str, Any]:
+def symbol(root: Path, name: str, *, path: str | None = None, rev: str | None = None,
+           part: int | None = None, start: int | None = None) -> dict[str, Any]:  # fmt: skip
     """One function, method or class with its source. Many matches list their locations instead, to choose from.
 
-    ``rev``: as it is at that commit. In a file holding merge conflict markers, the source of each side."""
+    ``rev``: as it is at that commit. In a file holding merge conflict markers, the source of each side.
+    ``part`` or ``start``: another slice of a definition longer than one answer, by number or from a line of the file."""
     from ananke.plexus import sides
 
+    if part is not None or start is not None:
+        if (
+            (part is not None and start is not None)
+            or min(part or 1, start or 1) < 1
+            or 0 in (part, start)
+        ):
+            raise ContextError("INVALID_REQUEST", "--part N or --from LINE, not both, from 1 on")
+        with asking(part, start) as asked:
+            piece = symbol(root, name, path=path, rev=rev)
+        if asked is not None and asked.missed and not asked.shown:
+            raise ContextError("NOT_FOUND", "no such lines: " + "; ".join(asked.missed))
+        return piece
     if rev is not None:
         return sides.symbol_rev(root, name, rev, path=path)
     from ananke.plexus import lookup
@@ -690,14 +702,10 @@ def symbol(
             if source.is_file()
             else (written_text(root, n.path) or "")
         ).splitlines()
-        body = lines[start - 1 : min(end, start - 1 + MAX_BODY_LINES)]
-        cut = (
-            f"\n... cut at {MAX_BODY_LINES} lines of {end - start + 1}"
-            if end - start + 1 > MAX_BODY_LINES
-            else ""
-        )
-        parts.append(f"{heading}\n" + "\n".join(body) + cut)
-    parts += [f"{lookup.heading(p)}\n{_source_of(root, p.path, p.start, p.end)}" for p in inner]
+        parts.append(f"{heading}\n{sliced(root, lines[start - 1 : end], start, n.name, n.path)}")
+    parts += [
+        f"{lookup.heading(p)}\n{_source_of(root, p.path, p.start, p.end, p.name)}" for p in inner
+    ]
     matches = len(found) + len(split) + len(inner)
     return {"name": name, "matches": matches, "text": "\n\n".join(parts) + "\n"}
 
@@ -714,19 +722,12 @@ def source_text(root: Path, rel: str) -> str:
     return str(data.decode("utf-8", "replace"))
 
 
-def _source_of(root: Path, rel: str, start: int, end: int) -> str:
+def _source_of(root: Path, rel: str, start: int, end: int, name: str) -> str:
     try:
         text = source_text(root, rel)
     except OSError:
         text = written_text(root, rel) or "" if REV_TREE.get() is None else ""
-    lines = text.splitlines()
-    body = lines[start - 1 : min(end, start - 1 + MAX_BODY_LINES)]
-    cut = (
-        f"\n... cut at {MAX_BODY_LINES} lines of {end - start + 1}"
-        if end - start + 1 > MAX_BODY_LINES
-        else ""
-    )
-    return "\n".join(body) + cut
+    return sliced(root, text.splitlines()[start - 1 : end], start, name, rel)
 
 
 def _not_found(
@@ -778,7 +779,7 @@ def _symbol_elsewhere(
     if not places:
         return _attribute_answer(root, graph, name, rel)
     parts = [
-        f"{lookup.heading(p)}\n{_source_of(root, p.path, p.start, p.end)}"
+        f"{lookup.heading(p)}\n{_source_of(root, p.path, p.start, p.end, p.name)}"
         for p in places[:MAX_BODIES]
     ]
     if len(places) > MAX_BODIES:

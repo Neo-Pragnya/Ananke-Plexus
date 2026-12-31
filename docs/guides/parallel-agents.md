@@ -302,7 +302,7 @@ Hooks are read when a session starts, so start new sessions afterwards. For a te
 | The agent does | The guard |
 | --- | --- |
 | reads a whole source file over 200 lines (Read tool, `cat`, `less`, `bat`) before its outline in this session | refuses: run `ananke context outline P` first, then read a line range |
-| reads with a line range (`offset`/`limit`, `sed -n a,bp`, `head -n N`) | allows, unless a shell range is wider than the limit (then it counts as a whole read) or the lines lie inside one definition the graph knows: then `ananke context symbol NAME` first (`range_reads` in the settings) |
+| reads with a line range (`offset`/`limit`, `sed -n a,bp`, `head -n N`) | allows, unless a shell range is wider than the limit (then it counts as a whole read) or the lines lie inside one definition the graph knows: then `ananke context symbol NAME` first, and for lines past the 400 an answer shows, the `--from LINE` slice the refusal names (`range_reads` in the settings) |
 | a text diff (`git diff`, `git show`) of more than 200 changed lines of Python | refuses until `ananke context changed` was asked for the same two commits; `--stat`, `--name-only`, small diffs and documents are allowed |
 | reads and searches in a folder `ananke context export` wrote | as in the repository, naming the command with `--rev` |
 | searches for a name the graph knows (Grep, `grep`, `rg`, `git grep`; also `a\|b`, several `-e`, `def name`, `name(`, `self.name`) | refuses: run `callers NAME` or `symbol NAME`, or `constant NAME` for an upper-case constant |

@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING, Any
 from ananke.plexus.context import (
     _IDENTIFIER,
     MAX_BODIES,
-    MAX_BODY_LINES,
     SYMBOL_KINDS,
     ContextError,
     _git,
@@ -28,6 +27,7 @@ from ananke.plexus.context import (
     estimate_tokens,
     source_text,
 )
+from ananke.plexus.slices import sliced
 
 if TYPE_CHECKING:
     from ananke.plexus.graph.models import GraphSnapshot
@@ -220,13 +220,9 @@ def _named(sym: Sym, name: str, rel: str) -> bool:
     return bool(module) and sym.name == short and in_module(rel, module)
 
 
-def _cut(source: str) -> str:
-    lines = source.splitlines()
-    if len(lines) <= MAX_BODY_LINES:
-        return source
-    return (
-        "\n".join(lines[:MAX_BODY_LINES]) + f"\n... cut at {MAX_BODY_LINES} lines of {len(lines)}"
-    )
+def _cut(root: Path, rel: str, found: Sym) -> str:
+    """One side's source of a definition in a conflicted file."""
+    return sliced(root, found.source.splitlines(), found.start, found.name, rel, sided=True)
 
 
 def _parse_sides(root: Path, rel: str, text: str, found: list[Region], *,
@@ -356,7 +352,7 @@ def conflict_symbol(root: Path, rel: str, text: str, found: list[Region], name: 
     if ours and theirs and [s.source for s in ours] == [s.source for s in theirs]:
         for s in ours:
             parts.append(
-                f"{rel}:{s.start}-{s.end} {s.kind} {s.name} (the same on both sides)\n{_cut(s.source)}"
+                f"{rel}:{s.start}-{s.end} {s.kind} {s.name} (the same on both sides)\n{_cut(root, rel, s)}"
             )
         return "\n".join(parts)
     base_parts: list[str] = []
@@ -369,7 +365,7 @@ def conflict_symbol(root: Path, rel: str, text: str, found: list[Region], name: 
         elif not base_hits:
             base_parts.append(f"--- base: no {name} on this side")
         base_parts += [
-            f"--- base: {rel}:{s.start}-{s.end} (lines on disk) {s.kind} {s.name}\n{_cut(s.source)}"
+            f"--- base: {rel}:{s.start}-{s.end} (lines on disk) {s.kind} {s.name}\n{_cut(root, rel, s)}"
             for s in base_hits
         ]
     for which, syms in hits.items():
@@ -383,7 +379,7 @@ def conflict_symbol(root: Path, rel: str, text: str, found: list[Region], name: 
         for s in syms[:MAX_BODIES]:
             parts.append(
                 f"--- {names[which]}{only}: {rel}:{s.start}-{s.end} (lines on disk) {s.kind} {s.name}\n"
-                f"{_cut(s.source)}"
+                f"{_cut(root, rel, s)}"
             )
     return "\n".join(p for p in parts + base_parts if p)
 
@@ -547,17 +543,17 @@ def symbol_rev(root: Path, name: str, rev: str, *, path: str | None = None) -> d
         for s in [s for s in there if _named(s, name, each)]:
             matches += 1
             if matches <= MAX_BODIES:
+                body = sliced(root, s.source.splitlines(), s.start, s.name, each, rev=rev)
                 parts.append(
-                    f"{each}:{s.start}-{s.end} {s.kind} {s.name} (at {rev}, {sha[:12]})\n{_cut(s.source)}"
+                    f"{each}:{s.start}-{s.end} {s.kind} {s.name} (at {rev}, {sha[:12]})\n{body}"
                 )
         lines = text.splitlines()
         for place in _inner(text, each, name, there):
             matches += 1
             if matches <= MAX_BODIES:
-                parts.append(
-                    f"{heading(place)} (at {rev}, {sha[:12]})\n"
-                    + _cut("\n".join(lines[place.start - 1 : place.end]))
-                )
+                inner = lines[place.start - 1 : place.end]
+                body = sliced(root, inner, place.start, place.name, each, rev=rev)
+                parts.append(f"{heading(place)} (at {rev}, {sha[:12]})\n{body}")
     if not matches:
         where = f" in {rel}" if rel else ""
         missing = " (no such file there)" if rel and blob_at(root, sha, rel) is None else ""

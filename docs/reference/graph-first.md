@@ -218,6 +218,7 @@ statuses: **0** done, **1** an outcome a script must detect (named per command),
 | `context config KEY [--json]` | code that reads the config key or environment variable, then the code that calls those readers | nothing found |
 | `context tests NAME\|FILE [--path FILE] [--depth 2] [--json]` | test functions and fixtures that reach the symbol or file through resolved calls, a fixture they request or a helper, or by-name uses in test files, nearest first, with `depth`, the chain and the fixtures in force (below) | no test reaches it |
 | `context outline FILE [--rev REV]`, `context symbol NAME [--path P] [--rev REV]` | as before; with `--rev`, the file or symbol as it is at that commit (below); a Python file holding merge conflict markers gives each side (below) | — (not found: exit 2, as before) |
+| `context symbol NAME (--part N \| --from LINE) [--path P] [--rev REV]` | another 400 lines of a definition longer than one answer, the lines shown, how many are left and the command for the next (below) | no such lines in it: exit 2, with its lines or number of parts |
 | any of `outline symbol callers literal constant table attribute handlers tests` with `--rev REV` | the same answer from that commit's tree, first line `at REV (commit), not the working tree` (below) | as without `--rev` |
 | `context outline\|symbol\|callers … [--rev A] --against B` | the rows only at A (or the working tree), only at B, and in both; `symbol` shows a short diff of a body that differs (below) | — |
 | `context callers .NAME`, `context attribute .NAME [--path FILE]` | every use of attribute or method NAME on any object (read, write, call, delete, `getattr` with the name), grouped by file, with a count line (below) | no use found |
@@ -403,6 +404,13 @@ dict, list, tuple or set (`A | {...}`, a call) is printed the same way by lines.
 **Bulk call check** (0.4.0, P20). `calls` answers, for each asked function (its definitions in the graph, at most 3 per name), whether its body calls X, with up to three lines and a "more" count; a call on some paths only, in a lambda, a comprehension or a nested function counts. X is matched as written: `name` by the callee's last name or what an import alias stands for (receivers not checked), `module.name` through the file's imports (`from os import replace as swap` is `os.replace`), `.name` as a method call on any object. `--from-file` reads one function per line, optionally followed by its own call (`keep os.replace`, or `module function call`; quotes, commas and brackets are ignored, so a pasted tuple works), and `--from-file -` reads them from standard input; `--from-constant NAME` (P27) takes the rows of a table kept in the code, the keys of a dict or the members of a list, tuple or set written as strings (`("module", "function", "call")`), and counts the rows written otherwise as not checked; `--from-class C` takes every method of C. At most 200 asked, 60 rows shown.
 
 **A library class that is constructed** (0.4.0, P20). `callers` of a class from outside the project (`argparse.ArgumentParser`, or the name it is imported as) adds `methods called on the instances`: a method called on a local name the construction is bound to (in the same function), on `self.attr` bound in the same class, or straight on the construction; other receivers are not followed. `inherits NAME` for such a class answers with the same rows instead of "no class". A standard-library name that files mention but none uses gets `0 uses of NAME in the repository` (a mention in a string or comment is not a use).
+
+**A definition longer than one answer** (P31). `symbol` shows at most 400 lines of a definition. A longer one ends with
+``... cut at 400 lines of 900; 500 left. The next: `ananke context symbol NAME --path P --from LINE` ``, a command that
+runs as printed (`--rev` and `--project` are carried along). `--from LINE` is a line of the file inside the definition,
+`--part N` its Nth 400 lines; not both. The answer to either says which lines it shows, and ends with what is left or
+`... nothing left`. In a file with conflict markers each side is sliced, by `--part` only. The tool takes `part` and
+`from`.
 
 **History of a definition or a table** (0.4.0, P20). `symbol NAME --history` (a function, method, class or module-level assignment; `--path` when it is no longer in the working tree) and `table NAME --history` (each file holding `CREATE TABLE NAME (…)` written out at the revision, code before tests, at most 3) cut the definition out of the file at each of its newest 200 commits and compare it with the commit's first parent: `first seen`, `changed (+a -b lines)` or `removed`, then the dates of the last change and the first sight. A merge that only brings a side branch's change is not listed (the side commit is); a merge whose first parent lacked the change is.
 
@@ -944,7 +952,10 @@ Decisions, in order:
    **6a. A ranged read inside one definition (P28).** A range (the Read tool's `offset`/`limit`, `sed -n A,Bp`,
    `head -n N`, `tail -n +K`, or these behind `cat FILE |`) of a Python file whose non-blank lines all lie in one
    function, method, or class without methods, with a name in `names.txt` → **refuse**, unless this agent asked
-   `symbol` for it (or for its class) in this session or recorded a miss for it or the file:
+   `symbol` for it (or for its class) in this session or recorded a miss for it or the file. An answer opens the lines
+   it shows (P31): for a definition over 400 lines, its first 400, and with `--part N` or `--from LINE` that slice.
+   Lines past the cut are refused with ``Run `ananke context symbol NAME --path P --from LINE` (at most 400 lines, always
+   current)`` until their slice was asked for or a miss was recorded, which opens the whole definition:
    ```
    ananke: these lines of P lie inside NAME (lines A-B). Run `ananke context symbol NAME --path P` (its whole source, always current); a ranged read of it is allowed after that.
    If that does not answer: ananke context miss "<what you need>" --target NAME   — then read it.

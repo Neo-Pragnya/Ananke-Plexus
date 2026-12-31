@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 from ananke.plexus.records import record
@@ -17,6 +18,7 @@ _SPEC = "docs/reference/graph-first.md"
 
 MARKER = ".ananke-export.json"
 MAX_MARKER_BYTES = 4096
+MAX_BODY_LINES = 400  # as ananke.plexus.slices, which a hook does not import
 GIT_SECONDS = 0.6  # a git question of the hook that takes longer is dropped: the call is allowed
 WORKTREE = "worktree"  # the head of a pair that ends at the working tree
 _HEAD = re.compile(r"\s*(?:async\s+def|def|class)\s+(\w+)")
@@ -35,8 +37,10 @@ _VALUED = frozenset({"--inter-hunk-context", "-l", "-O", "--color", "--word-diff
 @record
 class Inside:
     name: str  # ``function`` or ``Class.method``
-    first: int
+    first: int  # its decorators included
     last: int
+    # it and the classes around it, the outermost first: (name, first line with decorators, line of its header)
+    around: tuple[tuple[str, int, int], ...] = ()
 
 
 def _indent(line: str) -> int:
@@ -74,24 +78,50 @@ def inside(text: str, first: int, last: int | None) -> Inside | None:
         if _HEAD.match(line):
             chain.append(i)
     names: list[str] = []
+    around: list[tuple[str, int, int]] = []
     for i in reversed(chain):
         found = _HEAD.match(lines[i])
         if found is None:
             return None
         names.append(found.group(1))
+        top = i
+        while top > 0 and lines[top - 1].lstrip().startswith("@"):
+            top -= 1
+        around.append((names[-1], top + 1, i + 1))
         is_class = lines[i].lstrip().startswith("class")
         if is_class and i != chain[0]:
             continue
         end = _end(lines, i)
         if is_class and any(_HEAD.match(line) for line in lines[i + 1 : end + 1]):
             return None
-        top = i
-        while top > 0 and lines[top - 1].lstrip().startswith("@"):
-            top -= 1
         if top <= low and high <= end:
-            return Inside(".".join(names), top + 1, end + 1)
+            return Inside(".".join(names), top + 1, end + 1, tuple(around))
         return None
     return None
+
+
+def first_unseen(
+    found: Inside, first: int, last: int | None, asked: Callable[[str], list[str]]
+) -> int | None:
+    """The first of these lines of ``found`` that no ``symbol`` answer asked for showed; None when all were shown.
+
+    ``asked``: a name's answers so far, "" for its first lines, ``--part N`` or ``--from LINE`` for a slice. An answer
+    shows ``MAX_BODY_LINES`` lines, so for a shorter definition any answer is the whole."""
+    seen: list[tuple[int, int]] = []
+    places = [*found.around, (found.name, *found.around[-1][1:])]
+    for name, top, header in places:
+        for slice_ in asked(name):
+            word, _, number = slice_.partition(" ")
+            if not word:
+                seen.append((top, header + MAX_BODY_LINES - 1))
+                continue
+            at = int(number) if word == "--from" else header + (int(number) - 1) * MAX_BODY_LINES
+            seen.append((top if at == header else at, at + MAX_BODY_LINES - 1))
+    line, end = max(first, found.first), min(last or found.last, found.last)
+    for start, stop in sorted(seen):
+        if start <= line <= stop:
+            line = stop + 1
+    return line if line <= end else None
 
 
 def _end(lines: list[str], head: int) -> int:

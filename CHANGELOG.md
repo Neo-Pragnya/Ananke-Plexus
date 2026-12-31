@@ -9,6 +9,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — [SemVer](ht
 ## [Unreleased]
 
 ### Added
+- **`context symbol NAME --part N` / `--from LINE`** (P31): the next 400 lines of a definition longer than one answer.
+  The line that says an answer was cut prints the exact command for the next slice. The guard opens a ranged read of
+  such a definition for the lines an answer showed; for the others it names their slice (or takes a miss, as before).
 - **`context doc PAGE`** (P30): the code names, command lines, signatures and stated values a Markdown page writes,
   against the code: not found, found elsewhere, signature or value differs, option unknown, text in no source. With
   `--since REV` only what changed, with `--all` a folder in short. It says nothing about the prose.
