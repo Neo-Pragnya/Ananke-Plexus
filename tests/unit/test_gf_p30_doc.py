@@ -58,11 +58,16 @@ def _shared(parser):
     parser.add_argument("--store")
 
 
+def _racks(rsub):
+    rsub.add_parser("lift").add_argument("--slow")
+
+
 def main():
     top = argparse.ArgumentParser(prog="pottery")
     sub = top.add_subparsers()
     heat = sub.add_parser("heat")
     heat.add_argument("--degrees", type=int)
+    _racks(sub.add_parser("rack").add_subparsers())
     _shared(heat)
     for name in ("list", "sweep"):
         each = sub.add_parser(name)
@@ -114,6 +119,8 @@ def rows(root: Path, text: str, **more: Any) -> dict[str, tuple[str, str, str]]:
         ("Glaze.cool", "elsewhere", "pottery/kiln.py:26", "Kiln.cool is here"),
         ("fire(pot, heat, *, soak=30)", "found", "pottery/kiln.py:30", ""),
         ("fire(pot, heat)", "found", "pottery/kiln.py:30", "leaves out soak"),
+        ("Oven.load(pot)", "found", "pottery/kiln.py:19", "leaves out shelf"),
+        ("def load(self, pot)", "signature", "pottery/kiln.py:19", "leaves out shelf"),
         ("fire(pot, glaze)", "signature", "pottery/kiln.py:30", "no parameter glaze"),
         ("fire(pot)", "signature", "pottery/kiln.py:30", "omits heat"),
         ("fire(pot, heat, soak=45)", "signature", "pottery/kiln.py:30", "soak=30"),
@@ -126,9 +133,15 @@ def rows(root: Path, text: str, **more: Any) -> dict[str, tuple[str, str, str]]:
         ("HEAT_LIMIT = 300", "value", "pottery/kiln.py:4", "HEAT_LIMIT = 60 * 10"),
         ("MODE = quick", "value", "pottery/kiln.py:5", "MODE = 'slow'"),
         ('SHELVES = ("top", "low")', "found", "pottery/kiln.py:6", ""),
-        ("--degrees", "found", "pottery/cli.py:12", ""),
+        ("--degrees", "found", "pottery/cli.py:16", ""),
         ("--fahrenheit", "option", "", "no parser of the project declares it"),
         ("pottery heat --store", "found", "pottery/cli.py:5", ""),  # through a helper
+        (
+            "pottery rack lift --slow",
+            "found",
+            "pottery/cli.py:9",
+            "",
+        ),  # the parser made in the call
         ("kiln_too_hot", "text", "pottery/kiln.py:21", ""),
         ("pot 7 is on the shelf", "text", "pottery/kiln.py:22", "run-time"),
         ("reconciled", "no_text", "", "no name and no text"),
@@ -159,7 +172,7 @@ def test_blocks_are_read(shop: Path) -> None:
         "```\nstack(pots, height=9)\nHEAT_LIMIT = 5\n```\n```yaml\nfan: 1\n```\n",
     )
     assert found["pottery heat --degrees"][0] == "found"
-    assert found["pottery heat --quiet"][:2] == ("elsewhere", "pottery/cli.py:16")
+    assert found["pottery heat --quiet"][:2] == ("elsewhere", "pottery/cli.py:21")
     assert found["pottery sweep --quiet"][0] == "found"
     assert found["pottery glaze"][0] == "missing"
     assert found["ls"][0] == "other"
@@ -180,6 +193,16 @@ def test_an_option_a_parser_names_at_run_time_is_not_judged(shop: Path) -> None:
     )
     found = rows(shop, "`python -m pottery.more --speed 3`\n")
     assert found["python -m pottery.more --speed"][0] == "cannot"
+
+
+def test_a_subcommand_of_a_parser_that_is_not_followed_is_not_judged(shop: Path) -> None:
+    cli = shop / "pottery/cli.py"
+    cli.write_text(
+        cli.read_text()
+        + "\n\ndef later(psub):\n    psub.add_parser('glue')\n\n\nlater(next(iter([])))\n"
+    )
+    found = rows(shop, "`pottery glue`\n")
+    assert found["pottery glue"][0] == "cannot"
 
 
 def test_typer_commands(shop: Path) -> None:
@@ -266,6 +289,19 @@ def test_at_a_revision_and_through_the_command(shop: Path) -> None:
     assert then.exit_code == 0
     assert "at HEAD" in then.stdout
     assert "not found 1, found 1" in then.stdout
+
+
+def test_a_table_with_its_columns_and_a_key_with_its_word(shop: Path) -> None:
+    (shop / "pottery/store.py").write_text(
+        'SQL = "CREATE TABLE pots (pot_id TEXT, glaze_id TEXT)"\n\n\ndef why():\n    return {"reason": "too_wet"}\n'
+    )
+    found = rows(
+        shop, "`pots (pot_id, lid_id)`, `reason: too_wet`, `reason: too_dry`, `{pot_id, rim_id}`\n"
+    )
+    assert {found[t][0] for t in ("pot_id", "reason", "too_wet")} == {"text"}
+    assert found["pots"][0] == "found"  # also a parameter of stack
+    assert found["lid_id"][0] == found["rim_id"][0] == "missing"
+    assert found["too_dry"][0] == "no_text"
 
 
 def test_nothing_is_written(shop: Path) -> None:

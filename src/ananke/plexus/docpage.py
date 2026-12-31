@@ -315,6 +315,10 @@ class _Page:
         if stated := pagecode.value(bare):
             self.value(text, line, *stated)
             return
+        if columns := re.fullmatch(r"(\w+) \(((?:\w+, )*\w+)\)", bare):  # a table and its columns
+            for word in (columns.group(1), *columns.group(2).split(", ")):
+                self.name(word, line, word)
+            return
         if found := pagecode.written(bare):
             self.call(text, line, found)
             return
@@ -346,10 +350,6 @@ class _Page:
             return
         if re.match(r"^-{1,2}[A-Za-z]", bare):
             self.add(text, line, "cannot", note="a short option: not compared")
-            return
-        if columns := re.fullmatch(r"(\w+) \(((?:\w+, )*\w+)\)", bare):  # a table and its columns
-            for word in (columns.group(1), *columns.group(2).split(", ")):
-                self.name(word, line, word)
             return
         tree = pagecode.parse(re.sub(r"<[\w -]+>|…", "_", bare)) if re.search(r"[()\[\]._=|{}]| [<>] ", bare) else None  # fmt: skip
         code_like = " " not in bare or re.search(r"[()\[\]=|{}]| [<>] ", bare)
@@ -471,6 +471,7 @@ class _Page:
                 self.add(text, line, *found)
         else:
             row = self.add(text, line, word=whole_text or short, shaped=True)
+            row.last = short if whole_text.count(".") == 1 else ""
             row.note = why
 
     def name(self, text: str, line: int, name: str, *, said: str = "") -> list[_Hit]:
@@ -577,6 +578,8 @@ class _Page:
                 row.note = "; ".join(x for x in (row.note, why) if x)
                 return
             results.append((self.compare(found, fn, bound, hit, example), _shown(hit, fn, bound), hit))  # fmt: skip
+        given = {n.id for n in ast.walk(found.node) if isinstance(n, ast.Name)} | {n.arg for n in ast.walk(found.node) if isinstance(n, (ast.keyword, ast.arg))}  # fmt: skip
+        results.sort(key=lambda r: -sum(bool(n and re.search(rf"\b{n}\b", r[1])) for n in given))
         fits = next((r for r in results if not r[0] or r[0].startswith("(")), None)
         if fits is None:
             differs, shown, hit = results[0]
@@ -640,6 +643,8 @@ class _Page:
         out: list[str] = []
         by_name = {p.name: p for p in code}
         strange = [n for n, _ in wrote if n not in by_name]
+        if any(p.kind == "**" for p in code) and isinstance(node, ast.Call):  # it takes any keyword
+            strange = [n for n in strange if n not in {k.arg for k in node.keywords}]
         placed = (
             [ast.unparse(a).lstrip("*") for a in node.args] if isinstance(node, ast.Call) else []
         )
@@ -669,6 +674,10 @@ class _Page:
         if out:
             return "; ".join(out)
         optional = [p.name for p in left if p.default is not None and not p.kind.startswith("*")]
+        states = not isinstance(node, ast.Call) or any(p.default and given is not None and deltas.one(given) == p.default
+                                                       for n, given in wrote if (p := by_name.get(n)))  # fmt: skip
+        if states and optional and not page.partial:  # it gives the defaults: it is the signature
+            return f"the page leaves out {', '.join(optional[:6])}"
         return f"(the page leaves out {', '.join(optional[:6])})" if optional and not page.partial else ""  # fmt: skip
 
     def same(self, given: ast.expr, fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str, rel: str) -> bool:  # fmt: skip
@@ -1059,8 +1068,8 @@ def _collect(
                 else:
                     put(node.id, "used", node)
             elif isinstance(node, ast.Attribute) and node.attr in words:
-                own = isinstance(node.ctx, ast.Store) and pagecode.chain(node.value) == "self"
-                put(node.attr, "field" if own else "used", node, f"an attribute of {cls}" if own else "")  # fmt: skip
+                own = isinstance(node.ctx, ast.Store)
+                put(node.attr, "field" if own else "used", node, (f"an attribute of {cls}" if cls and pagecode.chain(node.value) == "self" else "an attribute set here") if own else "")  # fmt: skip
             elif isinstance(node, ast.arg) and node.arg in words:
                 put(node.arg, "param", node, f"a parameter of {symbol or 'a lambda'}")  # fmt: skip
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name in words:  # fmt: skip

@@ -160,7 +160,9 @@ class Clis:
             elif children and not before and re.fullmatch(r"[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*", word):  # fmt: skip
                 other = [k for n in self.nodes.values() for k in n.children.get(word, [])]
                 open_ = next((n.open for n in here if n.open), "")
-                if other:
+                if other and self._loose(word):
+                    out.append(Told(word, "cannot", self._at(other), "added to a parser that could not be followed"))  # fmt: skip
+                elif other:
                     out.append(Told(word, "elsewhere", self._at(other), f"a subcommand of another command, not of {' '.join(path) or 'the program'}"))  # fmt: skip
                 elif open_:
                     out.append(Told(word, "cannot", "", open_))
@@ -171,6 +173,12 @@ class Clis:
                 if not other:
                     break
         return out if known or not out else [Told(t.word, "cannot", "", "no parser of this program is known") for t in out]  # fmt: skip
+
+    def _loose(self, word: str) -> bool:
+        """Whether ``word`` is added to a parameter that no call was seen to give a parser."""
+        linked = {k for n in self.nodes.values() for k in n.links}
+        holds = [k for k, n in self.nodes.items() if word in n.children]
+        return any(k[1] and not k[2].startswith("@") and k not in linked and not self.nodes[k].root for k in holds)  # fmt: skip
 
     def _below(self, nodes: list[_Node]) -> list[tuple[str, _Node]]:
         out: list[tuple[str, _Node]] = []
@@ -403,7 +411,7 @@ class _File:
             if module and not module[1]:
                 target = (module[0], "", attr)
         given = [(n, "", a) for n, a in enumerate(node.args)] + [(-1, k.arg or "", k.value) for k in node.keywords]  # fmt: skip
-        held = [(n, w, key) for n, w, a in given if isinstance(a, (ast.Name, ast.Attribute)) and (key := self.key(a))]  # fmt: skip
+        held = [(n, w, key) for n, w, a in given if isinstance(a, (ast.Name, ast.Attribute, ast.Call)) and (key := self.key(a))]  # fmt: skip
         if target is None:
             for _, _, key in held if attr not in ("print", "len", "id", "append", "CliRunner", "invoke") else ():  # fmt: skip
                 if isinstance(node.func, ast.Name) and key in self.clis.nodes and not self.clis.nodes[key].typer:  # fmt: skip

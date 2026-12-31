@@ -386,7 +386,8 @@ their subcommands, also where a helper is given the parser. Python blocks are re
 and other data blocks are not read, and counted. `--since REV` keeps the names whose definition changed between REV and
 the head, or that it removed. `--all` gives every page of a folder in short. In a span, a call of keywords alone
 (`f(limit=)`) is read for the names of the parameters only; one whose own argument names all differ from the
-parameters is read as an example, and only its fit is judged. Annotations are not compared. Nothing is said about the
+parameters is read as an example, and only its fit is judged. A form that gives a default of the code is read as the
+signature: what it leaves out is a difference. Annotations are not compared. Nothing is said about the
 prose, and no file is written.
 
 **The whole value of a constant** (P29). `constant NAME --full [--budget N] [--from ROW]` prints the value as it is
