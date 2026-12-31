@@ -347,6 +347,7 @@ make_repo
 cd repo
 mkdir -p .ananke
 printf '[context]\nread_limit = 20\n' > .ananke/config.toml   # small files here: lower the limit to see the rule
+export ANANKE_SESSION=s1                                        # Claude Code sets its own variable for the session
 ananke context outline larder/settings.py > /dev/null           # a graph command builds the graph and names.txt
 hook() {  # hook 'WHAT' TOOL INPUT: send the event Claude Code sends before a tool runs
     printf '{"session_id": "s1", "cwd": "%s", "tool_name": "%s", "tool_input": %s}' "$PWD" "$2" "$3" > ../event.json
@@ -356,6 +357,7 @@ hook() {  # hook 'WHAT' TOOL INPUT: send the event Claude Code sends before a to
 }
 hook 'Read larder/store.py, whole' Read '{"file_path": "larder/store.py"}'
 hook 'Bash: ananke context outline larder/store.py' Bash '{"command": "ananke context outline larder/store.py"}'
+ananke context outline larder/store.py > /dev/null              # the command itself: it counts itself
 hook 'Read larder/store.py, whole, after its outline' Read '{"file_path": "larder/store.py"}'
 hook 'Bash: cat larder/events.py' Bash '{"command": "cat larder/events.py"}'
 hook 'Bash: sed -n 20,27p larder/events.py' Bash '{"command": "sed -n 20,27p larder/events.py"}'
@@ -416,16 +418,8 @@ exit 2
 + ananke-guard claude-code < event.json   # Edit larder/store.py, inside the claim
 exit 0
 + ananke context usage
-session -
-  graph calls 1 (outline 1; about 54 tokens)
-  whole reads 0: refused 0, allowed 0, after outline 0, after miss 0
-  ranged reads 0
-  code-name searches 0: refused 0, after miss 0
-  text searches 0
-  misses 0, hook failures 0, time-outs 0 (allowed)
-  graph share 1.00 (of all code reading 1.00)
 session s1
-  graph calls 0
+  graph calls 2 (outline 2; about 122 tokens)
   whole reads 3: refused 2, allowed 0, after outline 1, after miss 0
   ranged reads 2
   code-name searches 3: refused 2, after miss 1
@@ -433,7 +427,7 @@ session s1
   edits 2: refused 1
   misses 1, hook failures 0, time-outs 0 (allowed)
   refusals worked around 1 (ananke context misses --unrecorded)
-  graph share 0.00 (of all code reading 0.00)
+  graph share 0.25 (of all code reading 0.20)
 total: guard calls counted 14: time-outs 0 (allowed, 0.00 % of calls), hook failures 0
 misses recorded in the board: 1
 + ananke context misses

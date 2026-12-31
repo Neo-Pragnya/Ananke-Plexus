@@ -4,6 +4,7 @@ make_repo
 cd repo
 mkdir -p .ananke
 printf '[context]\nread_limit = 20\n' > .ananke/config.toml   # small files here: lower the limit to see the rule
+export ANANKE_SESSION=s1                                        # Claude Code sets its own variable for the session
 ananke context outline larder/settings.py > /dev/null           # a graph command builds the graph and names.txt
 hook() {  # hook 'WHAT' TOOL INPUT: send the event Claude Code sends before a tool runs
     printf '{"session_id": "s1", "cwd": "%s", "tool_name": "%s", "tool_input": %s}' "$PWD" "$2" "$3" > ../event.json
@@ -13,6 +14,7 @@ hook() {  # hook 'WHAT' TOOL INPUT: send the event Claude Code sends before a to
 }
 hook 'Read larder/store.py, whole' Read '{"file_path": "larder/store.py"}'
 hook 'Bash: ananke context outline larder/store.py' Bash '{"command": "ananke context outline larder/store.py"}'
+ananke context outline larder/store.py > /dev/null              # the command itself: it counts itself
 hook 'Read larder/store.py, whole, after its outline' Read '{"file_path": "larder/store.py"}'
 hook 'Bash: cat larder/events.py' Bash '{"command": "cat larder/events.py"}'
 hook 'Bash: sed -n 20,27p larder/events.py' Bash '{"command": "sed -n 20,27p larder/events.py"}'
