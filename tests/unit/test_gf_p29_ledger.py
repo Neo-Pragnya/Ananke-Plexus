@@ -114,8 +114,8 @@ def test_a_refused_call_is_failed_and_tokens_are_what_was_printed(shop: Path) ->
 def test_the_first_calls_in_a_fresh_repository_are_counted(shop: Path) -> None:
     """No hook and no graph built before: the first answered question makes the board (P30)."""
     assert not board_path(shop).exists()
-    run(shop, "ananke context outline kiln.py; ananke context usage", hooked=False)
-    run(shop, "ananke context constant LIMIT", hooked=False)
+    run(shop, "ananke context constant LIMIT; ananke context usage", hooked=False)  # reads no graph
+    run(shop, "ananke context outline kiln.py", hooked=False)
     (group,) = groups(shop).values()
     assert group["graph_calls"] == {"total": 2, "outline": 1, "constant": 1}
     assert group["failed_calls"] == 0
