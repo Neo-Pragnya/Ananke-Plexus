@@ -20,7 +20,7 @@ _ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_CO
 BUILTIN_LINE = (
     "open is also a Python builtin: `ananke context callers open` lists its calls by scope"
 )
-FILEOPS_LINE = "Every file operation (open, create, remove, rename, chmod, truncate): `ananke context fileops [PATH]`."
+FILEOPS_LINE = "Every file operation (open, create, remove, rename, chmod, truncate): `ananke context fileops` (a PATH after it narrows)."
 
 
 @pytest.fixture(autouse=True)

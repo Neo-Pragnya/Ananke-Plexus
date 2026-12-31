@@ -71,12 +71,12 @@ def judge(
     return Verdict(task, owned, tuple(findings))
 
 
-def ways_out(holder_task: str, worktree: str) -> str:
+def ways_out(holder_task: str, worktree: str, project: str = "") -> str:
     """The two ways out for a worktree without a task that wants a held file."""
     return (
         "This worktree has no task. Claim your own files under a task id "
-        "(ananke work claim <task-id> --files <file>), or ask for a handover "
-        f"(ananke work handover {holder_task} --to {shlex.quote(worktree)})."
+        f"(ananke work claim <task-id> --files <file>{project}), or ask for a handover "
+        f"(ananke work handover {holder_task} --to {shlex.quote(worktree)}{project})."
     )
 
 

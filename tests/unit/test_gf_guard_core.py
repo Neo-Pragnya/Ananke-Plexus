@@ -99,9 +99,10 @@ def counters(root: Path, **where: str) -> dict[str, int]:
 
 
 READ_REFUSAL = (
-    "ananke: src/big.py has 360 lines. Run `ananke context outline src/big.py` first (about {t} tokens instead of "
-    "{m}), then read the lines you need with a range.\n"
-    'If the outline does not help: ananke context miss "<what you need>" --target src/big.py   — then read it.'
+    "ananke: src/big.py has 360 lines. Run `ananke context outline src/big.py --project {root}` first (about {t} tokens instead of "
+    "{m}), then read the lines you need with a range: a ranged read is allowed after the outline (lines inside one "
+    "function: after `ananke context symbol NAME --project {root}`).\n"
+    'If the outline does not help: ananke context miss "<what you need>" --target src/big.py --project {root}   — then read it.'
 )
 SEARCH_REFUSAL = (
     "ananke: Board is a symbol here. Run `ananke context callers Board` (who uses it) or `ananke context symbol "
@@ -115,7 +116,9 @@ def test_whole_read_of_a_big_source_file_is_refused_with_the_exact_text(tmp_path
     got = decide(ev(root, "read", path="src/big.py"))
     m = (len(BIG) + 3) // 4
     t = core.outline_tokens("src/big.py", BIG)
-    assert got == Decision(False, READ_REFUSAL.format(t=t, m=m), "read_refused", "Read", "deny")
+    assert got == Decision(
+        False, READ_REFUSAL.format(t=t, m=m, root=root), "read_refused", "Read", "deny"
+    )
     assert 0 < t < m
 
 

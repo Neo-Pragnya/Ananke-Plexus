@@ -865,9 +865,13 @@ Decisions, in order:
    than `read_limit`: see the table below) of a source file over `read_limit` lines, not outlined this session, not
    unlocked → **refuse**:
    ```
-   ananke: P has N lines. Run `ananke context outline P` first (about T tokens instead of M), then read the lines you need with a range.
-   If the outline does not help: ananke context miss "<what you need>" --target P   — then read it.
+   ananke: P has N lines. Run `ananke context outline P --project ROOT` first (about T tokens instead of M), then read the lines you need with a range: a ranged read is allowed after the outline (lines inside one function: after `ananke context symbol NAME --project ROOT`).
+   If the outline does not help: ananke context miss "<what you need>" --target P --project ROOT   — then read it.
    ```
+   This refusal always names the worktree (P29), because the command is often run from another folder than the one the
+   hook saw. The other refusals add `--project ROOT` when the agent stands outside ROOT. Every command a refusal prints
+   runs as printed from the agent's folder, paths quoted; only what stands in capitals or `<...>` is for the agent to
+   fill in. A test runs each of them.
    T is estimated from the file's definition lines, M = (characters + 3) ÷ 4. A big file with no definition line
    is allowed (an outline would show nothing).
    This applies whether or not the worktree has a graph yet.
@@ -896,7 +900,7 @@ Decisions, in order:
    is added before the `If that does not answer` line (0.4.0, P17):
    ```
    NAME is also a Python builtin: `ananke context callers NAME` lists its calls by scope, then the project's definitions.
-   Every file operation (open, create, remove, rename, chmod, truncate): `ananke context fileops [PATH]`.
+   Every file operation (open, create, remove, rename, chmod, truncate): `ananke context fileops` (a PATH after it narrows).
    ```
    An upper-case name in `names.txt` is refused with the constant command instead:
    ```

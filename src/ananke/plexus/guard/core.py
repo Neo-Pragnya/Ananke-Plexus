@@ -270,7 +270,7 @@ def _builtin_lines(name: str, suffix: str) -> str:
     if name in FILE_WORDS:
         lines += (
             "Every file operation (open, create, remove, rename, chmod, truncate): "
-            f"`ananke context fileops [PATH]{suffix}`.\n"
+            f"`ananke context fileops{suffix}` (a PATH after it narrows).\n"
         )
     return lines
 
@@ -857,7 +857,7 @@ class _Run:
             return self.count(allowed, rel)
         message = (
             f"ananke: these lines of {rel} lie inside {found.name} (lines {found.first}-{found.last}). Run "
-            f"`ananke context symbol {found.name} --path {rel}{self.suffix}` (its whole source, always current); a "
+            f"`ananke context symbol {found.name} --path {shlex.quote(rel)}{self.suffix}` (its whole source, always current); a "
             "ranged read of it is allowed after that.\n"
             f'If that does not answer: ananke context miss "<what you need>" --target {found.name}{self.project}'
             "   — then read it."
@@ -924,6 +924,9 @@ class _Run:
         if self._unlocked(rel):
             return self.count(Decision(True, "", "read_unlocked", tool), rel)
         check_budget()
+        # named whatever the folder: the command is often run from another one than the hook saw
+        project = f" --project {shlex.quote(str(self.root))}"
+        at = (f" --rev {self.export[:12]}" if self.export else "") + project
         again = ""
         if self._last_refusal() == rel:  # refused already: the outline may not be what is wanted
             again = (
@@ -932,10 +935,11 @@ class _Run:
                 f"functions call X: `ananke context calls --from A,B --to X{self.suffix}`.\n"
             )
         message = (
-            f"ananke: {rel} has {lines} lines. Run `ananke context outline {rel}{self.suffix}` first "
+            f"ananke: {rel} has {lines} lines. Run `ananke context outline {shlex.quote(rel)}{at}` first "
             f"(about {outline_tokens(rel, text)} tokens instead of {(len(text) + 3) // 4}), then read the lines you "
-            f"need with a range.\n{again}"
-            f'If the outline does not help: ananke context miss "<what you need>" --target {rel}{self.project}'
+            "need with a range: a ranged read is allowed after the outline (lines inside one function: after "
+            f"`ananke context symbol NAME{at}`).\n{again}"
+            f'If the outline does not help: ananke context miss "<what you need>" --target {shlex.quote(rel)}{project}'
             "   — then read it."
         )
         return self._refuse(message, "read_refused", rel, rel)
@@ -1087,7 +1091,7 @@ class _Run:
             f"({BUILD_TIME}) and shows {name}'s source; `ananke context callers {name}{self.suffix}` then shows who "
             "uses it.\n"
             f'If it is plain text, search again (this is asked once), or: ananke context miss "<your question>" '
-            f"--target {name}{self.suffix}   — then search."
+            f"--target {name}{self.project}   — then search."
         )
         return self._refuse(message, "search_refused", name)
 
@@ -1124,7 +1128,7 @@ class _Run:
         finding = verdict.findings[0]
         mine, holder, path = verdict.task, finding.holder, finding.path
         if holder is not None and mine is None:  # judge reports a free file only to a task
-            message = f"ananke: {held_by(holder)}. {ways_out(holder.task_id, here)}"
+            message = f"ananke: {held_by(holder)}. {ways_out(holder.task_id, here, self.project)}"
         elif holder is not None:
             owned = list(verdict.owned)
             listed = ", ".join(owned[:5]) + (", ..." if len(owned) > 5 else "")
@@ -1135,6 +1139,6 @@ class _Run:
         else:
             message = (
                 f"ananke: {path} is not in {mine}'s claim. If it belongs to this task: ananke work claim {mine} "
-                f"--add {path}{self.suffix}   — then edit."
+                f"--add {shlex.quote(path)}{self.project}   — then edit."
             )
         return self._refuse(message, "edit_refused", path, path)

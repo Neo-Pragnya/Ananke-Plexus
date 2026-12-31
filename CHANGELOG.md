@@ -23,6 +23,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — [SemVer](ht
   --tests-to-run` adds tests that reach the change through a fixture or name it in a string or a parametrised id,
   with the reason after a tab.
 
+### Changed
+- **Refusals print commands that run as printed** (P29): paths are quoted, the whole-read refusal always names
+  `--project` and says that a ranged read is allowed after the outline, `work claim`/`handover` name the project from
+  another folder, and an export's `miss` no longer carries `--rev`. A test runs every printed command.
+
 ---
 
 ## [0.4.0] — unreleased (prepared, not tagged)
