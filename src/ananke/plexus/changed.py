@@ -30,6 +30,7 @@ from ananke.plexus.revs import Tree, _run
 DEFAULT_BUDGET = 2500
 MIN_BUDGET, MAX_BUDGET = 300, 50_000
 TEST_DEPTH = 2
+FIXTURE_DEPTH = 4  # for --tests-to-run: a fixture stands between more often than not
 WRITE_DEPTH = 3  # calls followed from a function to a write
 MAX_UNITS = 400  # definitions compared in full; past that the rest is counted
 _CONTAINER = frozenset(
@@ -1219,6 +1220,25 @@ class _Read:
                 out.append((reach.depth, node.path, q._int(node.metadata.get("line")), node.name))
         return sorted(out)
 
+    def through_fixtures(self, unit: Unit) -> dict[str, str]:
+        """Test files past TEST_DEPTH that a fixture leads to: path → the reason."""
+        node_id = self.change.head.nodes.get((unit.path, unit.name))
+        if node_id is None:
+            return {}
+        with self.change.head.here():
+            seen = self.reach.walk([node_id], {}, FIXTURE_DEPTH)
+        out: dict[str, str] = {}
+        for each, reach in seen.items():
+            node = self.reach.nodes.get(each)
+            if node is None or reach.depth <= TEST_DEPTH or not is_test_path(node.path) or not node.name.rsplit(".", 1)[-1].startswith("test"):  # fmt: skip
+                continue
+            step = reach
+            while step.parent and step.role not in ("fixture", "autouse"):
+                step = seen[step.parent]
+            if step.role in ("fixture", "autouse"):
+                out.setdefault(node.path, f"through the fixture {self.reach.short(step.parent)}")
+        return out
+
     def tests(self, d: _Def) -> None:
         found = self.reaching(d.unit)
         marks = [self.edited.get((path, name), "") for _, path, _, name in found]
@@ -1389,9 +1409,19 @@ def _to_run(change: _Change, chosen: list[_Def]) -> dict[str, Any]:
             files |= {ref.path} if is_test_path(ref.path) else set()
             place = Unit(ref.path, ref.symbol, "function", d.unit.node, 1, 1, [])
             files |= {path for _, path, _, _ in reader.reaching(place)} if ref.symbol else set()
-    rows = sorted(files)
-    return {"found": bool(rows), "base": change.base_sha, "head": change.head_sha, "rows": rows,
-            "text": "".join(f"{r}\n" for r in rows)}  # fmt: skip
+    from ananke.plexus.mentions import files_naming
+
+    why: dict[str, str] = {}
+    for d in chosen:
+        if d.status != "removed" and d.unit.kind != "module":
+            why = reader.through_fixtures(d.unit) | why
+    names = [d.unit.name for d in chosen if d.unit.name and d.unit.kind != "module"]
+    with change.head.here():
+        why |= {p: r for p, r in files_naming(change.root, reader.reach.test_files, names).items() if p not in why}  # fmt: skip
+    why = {p: r for p, r in why.items() if p not in files}
+    rows = sorted(files | set(why))
+    return {"found": bool(rows), "base": change.base_sha, "head": change.head_sha, "rows": rows, "reasons": why,
+            "text": "".join(f"{r}\t# {why[r]}\n" if r in why else f"{r}\n" for r in rows)}  # fmt: skip
 
 
 def _render(change: _Change, chosen: list[_Def], past: list[_Def], only: str | None, size: int) -> dict[str, Any]:  # fmt: skip

@@ -767,7 +767,10 @@ def config(key: str, project: Path = _PROJECT, as_json: bool = _JSON) -> None:
 
 @context_app.command("tests")
 def tests(
-    target: str = typer.Argument(..., help="A symbol name or a file"),
+    target: str | None = typer.Argument(None, help="A symbol name or a file"),
+    mentions: str | None = typer.Option(
+        None, "--mentions", help="Instead: the tests whose source holds this name, word or path"
+    ),
     project: Path = _PROJECT,
     depth: int = typer.Option(2, "--depth", help="Most calls or imports between test and target"),
     path: str | None = typer.Option(None, "--path", help="Only the symbol defined in this file"),
@@ -776,9 +779,19 @@ def tests(
 ) -> None:
     """Tests and fixtures that reach a symbol or file, nearest first, with the fixtures in force."""
     from ananke.plexus.context import ContextError
+    from ananke.plexus.mentions import mentioning_tests
     from ananke.plexus.questions import tests as run
 
+    if (target is None) == (mentions is None):
+        typer.echo("error: give a symbol or file, or --mentions TEXT (INVALID_REQUEST)", err=True)
+        raise typer.Exit(2)
     try:
+        if mentions is not None:
+            asked = mentions
+            _answer(_at(project, "tests", f"tests --mentions {asked}", rev, None,
+                        lambda _w: mentioning_tests(project, asked, path=path)), as_json)  # fmt: skip
+            return
+        target = str(target)
         result = _at(project, "tests", f"tests {target}", rev, None,
                      lambda _w: run(project, target, depth=depth, path=path))  # fmt: skip
     except ContextError as exc:
@@ -800,7 +813,10 @@ def changed(
         None, "--budget", help="About how many tokens (default 2500)"
     ),
     tests_to_run: bool = typer.Option(
-        False, "--tests-to-run", help="Only the test files the change reaches, one per line"
+        False,
+        "--tests-to-run",
+        help="Only the test files the change reaches, one per line; after a tab, why, where "
+        "only a fixture or a string leads to it",
     ),
     as_json: bool = _JSON,
 ) -> None:

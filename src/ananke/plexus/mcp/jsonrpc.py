@@ -216,10 +216,16 @@ TOOL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
         _obj({"key": _S}, ["key"]),
     ),
     "ananke.context.tests": (
-        "Tests that reach a symbol or file, nearest first.",
+        "Tests that reach a symbol or file (target), nearest first; or tests that hold a text (mentions).",
         _obj(
-            {"target": _S, "depth": {"type": "integer", "default": 2}, "path": _S, "rev": _S},
-            ["target"],
+            {
+                "target": _S,
+                "mentions": _S,
+                "depth": {"type": "integer", "default": 2},
+                "path": _S,
+                "rev": _S,
+            },
+            [],
         ),
     ),
     "ananke.context.ask": (

@@ -30,7 +30,7 @@ TOUCHES = (
     ("shelf.py", "stack", "read", 1),
     ("kiln.py", "cool", "read", 2),
 )
-MAKERS = [Glaze("ash", 4), Glaze("salt", 9)]
+WHEELS = [Glaze("ash", 4), Glaze("salt", 9)]
 FLAT = {"a": 1, "b": 2}
 MERGED = GLAZES | {
     "x": 1
@@ -97,7 +97,7 @@ def test_rows_on_one_line_are_shown_once(shop: Path) -> None:
             "kiln.py",
             ['("kiln.py", "fire", "write", 3)', '("kiln.py", "cool", "read", 2)'],
         ),
-        ("MAKERS", "salt", ['Glaze("salt", 9)']),
+        ("WHEELS", "salt", ['Glaze("salt", 9)']),
         ("GLAZES", "ember", ["cone=6", "characters at the most"]),  # one line would cut it
         ("MANY", "row217", ['("row217", 217, "word217")']),
     ],

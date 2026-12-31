@@ -19,6 +19,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — [SemVer](ht
 - **`context constant NAME --full`** (P29): the whole value of a module-level table as written, whole rows within
   `--budget`, with the count of what was cut and the command for the rest (`--from ROW`); `--key K` also gives a row
   of a table by its first element, and an entry too long for one line as written.
+- **`context tests --mentions TEXT`** (P29): the tests whose source holds a name, a word or a path. `context changed
+  --tests-to-run` adds tests that reach the change through a fixture or name it in a string or a parametrised id,
+  with the reason after a tab.
 
 ---
 

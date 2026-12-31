@@ -265,6 +265,10 @@ def _question_tool(
         result = calls(root, _opt(args, "to"), names=names, from_file=_opt(args, "from_file"),
                        from_class=_opt(args, "from_class"), path=path,
                        from_constant=_opt(args, "from_constant"))  # fmt: skip
+    elif name == "tests" and _opt(args, "mentions"):
+        from ananke.plexus.mentions import mentioning_tests
+
+        result = mentioning_tests(root, str(args["mentions"]), path=path)
     else:
         depth = args.get("depth")
         result = questions.tests(

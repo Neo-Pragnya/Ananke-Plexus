@@ -354,6 +354,16 @@ answer ends with what was searched; files past the limit and files that do not p
 Not seen: a string joined from a variable list, or read from a file. TEXT may be given without quotes: words are
 joined by one space.
 
+**Tests that mention a text** (P29). `tests --mentions TEXT [--path P] [--rev REV] [--json]` lists the test files, and in
+each the functions, whose source holds TEXT: as a name, an attribute, an import, a string, a docstring, a parameter
+value or a parametrised id. TEXT may be a name, a refusal word, or a path such as a documentation page; a path is also
+looked for by its last part, and such a row says `"guide.md" only`. At most 200 test files are read; more are said.
+
+`changed --tests-to-run` also names test files that reach a changed definition at up to four steps through a
+**fixture**, and those that name it in a **string** or a **parametrised id** (a plain word counts only as the whole
+string or its last dotted part). Those lines carry the reason after a tab (`tests/test_x.py<TAB># through the fixture
+oven`); `cut -f1` gives the paths alone, and `--json` has them in `rows` with `reasons` beside.
+
 **The whole value of a constant** (P29). `constant NAME --full [--budget N] [--from ROW]` prints the value as it is
 written, comments included, for a table that the one-line entries cut: whole rows from ROW on, about N tokens
 (default 2,500; one row at least), then how many rows are left and the command that prints them. A value that is not a
