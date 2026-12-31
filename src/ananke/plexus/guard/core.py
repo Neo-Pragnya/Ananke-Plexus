@@ -92,6 +92,20 @@ _CONSTANT = re.compile(r"[A-Z][A-Z0-9_]*")
 _DURATION = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([smhd]?)\s*$")
 
 
+# A label an agent gives itself, so the ledger can be read per agent. A label only: no decision looks at it.
+AGENT_VARIABLE = "ANANKE_AGENT"
+_LABEL = re.compile(r"[A-Za-z0-9._-]{1,80}")
+_LABEL_GIVEN = re.compile(
+    rf"(?:^|[\s;&|(]){AGENT_VARIABLE}=(['\"]?)([A-Za-z0-9._-]{{1,80}})\1(?=$|[\s;&|)])"
+)
+
+
+def agent_label(text: str | None) -> str:
+    """``text`` when it is a label (letters, digits, ``- _ .``, at most 80), else ``""``."""
+    given = (text or "").strip()
+    return given if _LABEL.fullmatch(given) else ""
+
+
 class GuardTimeout(RuntimeError):
     """The guard passed its own time budget; the caller allows."""
 
@@ -467,6 +481,8 @@ def _decide(run: _Run, rel: str | None, path: Path | None, target_path: Path | N
     if event.action == "miss":
         return run.miss(_relative(root, target_path) if target_path else event.target)
     if event.action not in ("read", "ranged_read", "search", "edit"):
+        if run.given and switched_on(root, settings) is not None:  # export ANANKE_AGENT=NAME, alone
+            return run.named()
         return ALLOW
     why = switched_on(root, settings)
     if why is None:
@@ -556,6 +572,9 @@ class _Run:
         self.now = time.time()
         self._board: Any = None
         self._opened = False
+        found = _LABEL_GIVEN.search(event.command) if event.command else None
+        self.given = found.group(2) if found else ""  # ANANKE_AGENT=NAME in the shell line
+        self._label: str | None = None
         self.board_error: str | None = None  # why a board that is there could not be opened
         here = os.path.realpath(cwd)
         self.project = (
@@ -586,13 +605,34 @@ class _Run:
         if self._board is not None:
             self._board.close()
 
+    @property
+    def label(self) -> str:
+        """Who the ledger counts this for: the label given in this line, the one given in an earlier line of the
+        same agent, the hook's own ``ANANKE_AGENT``, or the client's agent id. Marks, unlocks and refusals keep the
+        client's id: the label decides nothing."""
+        if self._label is None:
+            known, ids = "", bool(self.session or self.agent)
+            with suppress(Exception):  # fails open: the agent id then
+                known = self.board.label(self.session, self.agent) if ids else ""
+                if ids and self.given and self.given != known:
+                    self.board.set_label(self.session, self.agent, self.given)
+            self._label = (
+                self.given or known or agent_label(os.environ.get(AGENT_VARIABLE)) or self.agent
+            )
+        return self._label
+
+    def named(self) -> Decision:
+        if self.board is not None and self.label:
+            self.close()
+        return ALLOW
+
     def _add(self, event: str, name: str, path: str | None) -> None:
         if self.board is not None:
             with suppress(Exception):  # fails open: a busy board loses one write
                 self.board.count(
                     day=time.strftime("%Y-%m-%d", time.localtime(self.now)),
                     session=self.session,
-                    agent=self.agent,
+                    agent=self.label,
                     worktree=worktree_id(self.root),
                     event=event,
                     name=name,
@@ -602,6 +642,13 @@ class _Run:
     def count(self, decision: Decision, path: str | None = None) -> Decision:
         if decision.count:
             event, name = decision.count, decision.count_name
+            if event in ("graph_call", "miss") and self.event.command is not None:
+                # a shell line: the ananke processes it starts count themselves (ananke.plexus.calls)
+                event = "graph_line" if event == "graph_call" else "miss_line"
+                with suppress(Exception):  # fails open: a busy board loses one write
+                    self.board.mark_line(
+                        self.session, self.agent, worktree_id(self.root), now=self.now
+                    )
             if (
                 self.export
             ):  # beside the repository's own counts: export_read or export_search, by result

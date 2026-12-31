@@ -10,6 +10,13 @@ import sys
 
 
 def main() -> None:
+    from ananke.plexus.calls import counted
+
+    with counted(sys.argv[1:]):
+        _run()
+
+
+def _run() -> None:
     if len(sys.argv) > 1 and sys.argv[1] == "work":
         from ananke.plexus.cli.work_cli import work_app
 

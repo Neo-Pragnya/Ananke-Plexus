@@ -5,8 +5,11 @@ every worktree of a repository. The ledger is not a transcript: counts, command 
 Question text is stored only here, when an agent records a miss itself.
 
 The unlock a miss grants is written by the guard hook, which sees the ``miss`` command with the session and agent
-ids; this module only records the question. Usage groups therefore count the misses the hooks saw (per session and
-agent); misses recorded outside a hooked session appear in ``misses`` and in the report's total line.
+ids; this module only records the question.
+
+Who counts what (§2.2): every ``ananke`` process counts itself in ``calls`` (:mod:`ananke.plexus.calls`); the guard
+counts reads, searches, edits, tool-server questions and, as ``graph_line``/``miss_line``, the shell lines that start a
+graph command. Graph calls here are the processes' rows and the tool-server questions; lines are shown, never added.
 """
 
 from __future__ import annotations
@@ -138,12 +141,13 @@ def unrecorded(root: Path, *, since: date | None = None) -> list[dict[str, Any]]
         return []
     with board:
         rows = board.followups(state="around")
+        labels = board.labels()
     first = _since(since) or 0.0
     return [
         {
             "at": datetime.fromtimestamp(row["at"]).isoformat(timespec="seconds"),
             "session": row["session"],
-            "agent": row["agent"],
+            "agent": labels.get((row["session"], row["agent"]), row["agent"]),
             "worktree": row["worktree"],
             "refused": row["kind"],
             "target": row["target"],
@@ -173,6 +177,10 @@ def _empty_group(key: str) -> dict[str, Any]:
     return {
         "group": key,
         "graph_calls": {"total": 0},
+        "graph_lines": 0,
+        "failed_calls": 0,
+        "answered_tokens": 0,
+        "other_commands": 0,
         "whole_reads": {"total": 0, **dict.fromkeys(_WHOLE.values(), 0)},
         "ranged_reads": 0,
         "ranges_inside_one": {"total": 0, **dict.fromkeys(_RANGE.values(), 0)},
@@ -198,6 +206,8 @@ def _add(group: dict[str, Any], event: str, name: str, n: int) -> None:
         calls = group["graph_calls"]
         calls["total"] += n
         calls[name or "?"] = calls.get(name or "?", 0) + n
+    elif event == "graph_line":
+        group["graph_lines"] += n
     elif event in _WHOLE:
         group["whole_reads"]["total"] += n
         group["whole_reads"][_WHOLE[event]] += n
@@ -237,6 +247,29 @@ def _add(group: dict[str, Any], event: str, name: str, n: int) -> None:
         group["hook_failures"] += n
 
 
+def _add_call(group: dict[str, Any], row: dict[str, Any]) -> None:
+    """One row of ``calls``: what ``ananke`` processes counted themselves."""
+    if row["kind"] == "graph":
+        if row["answered"]:
+            _add(group, "graph_call", row["command"], int(row["answered"]))
+        group["failed_calls"] += int(row["failed"])
+        group["answered_tokens"] += int(row["tokens"])
+    elif row["kind"] == "miss":
+        group["misses"] += int(row["answered"])
+    else:
+        group["other_commands"] += int(row["answered"]) + int(row["failed"])
+
+
+def _answered(group: dict[str, Any], detail: str) -> str:
+    """The brackets after the number of graph calls: by command, tokens printed, calls refused."""
+    parts = [detail] if detail else []
+    if group["answered_tokens"]:
+        parts.append(f"about {group['answered_tokens']:,} tokens")
+    if group["failed_calls"]:
+        parts.append(f"{group['failed_calls']} more failed")
+    return f" ({'; '.join(parts)})" if parts else ""
+
+
 def _agent_line(group: dict[str, Any]) -> str:
     """One agent, one line, fit for a hand-back. The worktrees and days say which agent it is: an agent does not
     know its own id."""
@@ -255,7 +288,7 @@ def _agent_line(group: dict[str, Any]) -> str:
         "refused": group["ranges_inside_one"]["refused"],
     }
     parts = [
-        f"graph calls {calls['total']}" + (f" ({detail})" if detail else ""),
+        f"graph calls {calls['total']}" + _answered(group, detail),
         part("whole reads", group["whole_reads"]),
         part("ranged reads", ranged),
         part("code-name searches", group["code_searches"]),
@@ -289,7 +322,7 @@ def _line(group: dict[str, Any], by: str) -> str:
     share, inside, diffs = group["graph_share"], group["ranges_inside_one"], group["text_diffs"]
     lines = [
         f"{by} {group['group'] or '-'}",
-        f"  graph calls {calls['total']}" + (f" ({detail})" if detail else ""),
+        f"  graph calls {calls['total']}" + _answered(group, detail),
         f"  whole reads {reads['total']}: refused {reads['refused']}, allowed {reads['allowed']}, "
         f"after outline {reads['after_outline']}, after miss {reads['after_miss']}"
         + (f", advised {reads['advised']}" if reads["advised"] else ""),
@@ -362,12 +395,18 @@ def totals_line(total: dict[str, Any]) -> str:
     )
 
 
-def report(root: Path, *, by: GroupBy = "session", since: date | None = None) -> dict[str, Any]:
-    """``context usage [--by ...] [--since DATE]``: per group, graph calls by command, reads, searches, misses, hook
+def report(
+    root: Path, *, by: GroupBy = "session", since: date | None = None, agent: str | None = None
+) -> dict[str, Any]:
+    """``context usage [--by ...] [--since DATE] [--agent NAME]``: per group, graph calls by command, reads, searches, misses, hook
     failures and the graph share. Returns ``{"groups": [...], "text": str}``.
 
     Graph share = graph calls ÷ (graph calls + whole reads + code-name searches), all whole reads and code-name
-    searches counted (refused, allowed, after an outline or a miss); ``None`` when that sum is 0."""
+    searches counted (refused, allowed, after an outline or a miss); ``None`` when that sum is 0.
+
+    ``agent``: that agent alone (its ``ANANKE_AGENT`` label, or the client's id), as its one hand-back line."""
+    if agent is not None:
+        by = "agent"
     board = _open(root, create=False)
     if board is None:
         return {
@@ -380,6 +419,7 @@ def report(root: Path, *, by: GroupBy = "session", since: date | None = None) ->
     with board:
         rows = [r for r in board.counters() if r["day"] >= first_day]
         recorded = len(board.misses(since=_since(since)))
+        made = [r for r in board.calls() if r["day"] >= first_day]
     groups: dict[str, dict[str, Any]] = {}
     for row in rows:
         key = str(row[by])
@@ -388,7 +428,16 @@ def report(root: Path, *, by: GroupBy = "session", since: date | None = None) ->
         for field, value in (("worktrees", row["worktree"]), ("days", row["day"])):
             if value not in group[field]:
                 group[field].append(value)
-    ordered = [groups[k] for k in sorted(groups)]
+    for row in sorted(made, key=lambda r: r["kind"] == "other"):
+        key = str(row[by])
+        if row["kind"] == "other" and key not in groups:
+            continue  # `ananke context usage` alone is no use of the graph
+        group = groups.setdefault(key, _empty_group(key))
+        _add_call(group, row)
+        for field, value in (("worktrees", row["worktree"]), ("days", row["day"])):
+            if value not in group[field]:
+                group[field].append(value)
+    ordered = [groups[k] for k in sorted(groups) if agent is None or k == agent]
     for group in ordered:
         graph = group["graph_calls"]["total"]
         denominator = graph + group["whole_reads"]["total"] + group["code_searches"]["total"]
@@ -398,7 +447,14 @@ def report(root: Path, *, by: GroupBy = "session", since: date | None = None) ->
         denominator += group["ranged_reads"] - group["export_searches"]["text"]
         group["graph_share_all"] = graph / denominator if denominator else None
         group["worktrees"].sort()
+        group["days"].sort()
     total = guard_totals(rows)
+    if agent is not None:
+        text = (
+            "".join(_agent_line(g) + "\n" for g in ordered)
+            or f"no usage recorded for agent {agent}\n"
+        )
+        return {"groups": ordered, "total": total, "misses_recorded": recorded, "text": text}
     if not ordered:
         text = "no usage recorded for this repository yet\n"
     else:

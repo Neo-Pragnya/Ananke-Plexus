@@ -678,7 +678,8 @@ learns to answer stays answered.
 `ananke context usage` reports, per session (or `--by agent`, `worktree`, `day`): graph calls by command, whole reads
 (refused, allowed, after outline, after miss), ranged reads, code-name searches (refused, after miss), text searches,
 text diffs of code, edits, misses, refusals worked around, hook failures, the guard's time-outs, and the **graph share**: graph calls ÷ (graph calls + whole reads
-+ code-name searches). `--by agent` prints one line per agent, ready for a
++ code-name searches). Give each agent a name with
+`export ANANKE_AGENT=NAME` and `--agent NAME` prints its line alone. `--by agent` prints one line per agent, ready for a
 hand-back; `ananke context misses --unrecorded` lists the refusals somebody read around without recording why.
 A `total:` line counts the guard calls of the whole board and how many ended in a time-out
 (the guard allowed them): a share above zero means some refusals were missed. `ananke context status --guard` shows

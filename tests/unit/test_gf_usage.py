@@ -214,7 +214,7 @@ def test_ledger_holds_counts_names_and_relative_paths_only(tmp_path: Path) -> No
     assert paths == {"big.py"}
     events = {r[4] for r in rows}
     assert events <= {"read_refused", "read_after_outline", "ranged_read", "search_refused", "search_unlocked",
-                      "text_search", "graph_call", "miss"}  # fmt: skip
+                      "text_search", "graph_call", "graph_line", "miss", "miss_line"}  # fmt: skip
 
 
 def test_board_rows_survive_a_second_open(tmp_path: Path) -> None:

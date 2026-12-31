@@ -8,6 +8,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — [SemVer](ht
 
 ## [Unreleased]
 
+### Added
+- **The usage ledger counts every call** (P29): each `ananke` process counts itself, with the tokens it printed, so
+  chained commands, loops, wrapper scripts and pipes are counted call by call; the guard counts the shell line apart.
+- **An agent label** (P29): `ANANKE_AGENT=NAME` names the agent for its calls, reads and searches;
+  `ananke context usage --agent NAME` prints its one hand-back line.
+
 ---
 
 ## [0.4.0] — unreleased (prepared, not tagged)

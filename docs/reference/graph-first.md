@@ -148,6 +148,8 @@ cost on 3.11 is the extra file work per call and, with many agents, the exclusiv
 | `claims` | `path` (repository-relative, primary key), `task_id`, `mode` (`own`), `lease_until`, `claimed_at` |
 | `watches` | `path`, `task_id` (many tasks may watch a file; a watch never blocks) |
 | `ledger` | `day`, `session`, `agent`, `worktree`, `event`, `name`, `path`, `count` — upserted counters |
+| `calls` | `day`, `session`, `agent`, `worktree`, `command`, `kind` (`graph`, `miss`, `other`), `answered`, `failed`, `tokens` — what each `ananke` process counted of itself (§2.2) |
+| `agents` | `session`, `agent`, `label`, `worktree`, `line_at` — the label an agent gave itself, and where the guard last saw it start a graph command; for the report only |
 | `misses` | `id`, `at`, `session`, `agent`, `worktree`, `question`, `ran`, `wanted`, `fallback`, `target`, `expect` (JSON list, nullable) |
 | `unlocks` | `session`, `agent`, `target`, `until` (30 minutes) — only targets unlocked by a miss |
 | `outlined` | `session`, `agent` (`''` for the main agent), `path`, `at` — files whose outline this agent fetched in this session; key (`session`, `agent`, `path`) |
@@ -608,7 +610,7 @@ later takes the line off the list. The search pattern itself is not kept.
 (`{"question", "expect", "class": "miss"}`); a miss recorded without `--expect` is written with an empty `expect`
 and is not scored until labelled. It prints `N cases written to OUT.json`.
 
-`ananke context usage [--by session|agent|worktree|day] [--since YYYY-MM-DD] [--json]` prints, per group: graph
+`ananke context usage [--by session|agent|worktree|day] [--agent NAME] [--since YYYY-MM-DD] [--json]` prints, per group: graph
 calls by command, whole reads (refused / allowed / after outline / after miss), ranged reads, code-name searches
 (refused / after miss), text searches, edits, misses the hooks saw, hook failures, time-outs, and the **graph share** = graph
 calls ÷ (graph calls + whole reads + code-name searches), every whole read and code-name search counted whether
@@ -627,7 +629,26 @@ reading A)`. The clients that send an agent id with each hook call (Claude Code 
 subagent its own line within one session; the main agents of all sessions share the line `- (main)`. An agent is not
 told its own id, so it finds its line by the worktree and day in the brackets.
 
-Ledger events: `graph_call` (name = the command), `read_refused`, `read_allowed`, `read_after_outline`,
+**Who counts what (P29).** Every `ananke` process counts itself as it ends: one row of the board's `calls` table per
+day, session, agent, worktree and command, with how many answered (exit 0 or 1), how many failed (exit 2), and about
+how many tokens they printed (characters ÷ 4). So `a && b`, a `for` loop, a wrapper script and a pipe count every
+call that ran, and only those. The guard counts what it alone sees: reads, searches, edits, diffs, tool-server
+questions (`graph_call`), and, for a shell line that starts a graph command or a `miss`, the **line** (`graph_line`,
+`miss_line`). A line is never added to the calls, which is what keeps one call from being counted twice; `--json` has
+it as `graph_lines`. The process writes only where a graph was built or a board exists, waits at most 1 s for a busy
+board and then loses the count, never the answer; `enforce = "off"` writes nothing. A process that is killed is not
+counted. A tool server is one process that answers many questions: its questions are counted by the guard only.
+
+**The agent's label (P29).** `ANANKE_AGENT=NAME` (letters, digits, `- _ .`, at most 80) names the agent. The process
+reads it from its environment. The guard reads it in the shell line (`export ANANKE_AGENT=NAME`, or before a command)
+and remembers it for that session and agent id in this repository, so one line is enough and the agent's reads and
+searches carry the same name; else from the hook's own environment. Without a label a process belongs to the agent whose graph line the guard
+saw last in that worktree: in the same session when the client exports its id (`ANANKE_SESSION`, or the variable
+Claude Code sets), else within 2 minutes. That is a guess when several unlabelled agents share one worktree. The label
+decides nothing: marks, unlocks and refusals keep the client's ids. `context usage --agent NAME` prints that one
+agent's line.
+
+Ledger events: `graph_call` (name = the command, for a tool-server question), `graph_line`, `miss_line`, `read_refused`, `read_allowed`, `read_after_outline`,
 `read_unlocked`, `read_advised`, `ranged_read`, `range_refused`, `range_advised`, `text_diff`, `diff_refused`,
 `diff_after_changed`, `diff_unlocked`, `diff_advised`, `export_read` and `export_search` (name = the event the same
 call would be in the repository), `worked_around` (name = `read`, `range`, `search` or `diff`), `search_refused`, `search_unlocked`, `search_advised`,
@@ -1413,7 +1434,7 @@ the budget). A refusal that is decided stands when only the closing of the board
   next check, so in the worst case later than 1.5 s, still inside the hook entry's own timeout. On Windows only the
   checks bound it. A time-out whose count cannot be written (a busy board, or the cap passing while it is written)
   is not counted.
-- The ledger counts what passes through hooks; sessions without hooks are invisible to it.
+- Reads and searches are counted by hooks; in a session without hooks only the `ananke` calls themselves are.
 - Four of the five hook adapters rest on unverified notes (§3.2); none was run against a live client.
 - Not examined in the build: Windows (link checks are skipped there), repositories with submodules or sparse
   checkouts, very long histories (only the last 5,000 commits are mined).

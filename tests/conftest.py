@@ -19,6 +19,12 @@ if _NO_DEEPEVAL_PLUGIN not in os.environ.get("PYTEST_ADDOPTS", ""):
     )
 
 
+for _name in ("ANANKE_AGENT", "ANANKE_SESSION", "CLAUDE_CODE_SESSION_ID"):
+    os.environ.pop(
+        _name, None
+    )  # a suite started by an agent is not counted, or read, as that agent
+
+
 @pytest.fixture(autouse=True)
 def _wall_clock_without_coverage(request: pytest.FixtureRequest) -> Iterator[None]:
     """A test marked ``wallclock`` asserts that hostile input is handled within a time budget.

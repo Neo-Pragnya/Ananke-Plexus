@@ -12,6 +12,7 @@ import pytest
 from typer.testing import CliRunner
 
 from ananke.plexus import usage
+from ananke.plexus.calls import append
 from ananke.plexus.cli.app import app
 from ananke.plexus.context import ContextError
 from ananke.plexus.exports import export
@@ -418,9 +419,10 @@ def test_a_board_without_the_table_lists_nothing(shop: Path) -> None:
 
 def test_usage_by_agent_is_one_line_per_agent(shop: Path) -> None:
     for agent in ("a1", "a2"):
-        bash(shop, "ananke context callers heat", agent=agent)
-        bash(shop, "ananke context callers heat", agent=agent)
-        bash(shop, "ananke context changed --base HEAD~1", agent=agent)
+        for command in ("callers heat", "callers heat", "changed --base HEAD~1"):
+            bash(shop, f"ananke context {command}", agent=agent)
+            args = ["context", *command.split(), "--project", str(shop)]
+            append(args, answered=True, characters=0)  # as the process that line starts does
         bash(shop, "git diff HEAD~1 HEAD", agent=agent)
         bash(shop, "git diff HEAD~1 HEAD -- other.py", agent=agent)
         read(shop, "kiln.py", line("        x = 1"), 3, agent=agent)

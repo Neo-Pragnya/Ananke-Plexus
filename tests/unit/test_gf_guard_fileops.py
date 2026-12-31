@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from ananke.plexus.calls import append
 from ananke.plexus.guard.clients import parse
 from ananke.plexus.guard.core import decide as _decide
 from ananke.plexus.guard.shell import classify
@@ -86,5 +87,7 @@ def test_builtin_callers_and_fileops_are_graph_calls(repo: Path) -> None:
         assert found.action == "graph" and found.graph_command == command.split()[2], command
     assert _decide_bash(repo, "ananke context fileops src --kind remove")[0]
     assert _decide_bash(repo, "ananke context callers open")[0]
+    for command in ("fileops", "callers"):  # the processes those lines start count themselves
+        append(["context", command, "x", "--project", str(repo)], answered=True, characters=0)
     text = str(report(repo)["text"])
     assert "graph calls 2 (callers 1, fileops 1)" in text, text

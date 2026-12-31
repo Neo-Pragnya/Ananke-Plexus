@@ -933,6 +933,9 @@ def misses_export(
 def usage(
     project: Path = _PROJECT,
     by: str = typer.Option("session", "--by", help="session, agent, worktree or day"),
+    agent: str | None = typer.Option(
+        None, "--agent", help="One agent's line for a hand-back: its ANANKE_AGENT label, or its id"
+    ),
     since: str | None = typer.Option(None, "--since", help="Only from this date (YYYY-MM-DD)"),
     as_json: bool = _JSON,
 ) -> None:
@@ -942,7 +945,7 @@ def usage(
     if by not in ("session", "agent", "worktree", "day"):
         typer.echo("error: --by takes session, agent, worktree or day (INVALID_REQUEST)", err=True)
         raise typer.Exit(2)
-    _text(report(project, by=by, since=_since(since)), as_json)  # type: ignore[arg-type]
+    _text(report(project, by=by, since=_since(since), agent=agent), as_json)  # type: ignore[arg-type]
 
 
 evalset_app = typer.Typer(

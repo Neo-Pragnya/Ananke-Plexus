@@ -135,6 +135,31 @@ CREATE TABLE IF NOT EXISTS followups (
     PRIMARY KEY (session, agent, target)
 )
 """
+# Made on the first use, like ``followups``: a board of an older build has neither, and an older build ignores them.
+_CALLS = """
+CREATE TABLE IF NOT EXISTS calls (
+    day TEXT NOT NULL,
+    session TEXT NOT NULL DEFAULT '',
+    agent TEXT NOT NULL DEFAULT '',
+    worktree TEXT NOT NULL DEFAULT '',
+    command TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    answered INTEGER NOT NULL DEFAULT 0,
+    failed INTEGER NOT NULL DEFAULT 0,
+    tokens INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, session, agent, worktree, command)
+)
+"""
+_AGENTS = """
+CREATE TABLE IF NOT EXISTS agents (
+    session TEXT NOT NULL,
+    agent TEXT NOT NULL DEFAULT '',
+    label TEXT NOT NULL DEFAULT '',
+    worktree TEXT NOT NULL DEFAULT '',
+    line_at REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (session, agent)
+)
+"""
 LEDGER_COLUMNS = ("day", "session", "agent", "worktree", "event", "name", "path", "count")
 
 
@@ -646,6 +671,85 @@ class Board:
                 return []
             raise
         return [dict(r) for r in rows]
+
+    # calls the processes counted themselves, and who the guard saw (ananke.plexus.calls)
+
+    def _rows(self, sql: str, values: Sequence[object] = ()) -> list[dict[str, Any]]:
+        """Rows of a table made on its first use; none when it is not there yet."""
+        try:
+            return [dict(r) for r in self._conn.execute(sql, tuple(values))]
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc):
+                return []
+            raise
+
+    def add_call(self, *, day: str, session: str, agent: str, worktree: str, command: str, kind: str,
+                 answered: bool = True, tokens: int = 0) -> None:  # fmt: skip
+        """One ``ananke`` process: raise its counter."""
+        with self._write() as db:
+            db.execute(_CALLS)
+            db.execute(
+                "INSERT INTO calls (day, session, agent, worktree, command, kind, answered, failed, tokens) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (day, session, agent, worktree, command) DO UPDATE SET "
+                "answered = answered + excluded.answered, failed = failed + excluded.failed, "
+                "tokens = tokens + excluded.tokens",
+                (
+                    day,
+                    session,
+                    agent,
+                    worktree,
+                    command,
+                    kind,
+                    int(answered),
+                    int(not answered),
+                    tokens,
+                ),
+            )
+
+    def calls(self) -> list[dict[str, Any]]:
+        return self._rows("SELECT * FROM calls ORDER BY day, session, agent, worktree, command")
+
+    def set_label(self, session: str, agent: str, label: str) -> None:
+        with self._write() as db:
+            db.execute(_AGENTS)
+            db.execute(
+                "INSERT INTO agents (session, agent, label) VALUES (?, ?, ?) "
+                "ON CONFLICT (session, agent) DO UPDATE SET label = excluded.label",
+                (session, agent, label),
+            )
+
+    def label(self, session: str, agent: str) -> str:
+        rows = self._rows(
+            "SELECT label FROM agents WHERE session = ? AND agent = ?", (session, agent)
+        )
+        return str(rows[0]["label"]) if rows else ""
+
+    def labels(self) -> dict[tuple[str, str], str]:
+        rows = self._rows("SELECT session, agent, label FROM agents WHERE label <> ''")
+        return {(r["session"], r["agent"]): r["label"] for r in rows}
+
+    def mark_line(
+        self, session: str, agent: str, worktree: str, *, now: float | None = None
+    ) -> None:
+        """The guard saw this agent start a graph command in ``worktree``."""
+        with self._write() as db:
+            db.execute(_AGENTS)
+            db.execute(
+                "INSERT INTO agents (session, agent, worktree, line_at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT (session, agent) DO UPDATE SET worktree = excluded.worktree, line_at = excluded.line_at",
+                (session, agent, worktree, _now(now)),
+            )
+
+    def last_line(
+        self, *, worktree: str, session: str | None = None, since: float = 0.0
+    ) -> dict[str, Any] | None:
+        """The agent of the newest :meth:`mark_line` in ``worktree`` (of ``session``, when given)."""
+        rows = self._rows(
+            "SELECT * FROM agents WHERE worktree = ? AND line_at > ? AND (? IS NULL OR session = ?) "
+            "ORDER BY line_at DESC LIMIT 1",
+            (worktree, since, session, session),
+        )
+        return rows[0] if rows else None
 
     def counters(self, **where: str) -> list[dict[str, Any]]:
         """Counter rows, filtered by equality on any of ``day``, ``session``, ``agent``, ``worktree``, ``event``,
