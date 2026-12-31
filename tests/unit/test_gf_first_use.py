@@ -134,7 +134,7 @@ def counters(root: Path, **where: str) -> dict[str, int]:
 
 
 READ_REFUSAL_START = (
-    "ananke: src/big.py has 360 lines. Run `ananke context outline src/big.py` first"
+    "ananke: src/big.py has 360 lines. Run `ananke context outline src/big.py --project "
 )
 
 
