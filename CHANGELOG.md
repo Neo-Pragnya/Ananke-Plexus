@@ -16,6 +16,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — [SemVer](ht
 - **`context literal` finds what a line search cannot** (P29): strings joined from adjacent literals or written with
   escapes, f-strings and templates across their run-time values (marked partial), wrapped docstrings (with their
   definition), phrases in documents; each answer says what was searched and what it cannot tell. Words need no quotes.
+- **`context constant NAME --full`** (P29): the whole value of a module-level table as written, whole rows within
+  `--budget`, with the count of what was cut and the command for the rest (`--from ROW`); `--key K` also gives a row
+  of a table by its first element, and an entry too long for one line as written.
 
 ---
 

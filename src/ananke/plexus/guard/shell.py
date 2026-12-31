@@ -114,7 +114,7 @@ _ANANKE_VALUED = frozenset(
     {
         "--project", "--target", "--ran", "--wanted", "--fallback", "--expect", "--path", "--budget",
         "--seed", "--depth", "-o", "--out", "--by", "--since", "--top", "--rev", "--against", "--kind",
-        "--base", "--head", "--only",
+        "--base", "--head", "--only", "--key", "--value", "--from", "--mentions",
     }
 )  # fmt: skip
 _HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")

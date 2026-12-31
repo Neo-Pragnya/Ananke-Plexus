@@ -210,6 +210,9 @@ def _question_tool(
             key=_opt(args, "key"),
             value=_opt(args, "value"),
             keys=bool(args.get("keys")),
+            full=bool(args.get("full")),
+            budget=args["budget"] if isinstance(args.get("budget"), int) else None,
+            start=args["from"] if isinstance(args.get("from"), int) else 1,
         )
     elif name == "table":
         mode = args.get("mode", "both")

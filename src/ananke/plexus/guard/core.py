@@ -974,7 +974,7 @@ class _Run:
             )
             if _asks_context(self.event.raw):  # the lines after the name: its entries
                 message = message.replace(miss, f"Its entries, one line each: `ananke context constant {name} "
-                                          f"--keys{self.suffix}` (one: --key K; by value: --value V).\n{miss}")  # fmt: skip
+                                          f"--keys{self.suffix}` (one: --key K; by value: --value V), as written: --full.\n{miss}")  # fmt: skip
         else:
             message = (
                 f"ananke: {name} is a symbol here. Run `ananke context callers {name}{self.suffix}` (who uses it) or "

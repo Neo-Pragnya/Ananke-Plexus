@@ -103,12 +103,15 @@ TOOL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
         ),
     ),
     "ananke.context.constant": (
-        "An upper-case constant: definition, members, users; candidates it lacks; keys, key, value: its entries.",
+        "An upper-case constant: definition, members, users; candidates it lacks; keys, key, value: its entries; full: as written.",
         _obj(
             {
                 "name": _S,
                 "path": _S,
                 "candidates": {"type": "boolean"},
+                "full": {"type": "boolean"},
+                "budget": {"type": "integer"},
+                "from": {"type": "integer"},
                 "key": _S,
                 "value": _S,
                 "keys": {"type": "boolean"},

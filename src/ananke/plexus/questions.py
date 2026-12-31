@@ -1000,12 +1000,16 @@ def _candidates(index: _Index, target: _Def, defs: dict[str, list[_Def]]) -> lis
 
 
 MAX_KEYS = 40  # ``constant NAME --keys``: the most entries one answer lists
+MAX_REST_KEYS = 300  # keys without their values, after the entries shown
 
 
 def _entry_answer(
     root: Path, found: list[_Def], key: str | None, value: str | None
 ) -> dict[str, Any]:
-    """``constant NAME --keys | --key K | --value V``: the entries of each definition, one line each, bounded."""
+    """``constant NAME --keys | --key K | --value V``: the entries of each definition, one line each, bounded. A row of a table (its first element
+    is K), and an entry too long for one line, are given as written."""
+    from ananke.plexus import tables
+
     lines: list[str] = []
     rows: list[dict[str, Any]] = []
     for d in found:
@@ -1018,10 +1022,23 @@ def _entry_answer(
             picked = [e for e in entries if value in e[1] or (not e[1] and value in e[0])]
         else:
             picked = list(entries)
-        for k, v in picked[:MAX_KEYS]:
+        written: list[tables.Row] = []
+        if key is not None and (not picked or any((v or k).endswith("...") for k, v in picked)):
+            table = tables.read(
+                root, d.path, const.name, const.line
+            )  # a row of a table, or one cut short
+            written = tables.rows_of(table, key) if table is not None else []
+        if written:
+            picked = [(r.key, r.text) for r in written]
+            lines += [f"  lines {r.first}-{r.last}:\n{r.text}" for r in written[:MAX_KEYS]]
+        for k, v in picked[:MAX_KEYS] if not written else ():
             lines.append(f"  {k}: {v}" if v else f"  {k}")
         if len(picked) > MAX_KEYS:
             lines.append(f"  ... and {len(picked) - MAX_KEYS} more (narrow with --key or --value)")
+            if key is None and value is None:  # every key all the same: the entries are what is cut
+                rest = [k if len(k) <= 60 else k[:57] + "..." for k, _ in picked[MAX_KEYS:]]
+                lines.append(f"  the other keys: {', '.join(rest[:MAX_REST_KEYS])}"
+                             + (f", ... ({len(rest) - MAX_REST_KEYS} more: --full)" if len(rest) > MAX_REST_KEYS else ""))  # fmt: skip
         asked = f"key {key}" if key is not None else f"a value holding {value!r}" if value else ""
         if asked and not picked:
             lines.append(f"  no entry with {asked} among its {len(entries)} entries")
@@ -1037,6 +1054,34 @@ def _entry_answer(
     return _finish(root, lines, [d.path for d in found], {"found": bool(rows), "rows": rows})
 
 
+def _full_answer(root: Path, found: list[_Def], budget: int | None, start: int) -> dict[str, Any]:
+    """``constant NAME --full [--budget N] [--from ROW]``: the value of each definition as it is written."""
+    from ananke.plexus import tables
+    from ananke.plexus.context import REV_TREE
+
+    lines: list[str] = []
+    rows: list[dict[str, Any]] = []
+    for d in found:
+        const = d.constant
+        lines.append(f"{_at(d.path, const.line)} {const.name} = {const.value or 'expression'}")
+        table = tables.read(root, d.path, const.name, const.line)
+        if table is None:
+            lines.append(
+                "  cannot tell: the file could not be read as Python here (conflict markers?)"
+            )
+            continue
+        tree = REV_TREE.get()
+        rev = tree.rev if tree is not None else ""
+        again = f"ananke context constant {const.name} --path {d.path}" + (
+            f" --rev {rev}" if rev else ""
+        )
+        shown, cut = tables.whole(table, budget or tables.DEFAULT_BUDGET, start, f"{again} --full")
+        lines += shown
+        rows.append({"symbol": const.name, "path": d.path, "line": const.line, "end": table.last,
+                     "rows": len(table.rows), "cut": cut, "source": "\n".join(shown[1:])})  # fmt: skip
+    return _finish(root, lines, [d.path for d in found], {"found": bool(rows), "rows": rows})
+
+
 def constant(
     root: Path,
     name: str,
@@ -1046,10 +1091,22 @@ def constant(
     key: str | None = None,
     value: str | None = None,
     keys: bool = False,
+    full: bool = False,
+    budget: int | None = None,
+    start: int = 1,
 ) -> dict[str, Any]:
     """``context constant NAME [--path P] [--candidates]``: definition, members, resolved users, and with
     ``candidates`` the same-shape literals of the package that are not listed. With ``keys`` (all entries), ``key``
-    (what NAME maps K to) or ``value`` (entries whose value text holds V): the entries alone, one line each."""
+    (what NAME maps K to) or ``value`` (entries whose value text holds V): the entries alone, one line each. With ``full``: the value as written, whole rows from row ``start``
+    on within ``budget`` tokens."""
+    from ananke.plexus.context import ContextError
+
+    if (budget is not None or start != 1) and not full:
+        raise ContextError("INVALID_REQUEST", "--budget and --from go with --full")
+    if full and (keys or key is not None or value is not None or candidates):
+        raise ContextError("INVALID_REQUEST", "--full goes alone; for one row use --key")
+    if start < 1 or (budget is not None and budget < 1):
+        raise ContextError("INVALID_REQUEST", "--budget and --from start at 1")
     root = _root(root)
     query = _query(name, "constant name")
     scope = _under(root, path)
@@ -1058,6 +1115,8 @@ def constant(
     if not found:
         lines = [f"no constant named {query}" + (f" in {scope}" if scope else "")]
         return _finish(root, lines, [], {"found": False, "query": query, "rows": [], "members": []})
+    if full:
+        return _full_answer(root, found, budget, start)
     if keys or key is not None or value is not None:
         return _entry_answer(root, found, key, value)
     defs = _all_defs(index)

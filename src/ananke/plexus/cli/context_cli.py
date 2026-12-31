@@ -468,11 +468,18 @@ def constant(
     candidates: bool = typer.Option(
         False, "--candidates", help="Also strings of the same shape in this package that it lacks"
     ),
-    key: str | None = typer.Option(None, "--key", help="What it maps this key to (its entry)"),
+    key: str | None = typer.Option(
+        None, "--key", help="One entry or row: by key, or by its first element"
+    ),
     value: str | None = typer.Option(
         None, "--value", help="Only the entries whose value holds this text"
     ),
     keys: bool = typer.Option(False, "--keys", help="Every entry, one line each (bounded)"),
+    full: bool = typer.Option(False, "--full", help="The whole value as written, within --budget"),
+    budget: int | None = typer.Option(
+        None, "--budget", help="With --full: about how many tokens (default 2500)"
+    ),
+    start: int = typer.Option(1, "--from", help="With --full: the first row to show"),
     rev: str | None = _REV,
     as_json: bool = _JSON,
 ) -> None:
@@ -483,7 +490,8 @@ def constant(
     try:
         result = _at(project, "constant", f"constant {name}", rev, None,
                      lambda _w: run(project, name, path=path, candidates=candidates, key=key,
-                                    value=value, keys=keys))  # fmt: skip
+                                    value=value, keys=keys, full=full, budget=budget,
+                                    start=start))  # fmt: skip
     except ContextError as exc:
         raise _fail(exc) from exc
     _answer(result, as_json)

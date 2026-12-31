@@ -230,6 +230,7 @@ statuses: **0** done, **1** an outcome a script must detect (named per command),
 | `context literal TEXT --history [--path P] [--rev REV] [--json]` | the commits (newest first, at most 20) where the number of lines holding TEXT in tracked files changed, before and after, first seen and last removed (below) | no such commit |
 | `context flow F.P [--depth N] [--path P] [--rev REV] [--json]` | where the value passed as parameter P of F comes from at each resolved call site: literal, name bound in the caller (with the binding line), attribute, call result (callee named), conditional (its branches), parameter of the caller (with the `flow` command that follows it); `*args`/`**kwargs` and lambda parameters are `cannot tell`; a site that does not pass P shows the default (below) | no such function, or P is not its parameter |
 | `context flow F --returns [--depth N] [--path P] [--rev REV] [--json]` | what each resolved caller does with F's result: bound to a name (then its next uses in the caller), passed as which argument of which callee, returned (with the `flow` command that follows it), compared, used as a condition, discarded (below) | no such function |
+| `context constant NAME --full [--budget N] [--from ROW] [--path P] [--rev REV] [--json]` | the whole value as written, whole rows within the budget, then the count left and the command for the rest (below) | no such constant |
 | `context calls --to X (--from A,B \| --from-file F\|- \| --from-constant NAME \| --from-class C) [--path P] [--rev REV] [--json]` | one bounded table: `yes` with the lines or `no` per function, then the names not found; a file line may name its own call (`function call` or `module function call`) (below) | — |
 | `context symbol NAME --history [--path P] [--rev REV]` / `context table NAME --history [--rev REV]` | the commits (at most 20 listed, 200 read) where the definition's own text (or the table's `CREATE TABLE` statement) changed, first seen and last changed (below) | no such definition or statement |
 | `context changed --base A [--head B] [--only NAME\|FILE] [--budget N] [--tests-to-run] [--json]` | a change between two commits (default head: the working tree), per definition: callers and those that no longer fit, what it does now and no longer does, new refusals and the writes before them, readers, tests, lists that name it (below) | no file differs, or `--only` names nothing that changed |
@@ -352,6 +353,13 @@ answer falls back to the single words of a phrase only when the phrase itself st
 answer ends with what was searched; files past the limit and files that do not parse are named as `cannot tell`.
 Not seen: a string joined from a variable list, or read from a file. TEXT may be given without quotes: words are
 joined by one space.
+
+**The whole value of a constant** (P29). `constant NAME --full [--budget N] [--from ROW]` prints the value as it is
+written, comments included, for a table that the one-line entries cut: whole rows from ROW on, about N tokens
+(default 2,500; one row at least), then how many rows are left and the command that prints them. A value that is not a
+dict, list, tuple or set (`A | {...}`, a call) is printed the same way by lines. `--key K` also finds a row by its first element (`("K", ...)`,
+`Row("K", ...)`), and gives a row, or an entry longer than one line holds, as written with its lines. `--keys` names
+every key also past the 40 entries it shows (at most 300 more).
 
 **History of a literal** (0.4.0, P19). `literal TEXT --history` asks git for the commits reachable from HEAD (or `--rev`) where the number of occurrences of TEXT changed (`git log -S`), at most 20, and prints for each the number of lines holding TEXT in tracked files before and after (`git grep -c` at the commit and its parent), marking the oldest as first seen and, when TEXT is gone now, the newest as last removed. Git only: no file is read.
 
@@ -866,7 +874,7 @@ Decisions, in order:
    A search written as `class NAME` adds the line ``Its bases, subclasses and overrides: `ananke context inherits
    NAME`.``; one written as `def NAME` or `.NAME` adds ``Every class that defines NAME and what each overrides:
    `ananke context inherits .NAME`.``; a constant searched with context lines (`-A`, `-B`, `-C`) adds ``Its
-   entries, one line each: `ananke context constant NAME --keys` (one: --key K; by value: --value V).``
+   entries, one line each: `ananke context constant NAME --keys` (one: --key K; by value: --value V), as written: --full.``
    Each goes before the `If that does not answer` line; any other form keeps its text, and no decision changes (P19).
    A search written as a call, `NAME(` (also `.NAME(`, `self.NAME(`; not `def NAME(`), adds ``Which functions call
    it, yes or no each: `ananke context calls --from A,B --to NAME` (or --from-class C, --from-file F).`` and
