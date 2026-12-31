@@ -824,9 +824,9 @@ def literal(
         lines.append(f"... and {len(rows) - MAX_ROWS} more (narrow with --path or --exact)")
     if not rows:
         lines.append(f'no code raises, compares, passes or registers "{query}"')
-    for how, name, line, rel in held[:MAX_ROWS]:
+    for held_as, name, line, rel in held[:MAX_ROWS]:
         lines.append(
-            f"also {'the value' if how == 'value' else 'a member'} of constant {name} ({rel}:{line}): "
+            f"also {'the value' if held_as == 'value' else 'a member'} of constant {name} ({rel}:{line}): "
             f"ananke context constant {name}"
         )
     mentions = [

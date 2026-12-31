@@ -377,16 +377,16 @@ run ananke context misses
 ````console
 $ sh guard.sh
 + ananke-guard claude-code < event.json   # Read larder/store.py, whole
-ananke: larder/store.py has 50 lines. Run `ananke context outline larder/store.py --project /path/to/project` first (about 58 tokens instead of 500), then read the lines you need with a range: a ranged read is allowed after the outline (lines inside one function: after `ananke context symbol NAME --project /path/to/project`).
-If the outline does not help: ananke context miss "<what you need>" --target larder/store.py --project /path/to/project   — then read it.
+ananke: larder/store.py has 50 lines. Run `ananke context outline larder/store.py --project <tmp>/work/repo` first (about 58 tokens instead of 500), then read the lines you need with a range: a ranged read is allowed after the outline (lines inside one function: after `ananke context symbol NAME --project <tmp>/work/repo`).
+If the outline does not help: ananke context miss "<what you need>" --target larder/store.py --project <tmp>/work/repo   — then read it.
 exit 2
 + ananke-guard claude-code < event.json   # Bash: ananke context outline larder/store.py
 exit 0
 + ananke-guard claude-code < event.json   # Read larder/store.py, whole, after its outline
 exit 0
 + ananke-guard claude-code < event.json   # Bash: cat larder/events.py
-ananke: larder/events.py has 27 lines. Run `ananke context outline larder/events.py --project /path/to/project` first (about 33 tokens instead of 223), then read the lines you need with a range: a ranged read is allowed after the outline (lines inside one function: after `ananke context symbol NAME --project /path/to/project`).
-If the outline does not help: ananke context miss "<what you need>" --target larder/events.py --project /path/to/project   — then read it.
+ananke: larder/events.py has 27 lines. Run `ananke context outline larder/events.py --project <tmp>/work/repo` first (about 33 tokens instead of 223), then read the lines you need with a range: a ranged read is allowed after the outline (lines inside one function: after `ananke context symbol NAME --project <tmp>/work/repo`).
+If the outline does not help: ananke context miss "<what you need>" --target larder/events.py --project <tmp>/work/repo   — then read it.
 exit 2
 + ananke-guard claude-code < event.json   # Bash: sed -n 20,27p larder/events.py
 exit 0
@@ -416,16 +416,25 @@ exit 2
 + ananke-guard claude-code < event.json   # Edit larder/store.py, inside the claim
 exit 0
 + ananke context usage
+session -
+  graph calls 1 (outline 1; about 54 tokens)
+  whole reads 0: refused 0, allowed 0, after outline 0, after miss 0
+  ranged reads 0
+  code-name searches 0: refused 0, after miss 0
+  text searches 0
+  misses 0, hook failures 0, time-outs 0 (allowed)
+  graph share 1.00 (of all code reading 1.00)
 session s1
-  graph calls 1 (outline 1)
+  graph calls 0
   whole reads 3: refused 2, allowed 0, after outline 1, after miss 0
   ranged reads 2
   code-name searches 3: refused 2, after miss 1
   text searches 1
   edits 2: refused 1
   misses 1, hook failures 0, time-outs 0 (allowed)
-  graph share 0.14
-total: guard calls counted 13: time-outs 0 (allowed, 0.00 % of calls), hook failures 0
+  refusals worked around 1 (ananke context misses --unrecorded)
+  graph share 0.00 (of all code reading 0.00)
+total: guard calls counted 14: time-outs 0 (allowed, 0.00 % of calls), hook failures 0
 misses recorded in the board: 1
 + ananke context misses
 #1  which code builds the low-stock event, through the dispatch table  [emit_low_stock]
@@ -586,12 +595,13 @@ run ananke context disable
 $ sh first-use.sh
 names.txt here: none
 + ananke-guard claude-code < event.json   # Read larder/store.py, whole
-ananke: larder/store.py has 50 lines. Run `ananke context outline larder/store.py --project /path/to/project` first (about 58 tokens instead of 500), then read the lines you need with a range: a ranged read is allowed after the outline (lines inside one function: after `ananke context symbol NAME --project /path/to/project`).
-If the outline does not help: ananke context miss "<what you need>" --target larder/store.py --project /path/to/project   — then read it.
+ananke: larder/store.py has 50 lines. Run `ananke context outline larder/store.py --project <tmp>/work/w2` first (about 58 tokens instead of 500), then read the lines you need with a range: a ranged read is allowed after the outline (lines inside one function: after `ananke context symbol NAME --project <tmp>/work/w2`).
+If the outline does not help: ananke context miss "<what you need>" --target larder/store.py --project <tmp>/work/w2   — then read it.
 exit 2
 + ananke-guard claude-code < event.json   # Bash: head -n 500 larder/store.py
-ananke: larder/store.py has 50 lines. Run `ananke context outline larder/store.py --project /path/to/project` first (about 58 tokens instead of 500), then read the lines you need with a range: a ranged read is allowed after the outline (lines inside one function: after `ananke context symbol NAME --project /path/to/project`).
-If the outline does not help: ananke context miss "<what you need>" --target larder/store.py --project /path/to/project   — then read it.
+ananke: larder/store.py has 50 lines. Run `ananke context outline larder/store.py --project <tmp>/work/w2` first (about 58 tokens instead of 500), then read the lines you need with a range: a ranged read is allowed after the outline (lines inside one function: after `ananke context symbol NAME --project <tmp>/work/w2`).
+If the question is where a value comes from or where a result goes: `ananke context flow FUNCTION.PARAM` or `ananke context flow FUNCTION --returns`; which functions call X: `ananke context calls --from A,B --to X`.
+If the outline does not help: ananke context miss "<what you need>" --target larder/store.py --project <tmp>/work/w2   — then read it.
 exit 2
 + ananke-guard claude-code < event.json   # Grep emit_low_stock
 ananke: this worktree has no code graph yet, so emit_low_stock may be a symbol. Run `ananke context symbol emit_low_stock` first: the first time it builds this worktree's graph (1-2 s if another worktree of this repository has built one, otherwise several seconds) and shows emit_low_stock's source; `ananke context callers emit_low_stock` then shows who uses it.

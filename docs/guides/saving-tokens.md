@@ -146,11 +146,13 @@ $ sh questions.sh
 literal "out_of_stock" (contains): 2 symbols
 larder/store.py:38 Store.reserve_item  raises
 tests/test_store.py:19 test_reserving_more_than_stock_is_refused  compares  (test)
-(~56 tokens; reading the files would be ~693)
+searched: Python strings and docstrings, tests included; other files line by line
+(~76 tokens; reading the files would be ~693)
 + ananke context literal stock. --prefix
 literal "stock." (prefix): 1 symbol
 larder/events.py:27 emit_low_stock  dict:type "stock.low"
-(~36 tokens; reading the files would be ~223)
+searched: Python strings and docstrings, tests included; other files line by line
+(~56 tokens; reading the files would be ~223)
 + ananke context constant PERISHABLE_KINDS --candidates
 larder/kinds.py:3 PERISHABLE_KINDS = list of 4: dairy, produce, bakery, seafood
 used by 3:
@@ -189,8 +191,9 @@ tests/test_pricing.py:13 test_order_total_sums_lines  calls
 + ananke context literal no_such_reason
 literal "no_such_reason" (contains): 0 symbols
 no code raises, compares, passes or registers "no_such_reason"
+searched: Python strings and docstrings, tests included; other files line by line; strings joined, wrapped or built at run time in the 0 files holding its words
 comments and documents are not indexed; to search them (allowed): grep -rn -F 'no_such_reason' --include='*.md' .
-(~68 tokens; no file to read instead)
+(~109 tokens; no file to read instead)
 [exit 1]
 + ananke context ask 'what happens when stock runs low' --seed larder/events.py --budget 400
 # what happens when stock runs low

@@ -169,6 +169,12 @@ def test_a_question_takes_rev_path_and_json(name: str) -> None:
     assert {"--project", "--rev", "--path", "--json"} <= known
 
 
+def test_the_match_said_is_the_match_asked_also_beside_a_constant(shop: Path) -> None:
+    (shop / "kinds.py").write_text('KINDS = ("ember_glow", "ash")\n')
+    got = literal(shop, "ember_glow")
+    assert got["constants"] and got["match"] == "contains"
+
+
 def test_unquoted_words_are_one_text(shop: Path) -> None:
     """A script that passes its text without quotes used to be refused as "unexpected extra argument"."""
     args = ["context", "literal", "is", "too", "cold", "--project", str(shop)]
