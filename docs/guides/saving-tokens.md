@@ -105,6 +105,7 @@ every Python file:
 | --- | --- |
 | Which code raises, compares, passes or registers this string? | `ananke context literal TEXT [--exact\|--prefix] [--path P]` |
 | Where is this upper-case constant, what does it hold, who uses it, and which strings of the same shape does it lack? | `ananke context constant NAME [--candidates]` |
+| Which names, options and values on this documentation page are no longer in the code? | `ananke context doc PAGE`, `--since REV` after a change |
 | What stands in this module-level table, whole or one row of it? | `ananke context constant NAME --full`, `--key K` |
 | Which code reads and writes this SQL table? | `ananke context table NAME [--verb UPDATE] [--column C]` |
 | Which code reads this setting or environment variable? | `ananke context config KEY` |

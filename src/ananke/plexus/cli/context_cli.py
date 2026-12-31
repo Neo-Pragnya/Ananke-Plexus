@@ -832,6 +832,33 @@ def changed(
     _answer(result, as_json)
 
 
+@context_app.command("doc")
+def doc(
+    page: str = typer.Argument(..., help="A Markdown page, or a folder with --all"),
+    project: Path = _PROJECT,
+    every: bool = typer.Option(False, "--all", help="Every Markdown page of the folder, in short"),
+    since: str | None = typer.Option(
+        None, "--since", help="Only names whose definition changed since this commit"
+    ),
+    rev: str | None = _REV,
+    budget: int | None = typer.Option(
+        None, "--budget", help="About how many tokens (default 1500; 4000 with --all)"
+    ),
+    as_json: bool = _JSON,
+) -> None:
+    """The code names, options and stated values a page writes, against the code: not found, found elsewhere, another
+    signature or value, unknown options, texts no source holds. It says nothing about the prose."""
+    from ananke.plexus.context import ContextError
+    from ananke.plexus.docpage import doc as run
+
+    try:
+        result = _at(project, "doc", f"doc {page}", rev, None,
+                     lambda _w: run(project, page, every=every, since=since, head=rev, budget=budget))  # fmt: skip
+    except ContextError as exc:
+        raise _fail(exc) from exc
+    _answer(result, as_json)
+
+
 @context_app.command("export")
 def export_(
     rev: str = typer.Option(..., "--rev", help="The commit to write out"),

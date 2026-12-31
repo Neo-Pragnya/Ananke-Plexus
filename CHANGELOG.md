@@ -9,6 +9,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — [SemVer](ht
 ## [Unreleased]
 
 ### Added
+- **`context doc PAGE`** (P30): the code names, command lines, signatures and stated values a Markdown page writes,
+  against the code: not found, found elsewhere, signature or value differs, option unknown, text in no source. With
+  `--since REV` only what changed, with `--all` a folder in short. It says nothing about the prose.
 - **The usage ledger counts every call** (P29): each `ananke` process counts itself, with the tokens it printed, so
   chained commands, loops, wrapper scripts and pipes are counted call by call; the guard counts the shell line apart.
 - **An agent label** (P29): `ANANKE_AGENT=NAME` names the agent for its calls, reads and searches;

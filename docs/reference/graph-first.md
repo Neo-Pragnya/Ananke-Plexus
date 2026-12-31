@@ -225,6 +225,7 @@ statuses: **0** done, **1** an outcome a script must detect (named per command),
 | `context callers NAME` for a Python builtin (`open`, `builtins.open`, `io.open`, `exec`, `getattr`, ...) | the builtin's calls, other uses and import lines, a bare name counted by Python's scope rules; bare uses bound to something else listed, not counted; `N sites not decided:` for the rest; project definitions of the same name after it (below) | — (nothing found is said, never `0 callers`) |
 | `context fileops [PATH] [--kind K]... [--writes] [--rev REV] [--json]` | every call in PATH of the closed table of file-system callables (open/create, remove, rename/link/copy, mode/owner/time, truncate), grouped by kind; `--writes` leaves out opens a literal mode proves read-only (below) | no call found |
 | `context constant NAME --keys \| --key K \| --value V [--rev REV] [--json]` | the entries alone, one line each (below): every entry (at most 40, then a "more" count), what NAME maps K to, or the entries whose value holds V | no such entry, or not a literal |
+| `context doc PAGE [--since REV] [--rev REV] [--budget N] [--json]`, `context doc FOLDER --all` | the code names, options and stated values a Markdown page writes, each against the code (below) | no such page |
 | `context inherits CLASS \| CLASS.METHOD \| .METHOD [--path P] [--rev REV] [--json]` | a class's bases in order (library bases named and marked external), its method order, the methods it overrides and its subclasses at every level; a method: what it overrides, who overrides it and where its `super()` call goes for each class below; `.METHOD`: every class that defines it (below) | no such class or method |
 | `context params P [--annotation A] [--default D] [--path P] [--rev REV] [--json]` | the functions and methods taking a parameter P (annotation and default as written), then the calls passing `P=` by keyword (below) | none |
 | `context literal TEXT --history [--path P] [--rev REV] [--json]` | the commits (newest first, at most 20) where the number of lines holding TEXT in tracked files changed, before and after, first seen and last removed (below) | no such commit |
@@ -363,6 +364,30 @@ looked for by its last part, and such a row says `"guide.md" only`. At most 200 
 **fixture**, and those that name it in a **string** or a **parametrised id** (a plain word counts only as the whole
 string or its last dotted part). Those lines carry the reason after a tab (`tests/test_x.py<TAB># through the fixture
 oven`); `cut -f1` gives the paths alone, and `--json` has them in `rows` with `reasons` beside.
+
+**A page against the code** (P30). `doc PAGE` reads the code spans and the fenced blocks of a Markdown page and gives
+every name in them one class, the ones to look at first, with the lines of the page:
+
+| Class | What it says |
+|---|---|
+| not found | a name the page's module or class does not have, a call or a code-shaped word with no definition and no text; close names are offered |
+| found elsewhere | another module or class defines it, or another command declares the option: where |
+| signature differs | `f(a, b=1)` or `def f(...)` against the parameters of the code, both shown |
+| value differs | `LIMIT = 300` against what the code gives; arithmetic and constants of the project are worked out |
+| option unknown | no `argparse`, `click` or `typer` parser of the project declares it, and no source holds it |
+| text in no source | a plain word or a phrase that is no name and that no string holds, or that only a test or a docstring holds |
+| cannot tell | a local name, an option set at run time, a file that was not read, a value that is not a literal |
+| text in source | a string of the code holds it; also across a run-time value (`pot 7 is on the shelf`) |
+| found | the definition, field, parameter or module, with its place; "whose it is was not checked" for `thing.name()` on an object the page names itself |
+| not a code name of this project | Python's own names, other programs' command lines, files, numbers, names from outside |
+
+Command lines of the project's own programs (`[project.scripts]`, `python -m`, a script's path) are followed through
+their subcommands, also where a helper is given the parser. Python blocks are read with their imports; `json`, `yaml`
+and other data blocks are not read, and counted. `--since REV` keeps the names whose definition changed between REV and
+the head, or that it removed. `--all` gives every page of a folder in short. In a span, a call of keywords alone
+(`f(limit=)`) is read for the names of the parameters only; one whose own argument names all differ from the
+parameters is read as an example, and only its fit is judged. Annotations are not compared. Nothing is said about the
+prose, and no file is written.
 
 **The whole value of a constant** (P29). `constant NAME --full [--budget N] [--from ROW]` prints the value as it is
 written, comments included, for a table that the one-line entries cut: whole rows from ROW on, about N tokens

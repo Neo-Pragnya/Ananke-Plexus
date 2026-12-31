@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
 _SPEC = "docs/reference/graph-first.md"
 
 MAX_FILES = 60  # parsed for one question, those holding most of its words first
+NEAR = 40  # lines apart that words of one string may stand
 MAX_WORDS = 4  # of the question looked up to choose the files: the longest
 GAP = "\0"  # a run-time value between two fixed parts
 _WORD = re.compile(r"[^\W_]\w*")
@@ -113,19 +114,47 @@ def spans(query: str, text: str) -> bool:
     return False
 
 
-def candidate_files(root: Path, query: str, scope: str | None) -> tuple[list[str], int]:
-    """Python files holding the question's longest words (half of them at least), and how many more there were."""
-    from ananke.plexus.questions import _grep, _within
+def candidates(
+    root: Path, queries: Sequence[str], scope: str | None, every_word: bool = False
+) -> dict[str, tuple[dict[str, list[int]], int]]:
+    """For each question the Python files that hold at least half of its longest words near each other (within
+    :data:`NEAR` lines; ``every_word``: all of them), with those lines, and how many more files there were. One search for
+    all questions."""
+    from ananke.plexus.lookup import grep_any
+    from ananke.plexus.questions import _within
 
-    words = sorted({w for w in _WORD.findall(_PLACE.sub(" ", query))}, key=lambda w: (-len(w), w))
-    counts: dict[str, int] = {}
-    for word in words[:MAX_WORDS]:
-        for rel in {p for p, _ in _grep(root, "-F", "-e", word)}:
-            if rel.endswith((".py", ".pyi")) and _within(rel, scope):
-                counts[rel] = counts.get(rel, 0) + 1
-    enough = (min(len(words), MAX_WORDS) + 1) // 2
-    ordered = sorted((r for r, n in counts.items() if n >= enough), key=lambda r: (-counts[r], r))
-    return ordered[:MAX_FILES], max(0, len(ordered) - MAX_FILES)
+    wanted = {}
+    for query in queries:
+        found = {w for w in _WORD.findall(_PLACE.sub(" ", query))}
+        wanted[query] = sorted(found, key=lambda w: (-len(w), w))[:MAX_WORDS]
+    every = sorted({w for words in wanted.values() for w in words})
+    places: dict[str, dict[str, list[int]]] = {w: {} for w in every}
+    held_by = re.compile("|".join(sorted(map(re.escape, every), key=lambda w: -len(w))))
+    within = {w: [v for v in every if v in w] for w in every}  # a word may stand in another
+    for rel, line, text in grep_any(root, every, "*.py", "*.pyi"):
+        if _within(rel, scope):
+            for word in {v for w in held_by.findall(text) for v in within[w]}:
+                places[word].setdefault(rel, []).append(line)
+    out = {}
+    for query, words in wanted.items():
+        enough = len(words) if every_word else (len(words) + 1) // 2
+        held: dict[str, tuple[int, list[int]]] = {}
+        for rel in {r for w in words for r in places[w]}:
+            marks = sorted((line, w) for w in words for line in places[w].get(rel, ()))
+            lines: set[int] = set()
+            most = first = 0
+            for last, (line, _) in enumerate(marks):
+                while line - marks[first][0] > NEAR:
+                    first += 1
+                count = len({w for _, w in marks[first : last + 1]})
+                if count >= enough:
+                    lines |= {n for n, _ in marks[first : last + 1]}
+                    most = max(most, count)
+            if lines:
+                held[rel] = (most, sorted(lines))
+        ordered = sorted(held, key=lambda r: (-held[r][0], r))
+        out[query] = ({r: held[r][1] for r in ordered[:MAX_FILES]}, max(0, len(ordered) - MAX_FILES))  # fmt: skip
+    return out
 
 
 def search(
@@ -133,66 +162,104 @@ def search(
 ) -> dict[str, Any]:
     """Strings holding ``query`` that the line search did not give: ``rows`` (code), ``docstrings`` (``path:line`` to
     the definition), ``files`` read, and what could not be read (``unread``: past the limit; ``broken``: no tree)."""
-    from ananke.plexus.graph.facts import is_test_path
-    from ananke.plexus.lookup import _trees, walk_named
+    return search_all(root, [query], match, scope, known)[query]
 
-    files, unread = candidate_files(root, query, scope)
-    seen = set(known)
-    rows: list[dict[str, Any]] = []
-    docstrings: dict[str, str] = {}
-    broken: list[str] = []
-    flat = _plain(query)
-    for rel in files:
-        trees = _trees(root, rel)
-        if not trees:
-            broken.append(rel)
+
+def search_all(
+    root: Path,
+    queries: Sequence[str],
+    match: str,
+    scope: str | None,
+    known: Sequence[tuple[str, int]],
+    every_word: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """:func:`search` for several questions, each file read once."""
+    from ananke.plexus.lookup import trees_near
+
+    chosen = candidates(root, queries, scope, every_word)
+    asked: dict[str, list[str]] = {}
+    for query, (files, _) in chosen.items():
+        for rel in files:
+            asked.setdefault(rel, []).append(query)
+    finds = {q: _Find(q, match, known) for q in queries}
+    for rel in sorted(asked):
+        lines = sorted({n for q in asked[rel] for n in chosen[q][0][rel]})
+        trees = trees_near(root, rel, lines)
+        for query in asked[rel] if not trees else ():
+            finds[query].broken.append(rel)
         for _, tree, where in trees:
-            inside: set[int] = set()
-            for node, symbol, _cls, parent in walk_named(tree):
-                if id(parent) in inside:
-                    inside.add(id(node))
-                    continue
-                made = rendered(node)
-                if made is None:
-                    continue
-                inside.add(id(node))
-                how, text = made
-                line = where[node.lineno - 1] if where else node.lineno
-                last = node.end_lineno or node.lineno
-                last = where[last - 1] if where else last
-                if any((rel, n) in seen for n in range(line, last + 1)):
-                    continue
-                if isinstance(parent, ast.Expr):
-                    if flat in _plain(text):
-                        docstrings[f"{rel}:{line}"] = symbol
-                        seen.add((rel, line))
-                    continue
-                fixed = GAP not in text
-                if match == "exact":
-                    hit = fixed and text == query
-                elif match == "prefix":
-                    hit = text.startswith(query)
-                else:
-                    hit = query in text or flat in _plain(text) or spans(query, text)
-                if hit:
-                    seen.add((rel, line))
-                    rows.append(
-                        {
-                            "symbol": symbol,
-                            "path": rel,
-                            "line": line,
-                            "role": "joined string" if fixed else how,
-                            "text": _plain(text).replace(GAP, "{...}").strip()[:80],
-                            "test": is_test_path(rel),
-                            "partial": not fixed,
-                            "_last": last,
-                        }
-                    )
-    rows.sort(key=lambda r: (r["test"], not r["symbol"], r["path"], r["line"]))
-    return {
-        "rows": rows,
-        "docstrings": docstrings,
-        "files": len(files),
-        "unread": unread,
-        "broken": broken,
-    }
+            for row in _strings(tree, None if where else lines):
+                for query in asked[rel]:
+                    finds[query].look(rel, row, where)
+    return {q: finds[q].result(len(chosen[q][0]), chosen[q][1]) for q in queries}
+
+
+def _strings(tree: ast.Module, lines: list[int] | None) -> Iterator[tuple[ast.AST, str, bool, str, str]]:  # fmt: skip
+    """(node, symbol, whether it is a docstring, how it is made, text) of each whole string near ``lines``."""
+    from ananke.plexus.lookup import walk_near
+
+    inside: set[int] = set()
+    for node, symbol, _cls, parent in walk_near(tree, lines):
+        if id(parent) in inside:
+            inside.add(id(node))
+        elif (made := rendered(node)) is not None:
+            inside.add(id(node))
+            yield node, symbol, isinstance(parent, ast.Expr), made[0], made[1]
+
+
+class _Find:
+    """What was found of one question."""
+
+    def __init__(self, query: str, match: str, known: Sequence[tuple[str, int]]) -> None:
+        self.query, self.match, self.flat = query, match, _plain(query)
+        self.seen = set(known)
+        self.rows: list[dict[str, Any]] = []
+        self.docstrings: dict[str, str] = {}
+        self.broken: list[str] = []
+
+    def look(self, rel: str, row: tuple[ast.AST, str, bool, str, str], where: list[int] | None) -> None:  # fmt: skip
+        from ananke.plexus.graph.facts import is_test_path
+
+        node, symbol, documents, how, text = row
+        line = int(node.lineno)  # type: ignore[attr-defined]
+        last = int(node.end_lineno or line)  # type: ignore[attr-defined]
+        if where:
+            line, last = where[line - 1], where[last - 1]
+        if any((rel, n) in self.seen for n in range(line, last + 1)):
+            return
+        if documents:
+            if self.flat in _plain(text):
+                self.docstrings[f"{rel}:{line}"] = symbol
+                self.seen.add((rel, line))
+            return
+        query, fixed = self.query, GAP not in text
+        if self.match == "exact":
+            hit = fixed and text == query
+        elif self.match == "prefix":
+            hit = text.startswith(query)
+        else:
+            hit = query in text or self.flat in _plain(text) or spans(query, text)
+        if hit:
+            self.seen.add((rel, line))
+            self.rows.append(
+                {
+                    "symbol": symbol,
+                    "path": rel,
+                    "line": line,
+                    "role": "joined string" if fixed else how,
+                    "text": _plain(text).replace(GAP, "{...}").strip()[:80],
+                    "test": is_test_path(rel),
+                    "partial": not fixed,
+                    "_last": last,
+                }
+            )
+
+    def result(self, files: int, unread: int) -> dict[str, Any]:
+        self.rows.sort(key=lambda r: (r["test"], not r["symbol"], r["path"], r["line"]))
+        return {
+            "rows": self.rows,
+            "docstrings": self.docstrings,
+            "files": files,
+            "unread": unread,
+            "broken": self.broken,
+        }

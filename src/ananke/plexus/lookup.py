@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import re
 import warnings
+from bisect import bisect_left, bisect_right
 from collections.abc import Collection
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -56,6 +57,20 @@ def _hits(listed: str) -> list[tuple[str, int, str]]:
 
 # (set by a question that reads the same files many times) file → its tree, in place of parsing it each time
 KEPT_TREES: ContextVar[dict[str, ast.Module | None] | None] = ContextVar("kept_trees", default=None)
+
+
+def grep_any(root: Path, words: list[str], *paths: str) -> list[tuple[str, int, str]]:
+    """Every line holding one of ``words``, as (path, line, text). One pattern of alternatives: a list of fixed strings
+    costs git a pass each. Where git has no such patterns (or finds nothing) the list is asked."""
+    found: list[tuple[str, int, str]] = []
+    for start in range(0, len(words), 150):
+        some = words[start : start + 150]
+        tail = ("--", *(paths or (".",)), ":(exclude).ananke")
+        shared = ("grep", "-n", "-I", "--untracked")
+        listed = _git(root, *shared, "-P", "-e", "|".join(map(re.escape, some)), *tail)
+        listed = listed or _git(root, *shared, "-F", *(x for w in some for x in ("-e", w)), *tail)
+        found += _hits(listed)
+    return found
 
 
 def _tree(root: Path, rel: str) -> ast.Module | None:
@@ -421,6 +436,74 @@ def walk_named(tree: ast.Module) -> Any:
             classes = [d.name for d in inner if isinstance(d, ast.ClassDef)]
             yield child, symbol, classes[-1] if classes else "", node
             stack.append((child, inner))
+
+
+def walk_near(tree: ast.Module, lines: list[int] | None) -> Any:
+    """:func:`walk_named`, going only into what spans one of ``lines`` (sorted; ``None``: everything)."""
+    stack: list[tuple[ast.AST, list[ast.AST]]] = [(tree, [])]
+    while stack:
+        node, outer = stack.pop()
+        for child in ast.iter_child_nodes(node):
+            first = getattr(child, "lineno", None)
+            if lines is not None and first is not None:
+                first = min([first, *(d.lineno for d in getattr(child, "decorator_list", ()))])
+                at = bisect_left(lines, first)
+                if at == len(lines) or lines[at] > (child.end_lineno or first):  # type: ignore[attr-defined]
+                    continue
+            inner = [*outer, child] if isinstance(child, _DEFS) else outer
+            symbol = ""
+            if inner:
+                symbol = str(inner[0].name)  # type: ignore[attr-defined]
+                if len(inner) > 1 and isinstance(inner[0], ast.ClassDef) and not isinstance(inner[1], ast.ClassDef):  # fmt: skip
+                    symbol += f".{inner[1].name}"  # type: ignore[attr-defined]
+            cls = next((d.name for d in reversed(inner) if isinstance(d, ast.ClassDef)), "")
+            yield child, symbol, cls, node
+            stack.append((child, inner))
+
+
+_TOP = re.compile(r"^[^\W\d]|^@")
+_GOES_ON = re.compile(r"^(?:else|elif|except|finally)\b")
+
+
+def trees_near(
+    root: Path, rel: str, lines: list[int]
+) -> list[tuple[str, ast.Module, list[int] | None]]:
+    """:func:`_trees` of the top-level statements that hold ``lines`` alone, with the file's line numbers: a question
+    about a few lines of a long file does not parse the rest. The whole file where a piece does not parse alone."""
+    from ananke.plexus.context import source_text
+
+    kept = KEPT_TREES.get()
+    if kept is not None and kept.get(rel) is not None:
+        return _trees(root, rel)
+    try:
+        rows = source_text(root, rel).split("\n")
+    except OSError:
+        return []
+    starts: list[int] = []
+    for n, row in enumerate(rows, 1):
+        if _TOP.match(row) and not _GOES_ON.match(row) and not (starts and rows[starts[-1] - 1][0] == "@" and _marked(rows, starts[-1], n)):  # fmt: skip
+            starts.append(n)
+    if len(rows) < 150 or not starts:
+        return _trees(root, rel)
+    wanted = sorted({starts[max(0, bisect_right(starts, line) - 1)] for line in lines})
+    body: list[ast.stmt] = []
+    for start in wanted:
+        at = bisect_right(starts, start)
+        end = starts[at] - 1 if at < len(starts) else len(rows)
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                body += ast.parse("\n" * (start - 1) + "\n".join(rows[start - 1 : end])).body
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            return _trees(root, rel)
+    if lines and lines[0] < starts[0]:  # the module's docstring, before its first statement
+        return _trees(root, rel)
+    return [(rel, ast.Module(body, []), None)]
+
+
+def _marked(rows: list[str], start: int, line: int) -> bool:
+    """Whether ``line`` is the definition (or a further decorator) under the decorator at ``start``."""
+    return not any(re.match(r"^(?:async |def |class )", rows[n - 1]) for n in range(start, line))
 
 
 def _chain(node: ast.AST) -> str | None:
