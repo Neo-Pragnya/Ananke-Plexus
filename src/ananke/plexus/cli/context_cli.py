@@ -423,7 +423,9 @@ def _answer(result: dict[str, object], as_json: bool) -> None:
 
 @context_app.command("literal")
 def literal(
-    text: str,
+    words: list[str] = typer.Argument(
+        ..., metavar="TEXT", help="The text; words are joined by one space"
+    ),
     project: Path = _PROJECT,
     path: str | None = typer.Option(None, "--path", help="Only in this file or folder"),
     exact: bool = typer.Option(False, "--exact", help="The whole string, not a part of it"),
@@ -438,6 +440,7 @@ def literal(
     from ananke.plexus.context import ContextError
     from ananke.plexus.questions import literal as run
 
+    text = " ".join(words)
     if exact and prefix:
         typer.echo("error: use --exact or --prefix, not both (INVALID_REQUEST)", err=True)
         raise typer.Exit(2)

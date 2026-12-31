@@ -341,6 +341,18 @@ ananke context attribute .NAME`).
 
 **Parameters** (0.4.0, P19). `params P` parses the Python files whose text has the word P: every definition taking a parameter P (positional, keyword-only, `*P`, `**P`; nested functions marked), with its annotation and default as written (`--annotation` and `--default` match a part of them), then every call passing `P=`; calls passing `**kwargs` in those files are counted as "cannot tell", never guessed.
 
+**Strings a line search cannot see** (P29). For a phrase, and for any text the index and the line search do not hold,
+`literal` also reads the syntax trees of the Python files holding at least half of the text's (four longest) words,
+at most 60 files. It finds adjacent literals joined by the parser, strings written with escapes, `sep.join([...])`
+over a written list, and docstrings wrapped over lines. A string whose middle is known only at run time (an f-string,
+`+`, `%`, `.format`) matches by its fixed parts and is marked `(partial)`: TEXT may stand in one part, or run over a
+value (`kiln k7 is hot` finds `f"kiln {name} is hot"`; at least half of TEXT, and two words, must be fixed text).
+A line of a docstring is a mention that names its definition; strings in test files are rows marked `(test)`. The
+answer falls back to the single words of a phrase only when the phrase itself stands nowhere, documents included. Each
+answer ends with what was searched; files past the limit and files that do not parse are named as `cannot tell`.
+Not seen: a string joined from a variable list, or read from a file. TEXT may be given without quotes: words are
+joined by one space.
+
 **History of a literal** (0.4.0, P19). `literal TEXT --history` asks git for the commits reachable from HEAD (or `--rev`) where the number of occurrences of TEXT changed (`git log -S`), at most 20, and prints for each the number of lines holding TEXT in tracked files before and after (`git grep -c` at the commit and its parent), marking the oldest as first seen and, when TEXT is gone now, the newest as last removed. Git only: no file is read.
 
 **Value flow, one hop** (0.4.0, P20). `flow` reads the source at question time (nothing is stored, so an edit is seen at once and `--rev` works). The call sites of F are the resolved ones: a call edge of the graph, every call by F's local name inside a caller the graph resolved (so a second call through a re-export or an import alias counts), the calls the source binds to F (its own module, `module.F`, `from … import F as G`, `self.F`/`Class.F` for a method), and, for `outer.inner`, the calls by name inside `outer`. A method and a function of the same name keep their own sites; `Class.m(obj, x)` counts the explicit receiver. `F.P` takes P by keyword or by position (after `self`/`cls`), says `cannot tell` when a `*args` comes at or before its position or a `**kwargs` is passed, and shows the default where P is not passed. A name is looked up in the enclosing lambda or comprehension first, then the caller's parameters, then the caller's bindings (the last one before the call, with a count of the others), then the module's; a name bound nowhere in the file is `cannot tell`. `--returns` reads the parent of each call: bound (then up to five later uses of that name in the caller), argument or keyword of another call, returned, compared, condition, attribute or method on it, indexed, iterated, context manager, yielded, collected by a comprehension, put in a literal, formatted, or discarded. `--depth N` (at most 3) follows a parameter of the caller (for `F.P`) or a return (for `--returns`) as a tree indented under its row, each function once, at most 60 call sites in all.

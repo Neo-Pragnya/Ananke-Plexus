@@ -27,7 +27,7 @@ import ast
 import os
 import re
 import warnings
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -489,11 +489,16 @@ def _mentions(
     return [f"{p}:{n}" for p, n in hits if (p, n) not in known and _within(p, scope)]
 
 
-def _render_mentions(mentions: list[str], what: str) -> list[str]:
+def _render_mentions(
+    mentions: list[str], what: str, notes: Mapping[str, str] | None = None
+) -> list[str]:
     if not mentions:
         return []
     noun = "mention" if len(mentions) == 1 else "mentions"
-    lines = [f"{len(mentions)} other {noun} of {what}, text only:", *mentions[:MAX_MENTIONS]]
+    lines = [f"{len(mentions)} other {noun} of {what}, text only:"]
+    lines += [
+        m + (f"  {notes[m]}" if notes and m in notes else "") for m in mentions[:MAX_MENTIONS]
+    ]
     if len(mentions) > MAX_MENTIONS:
         lines.append(f"... and {len(mentions) - MAX_MENTIONS} more")
     return lines
@@ -651,8 +656,9 @@ def _code_role(node: ast.AST, parent: ast.AST) -> str | None:
 
 def _fragment_rows(
     root: Path, query: str, match: LiteralMatch, mentions: list[str]
-) -> tuple[list[dict[str, Any]], list[str]]:
-    """Text mentions that are the fixed part of a string built at run time, as rows naming the enclosing symbol."""
+) -> tuple[list[dict[str, Any]], list[str], dict[str, str]]:
+    """Text mentions that are the fixed part of a string built at run time, as rows naming the enclosing symbol; the
+    other mentions; and which of those stand in a docstring, with its definition."""
     from ananke.plexus.lookup import _trees, walk_named
 
     by_file: dict[str, set[int]] = {}
@@ -661,7 +667,8 @@ def _fragment_rows(
         if rel.endswith(".py") and number.isdigit():
             by_file.setdefault(rel, set()).add(int(number))
     rows: dict[tuple[str, int], dict[str, Any]] = {}
-    for rel in sorted(by_file)[: MAX_ROWS * 4]:
+    notes: dict[str, str] = {}
+    for rel in sorted(by_file, key=lambda r: (is_test_path(r), r))[: MAX_ROWS * 4]:
         for _, tree, where in _trees(root, rel):
             for node, symbol, _cls, parent in walk_named(tree):
                 built = _fixed_parts(node)
@@ -669,6 +676,13 @@ def _fragment_rows(
                 if whole:
                     role = _code_role(node, parent)
                     built = (role, [node.value]) if role else None
+                if whole and isinstance(parent, ast.Expr):
+                    first, last = node.lineno, node.end_lineno or node.lineno
+                    if where:
+                        first, last = where[first - 1], where[last - 1]
+                    for n in by_file[rel]:
+                        if first <= n <= last:
+                            notes[f"{rel}:{n}"] = _docstring_of(symbol)
                 if built is None or not hasattr(node, "lineno"):
                     continue
                 start = where[node.lineno - 1] if where else node.lineno
@@ -686,13 +700,41 @@ def _fragment_rows(
                     )
                     if part is not None:
                         rows[(rel, line)] = {"symbol": symbol, "path": rel, "line": line, "role": built[0],
-                                             "text": part.strip()[:80], "test": is_test_path(rel)}  # fmt: skip
+                                             "text": part.strip()[:80], "test": is_test_path(rel),
+                                             "partial": not whole}  # fmt: skip
     ordered = sorted(
         rows.values(), key=lambda r: (r["test"], not r["symbol"], r["path"], r["line"])
     )
-    return ordered, [
-        m for m in mentions if tuple(m.rsplit(":", 1)) not in {(p, str(n)) for p, n in rows}
+    taken = {f"{p}:{n}" for p, n in rows}
+    return ordered, [m for m in mentions if m not in taken], notes
+
+
+def _docstring_of(symbol: str) -> str:
+    return f"(docstring of {symbol})" if symbol else "(docstring of the module)"
+
+
+def _searched(scanned: dict[str, Any] | None, scope: str | None) -> list[str]:
+    """What a ``literal`` answer looked at, and what it cannot tell."""
+    lines = [
+        f"searched{f' in {scope}' if scope else ''}: Python strings and docstrings, tests included; other files "
+        "line by line"
     ]
+    if scanned is None:
+        return lines
+    lines[0] += (
+        f"; strings joined, wrapped or built at run time in the {scanned['files']} files holding its words"
+    )
+    if scanned["unread"]:
+        lines.append(
+            f"cannot tell: {scanned['unread']} more files hold some of its words (narrow with --path)"
+        )
+    if scanned["broken"]:
+        more = len(scanned["broken"]) - 3
+        lines.append(
+            f"cannot tell: not readable as Python: {', '.join(scanned['broken'][:3])}"
+            + (f" and {more} more" if more > 0 else "")
+        )
+    return lines
 
 
 _OTHER_SOURCE = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".rs")
@@ -709,6 +751,7 @@ def literal(
 ) -> dict[str, Any]:
     """``context literal TEXT [--path P] [--exact|--prefix]``: every symbol that raises, compares, passes or registers
     the string, with its role and ``path:line``; then text-only mentions."""
+    from ananke.plexus import strings
     from ananke.plexus.context import ContextError
 
     root = _root(root)
@@ -727,12 +770,30 @@ def literal(
     how: str = match
     mentions: list[str] = []
     phrase: list[dict[str, Any]] = []
+    notes: dict[str, str] = {}
+    scanned: dict[str, Any] | None = None
+
+    def scan(found: list[dict[str, Any]], *more: dict[str, Any]) -> None:
+        """Add the strings a search line by line cannot see to ``found``, and wrapped docstrings to the mentions."""
+        nonlocal scanned
+        known = {(r["path"], int(r["line"])) for r in (*found, *more)} | places
+        scanned = strings.search(root, query, match, scope, sorted(known))
+        for row in scanned["rows"]:
+            last = row.pop("_last")
+            for number in range(int(row["line"]), last + 1):
+                if (at := f"{row['path']}:{number}") in mentions:
+                    mentions.remove(at)  # said by the row
+            found.append(row)
+        mentions.extend(at for at in scanned["docstrings"] if at not in mentions)
+        notes.update({at: _docstring_of(name) for at, name in scanned["docstrings"].items()})
+
     if not rows and match == "contains" and _is_words(query):
         # a sentence (an error message) passed as a plain argument is not a stored fact: the code lines holding
         # the whole phrase come first, and only when there are none does the answer fall back to its words
         mentions = _mentions(root, _grep(root, "-F", "-e", query), places, scope)
-        phrase, mentions = _fragment_rows(root, query, match, mentions)
-        if not phrase:
+        phrase, mentions, notes = _fragment_rows(root, query, match, mentions)
+        scan(phrase)
+        if not phrase and not mentions:
             wanted = {w.lower() for w in _QUERY_WORD.findall(query) if _stem(w) not in _STOP}
             rows, places = _literal_rows(
                 index, lambda found: 0 if found.lower() in wanted else None, scope
@@ -743,7 +804,9 @@ def literal(
         rows = sorted(phrase, key=lambda r: r["test"])
     elif rows or not _is_words(query):
         mentions = _mentions(root, _grep(root, "-F", "-e", query), places, scope)
-        built, mentions = _fragment_rows(root, query, match, mentions)
+        built, mentions, notes = _fragment_rows(root, query, match, mentions)
+        if _is_words(query) or not (rows or built or mentions):
+            scan(built, *rows)
         rows = sorted(
             [*rows, *built], key=lambda r: r["test"]
         )  # code before tests, each in its order
@@ -754,6 +817,7 @@ def literal(
         found = "" if row["text"] == query else f' "{row["text"]}"'
         lines.append(
             f"{_where(row)} {_label(row['symbol'])}  {roles}{found}"
+            + ("  (partial)" if row.get("partial") else "")
             + ("  (test)" if row["test"] else "")
         )
     if len(rows) > MAX_ROWS:
@@ -770,12 +834,13 @@ def literal(
         for m in mentions
         if (m.rsplit(":", 1)[0], int(m.rsplit(":", 1)[1])) not in {(r, n) for _, _, n, r in held}
     ]
-    lines += _render_mentions(mentions, f'"{query}"')
+    lines += _render_mentions(mentions, f'"{query}"', notes)
     other = sum(m.rsplit(":", 1)[0].endswith(_OTHER_SOURCE) for m in mentions)
     if other:
         lines.append(f"{other} of the mentions are in JavaScript, TypeScript or Rust files: text only (roles are "
                      "read for Python only)")  # fmt: skip
-    if _is_words(query) or not (rows or mentions or held):  # a phrase is not searched as text above
+    lines += _searched(scanned, scope)
+    if (_is_words(query) and not mentions) or not (rows or mentions or held):
         lines.append(
             f"comments and documents are not indexed; to search them (allowed): {doc_search(query)}"
         )
@@ -790,6 +855,8 @@ def literal(
             "match": how,
             "rows": shown,
             "mentions": mentions,
+            "docstrings": [m for m in mentions if m in notes],
+            "searched": {k: scanned[k] for k in ("files", "unread", "broken")} if scanned else {},
         },
     )
 

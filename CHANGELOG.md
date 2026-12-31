@@ -13,6 +13,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — [SemVer](ht
   chained commands, loops, wrapper scripts and pipes are counted call by call; the guard counts the shell line apart.
 - **An agent label** (P29): `ANANKE_AGENT=NAME` names the agent for its calls, reads and searches;
   `ananke context usage --agent NAME` prints its one hand-back line.
+- **`context literal` finds what a line search cannot** (P29): strings joined from adjacent literals or written with
+  escapes, f-strings and templates across their run-time values (marked partial), wrapped docstrings (with their
+  definition), phrases in documents; each answer says what was searched and what it cannot tell. Words need no quotes.
 
 ---
 
