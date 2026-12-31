@@ -102,7 +102,11 @@ def test_a_dict_built_by_an_operator_or_unpacking_is_not_a_literal() -> None:
 def test_constant_keys_key_and_value(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "r", {"pkg/kinds.py": KINDS})
     keys = questions.constant(repo, "SHELVES", keys=True)
-    assert keys["found"] and "  bread: 'dry'" in keys["text"] and "tokens" in keys["text"]
+    assert keys["found"] and "  5 keys: dairy, bread, racks, racks.top, racks.low\n" in keys["text"]
+    assert (
+        "'dry'" not in keys["text"]
+    )  # the keys alone since P30; the entries are in the default answer
+    assert "  bread: 'dry'" in questions.constant(repo, "SHELVES")["text"]
     assert "used by" not in keys["text"]  # the entries alone: token-cheap
     key = questions.constant(repo, "SHELVES", key="racks")
     assert [r["key"] for r in key["rows"]] == ["racks", "racks.top", "racks.low"]
@@ -118,8 +122,8 @@ def test_constant_keys_key_and_value(tmp_path: Path) -> None:
 def test_keys_are_bounded_with_a_more_count(tmp_path: Path) -> None:
     body = ", ".join(f'"w{i}": {i}' for i in range(questions.MAX_KEYS + 7))
     repo = make_repo(tmp_path / "r", {"pkg/big.py": f"BIG = {{{body}}}\n"})
-    text = questions.constant(repo, "BIG", keys=True)["text"]
-    assert "... and 7 more (narrow with --key or --value)" in text
+    text = questions.constant(repo, "BIG")["text"]
+    assert "... and 7 more (--keys for the keys, --key K for one, --full)" in text
     assert text.count("\n  w") == questions.MAX_KEYS
 
 

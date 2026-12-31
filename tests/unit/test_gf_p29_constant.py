@@ -108,12 +108,12 @@ def test_one_row_by_key_or_first_element(shop: Path, name: str, key: str, parts:
     assert "shelf.py" not in got["text"] and "word218" not in got["text"]
 
 
-def test_keys_names_every_key_also_past_the_entries_shown(shop: Path) -> None:
-    (shop / "glazes.py").write_text(
-        "BIG = {" + ", ".join(f'"w{i}": {i}' for i in range(120)) + "}\n"
-    )
+def test_keys_gives_the_keys_alone(shop: Path) -> None:
+    many = ", ".join(f'"w{i}": "{i} pots"' for i in range(320))
+    (shop / "glazes.py").write_text("BIG = {" + many + "}\n")
     text = constant(shop, "BIG", keys=True)["text"]
-    assert "  the other keys: w40, w41, " in text and ", w119\n" in text
+    assert "  320 keys: w0, w1, " in text and ", w299\n  ... and 20 more (--full" in text
+    assert "pots" not in text and "w300" not in text
 
 
 def test_a_short_entry_and_a_missing_key_answer_as_before(shop: Path) -> None:

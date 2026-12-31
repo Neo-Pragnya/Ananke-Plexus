@@ -27,6 +27,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — [SemVer](ht
   with the reason after a tab.
 
 ### Changed
+- **`context constant NAME --keys` prints the keys alone** (P30); the entries, one line each, are part of the default
+  answer.
+- **`context literal` answers a phrase faster** (P30): one search for all its words, and only the statements that hold
+  them near each other are parsed.
+- **The usage ledger starts with the first graph question of a repository** (P30), and the usage answer names the
+  questions the tool server answered.
 - **Refusals print commands that run as printed** (P29): paths are quoted, the whole-read refusal always names
   `--project` and says that a ranged read is allowed after the outline, `work claim`/`handover` name the project from
   another folder, and an export's `miss` no longer carries `--rev`. A test runs every printed command.

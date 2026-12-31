@@ -187,6 +187,7 @@ def _empty_group(key: str) -> dict[str, Any]:
         "text_diffs": {"total": 0, **dict.fromkeys(_DIFF.values(), 0)},
         "export_reads": {"total": 0, "refused": 0},
         "export_searches": {"total": 0, "refused": 0, "text": 0},
+        "tool_server_calls": {},
         "code_searches": {"total": 0, **dict.fromkeys(_CODE.values(), 0)},
         "text_searches": 0,
         "edits": {"total": 0, **dict.fromkeys(_EDIT.values(), 0)},
@@ -267,6 +268,11 @@ def _answered(group: dict[str, Any], detail: str) -> str:
         parts.append(f"about {group['answered_tokens']:,} tokens")
     if group["failed_calls"]:
         parts.append(f"{group['failed_calls']} more failed")
+    if asked := group["tool_server_calls"]:
+        named = ", ".join(
+            f"{k} {v}" for k, v in sorted(asked.items(), key=lambda kv: (-kv[1], kv[0]))
+        )
+        parts.append(f"{sum(asked.values())} of them through the tool server: {named}")
     return f" ({'; '.join(parts)})" if parts else ""
 
 
@@ -425,6 +431,11 @@ def report(
         key = str(row[by])
         group = groups.setdefault(key, _empty_group(key))
         _add(group, row["event"], row["name"], int(row["count"]))
+        if (
+            row["event"] == "graph_call"
+        ):  # a process counts itself: what the guard counts is a tool-server question
+            asked = group["tool_server_calls"]
+            asked[row["name"] or "?"] = asked.get(row["name"] or "?", 0) + int(row["count"])
         for field, value in (("worktrees", row["worktree"]), ("days", row["day"])):
             if value not in group[field]:
                 group[field].append(value)

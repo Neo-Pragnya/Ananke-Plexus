@@ -70,7 +70,8 @@ def _asked(args: Sequence[str]) -> tuple[str, str, str]:
 
 
 def append(args: Sequence[str], *, answered: bool, characters: int) -> None:
-    """Raise this process's row. Only in a git repository whose graph was built or whose board exists."""
+    """Raise this process's row, in a git repository. A graph question that was answered makes the board where there is
+    none yet; one that failed, or another command, makes it only where the graph was built before."""
     command, kind, project = _asked(args)
     if not command or "--help" in args:
         return
@@ -81,9 +82,8 @@ def append(args: Sequence[str], *, answered: bool, characters: int) -> None:
     root = find_root(Path(os.path.expanduser(project)))
     if root is None or load(root).enforce == "off":
         return
-    board = Board.open(
-        root, create=kind != "other" and (root / NAMES_FILE).is_file(), busy_timeout_ms=BUSY_MS
-    )
+    create = kind != "other" and (answered or (root / NAMES_FILE).is_file())
+    board = Board.open(root, create=create, busy_timeout_ms=BUSY_MS)
     if board is None:
         return
     with board:

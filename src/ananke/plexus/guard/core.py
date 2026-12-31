@@ -977,7 +977,7 @@ class _Run:
                 f"defined, its members and who uses it).\n{miss}"
             )
             if _asks_context(self.event.raw):  # the lines after the name: its entries
-                message = message.replace(miss, f"Its entries, one line each: `ananke context constant {name} "
+                message = message.replace(miss, f"Its entries are in that answer; the keys alone: `ananke context constant {name} "
                                           f"--keys{self.suffix}` (one: --key K; by value: --value V), as written: --full.\n{miss}")  # fmt: skip
         else:
             message = (

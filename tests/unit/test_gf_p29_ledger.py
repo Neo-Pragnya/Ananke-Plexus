@@ -55,9 +55,10 @@ def hook(shop: Path, line: str, *, session: str = "s", agent: str = "") -> bool:
     return decide(parse("claude-code", payload)).allow
 
 
-def run(shop: Path, line: str, *, session: str = "s", agent: str = "") -> str:
+def run(shop: Path, line: str, *, session: str = "s", agent: str = "", hooked: bool = True) -> str:
     """One shell line as a client does it: the hook first, then the shell."""
-    hook(shop, line, session=session, agent=agent)
+    if hooked:
+        hook(shop, line, session=session, agent=agent)
     path = f"{shop.parent / 'bin'}{os.pathsep}{os.environ['PATH']}"
     done = subprocess.run(["sh", "-c", line], cwd=shop, env=_env(PATH=path, ANANKE_SESSION=session),
                           capture_output=True, text=True, check=False)  # fmt: skip
@@ -108,6 +109,31 @@ def test_a_refused_call_is_failed_and_tokens_are_what_was_printed(shop: Path) ->
     group = groups(shop)[""]
     assert group["graph_calls"]["total"] == 1 and group["failed_calls"] == 1
     assert group["answered_tokens"] == (len(printed) + 3) // 4 > 0
+
+
+def test_the_first_calls_in_a_fresh_repository_are_counted(shop: Path) -> None:
+    """No hook and no graph built before: the first answered question makes the board (P30)."""
+    assert not board_path(shop).exists()
+    run(shop, "ananke context outline kiln.py; ananke context usage", hooked=False)
+    run(shop, "ananke context constant LIMIT", hooked=False)
+    (group,) = groups(shop).values()
+    assert group["graph_calls"] == {"total": 2, "outline": 1, "constant": 1}
+    assert group["failed_calls"] == 0
+
+
+def test_a_call_that_fails_in_a_fresh_repository_makes_no_board(shop: Path) -> None:
+    run(shop, "ananke context outline nothing.py; ananke --version", hooked=False)
+    assert not board_path(shop).exists()
+
+
+def test_the_tool_servers_questions_are_named(shop: Path) -> None:
+    run(shop, "ananke context symbol heat")
+    payload = {"session_id": "s", "cwd": str(shop), "tool_name": "mcp__ananke__ananke_context_symbol",
+               "tool_input": {"name": "heat"}}  # fmt: skip
+    assert decide(parse("claude-code", payload)).allow
+    (group,) = groups(shop).values()
+    assert group["graph_calls"]["total"] == 2 and group["tool_server_calls"] == {"symbol": 1}
+    assert "1 of them through the tool server: symbol 1" in usage.report(shop, by="agent")["text"]
 
 
 def test_labelled_agents_are_told_apart_in_calls_and_in_reads(shop: Path) -> None:

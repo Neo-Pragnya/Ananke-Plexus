@@ -474,7 +474,7 @@ def constant(
     value: str | None = typer.Option(
         None, "--value", help="Only the entries whose value holds this text"
     ),
-    keys: bool = typer.Option(False, "--keys", help="Every entry, one line each (bounded)"),
+    keys: bool = typer.Option(False, "--keys", help="The keys (or members) alone, bounded"),
     full: bool = typer.Option(False, "--full", help="The whole value as written, within --budget"),
     budget: int | None = typer.Option(
         None, "--budget", help="With --full: about how many tokens (default 2500)"
@@ -483,7 +483,7 @@ def constant(
     rev: str | None = _REV,
     as_json: bool = _JSON,
 ) -> None:
-    """Where an upper-case constant is defined, its members and who uses it; --keys, --key, --value: its entries."""
+    """Where an upper-case constant is defined, its members, entries and who uses it; --keys, --key, --value: of its entries."""
     from ananke.plexus.context import ContextError
     from ananke.plexus.questions import constant as run
 

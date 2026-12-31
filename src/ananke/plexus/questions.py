@@ -1003,6 +1003,29 @@ MAX_KEYS = 40  # ``constant NAME --keys``: the most entries one answer lists
 MAX_REST_KEYS = 300  # keys without their values, after the entries shown
 
 
+def _keys_alone(const: ConstantDef) -> list[str]:
+    """The keys (or members) of a constant without their values, at most :data:`MAX_REST_KEYS`."""
+    keys = [k if len(k) <= 60 else k[:57] + "..." for k, _ in const.entries]
+    lines = [f"  {len(keys)} keys: {', '.join(keys[:MAX_REST_KEYS])}"] if keys else []
+    if len(keys) > MAX_REST_KEYS:
+        lines.append(f"  ... and {len(keys) - MAX_REST_KEYS} more (--full, --value V)")
+    if const.note:
+        lines.append(f"  {const.note}")
+    if not keys and not const.note:
+        lines.append("  no entries: not a dict, list, tuple or set written as a literal")
+    return lines
+
+
+def _entry_lines(const: ConstantDef) -> list[str]:
+    """The entries of a table of keys and values, one line each, in the default answer."""
+    if not any(v for _, v in const.entries):
+        return []
+    lines = [f"  {k}: {v}" if v else f"  {k}" for k, v in const.entries[:MAX_KEYS]]
+    if len(const.entries) > MAX_KEYS:
+        lines.append(f"  ... and {len(const.entries) - MAX_KEYS} more (--keys for the keys, --key K for one, --full)")  # fmt: skip
+    return lines
+
+
 def _entry_answer(
     root: Path, found: list[_Def], key: str | None, value: str | None
 ) -> dict[str, Any]:
@@ -1016,12 +1039,15 @@ def _entry_answer(
         const = d.constant
         lines.append(f"{_at(d.path, const.line)} {const.name} = {const.value or 'expression'}")
         entries = const.entries
+        if key is None and value is None:
+            lines += _keys_alone(const)
+            rows += [{"symbol": const.name, "path": d.path, "line": const.line, "key": k, "value": v}
+                     for k, v in entries]  # fmt: skip
+            continue
         if key is not None:
             picked = [e for e in entries if e[0] == key or e[0].startswith(key + ".")]
-        elif value is not None:
-            picked = [e for e in entries if value in e[1] or (not e[1] and value in e[0])]
         else:
-            picked = list(entries)
+            picked = [e for e in entries if str(value) in e[1] or (not e[1] and str(value) in e[0])]
         written: list[tables.Row] = []
         if key is not None and (not picked or any((v or k).endswith("...") for k, v in picked)):
             table = tables.read(
@@ -1035,12 +1061,8 @@ def _entry_answer(
             lines.append(f"  {k}: {v}" if v else f"  {k}")
         if len(picked) > MAX_KEYS:
             lines.append(f"  ... and {len(picked) - MAX_KEYS} more (narrow with --key or --value)")
-            if key is None and value is None:  # every key all the same: the entries are what is cut
-                rest = [k if len(k) <= 60 else k[:57] + "..." for k, _ in picked[MAX_KEYS:]]
-                lines.append(f"  the other keys: {', '.join(rest[:MAX_REST_KEYS])}"
-                             + (f", ... ({len(rest) - MAX_REST_KEYS} more: --full)" if len(rest) > MAX_REST_KEYS else ""))  # fmt: skip
-        asked = f"key {key}" if key is not None else f"a value holding {value!r}" if value else ""
-        if asked and not picked:
+        asked = f"key {key}" if key is not None else f"a value holding {value!r}"
+        if not picked:
             lines.append(f"  no entry with {asked} among its {len(entries)} entries")
         if const.note:
             lines.append(f"  {const.note}")
@@ -1138,6 +1160,7 @@ def constant(
         held = f" = {d.constant.value}" if d.constant.value else ""
         count = f": {listed}{more}" if d.constant.members else ""
         lines.append(f"{_at(d.path, d.constant.line)} {d.constant.name}{held}{count}")
+        lines += _entry_lines(d.constant)
     lines.append(f"used by {len(users)}:" if users else "no resolved users")
     for row in rows[len(def_rows) :]:
         lines.append(f"{_where(row)} {_label(row['symbol'])}" + ("  (test)" if row["test"] else ""))
